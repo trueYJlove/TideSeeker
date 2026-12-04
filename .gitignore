@@ -1,0 +1,43 @@
+# Python 环境、构建产物与测试缓存
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+pytest-of-*/
+.ruff_cache/
+.mypy_cache/
+.uv-cache/
+.coverage
+htmlcov/
+build/
+dist/
+node_modules/
+.tmp/
+*.tmp
+
+# 本地工作区和生成数据
+/.a-share-quant-workbench/
+/workspace/
+/.workspace/
+*.parquet
+*.duckdb
+*.duckdb.wal
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+workspace.db
+workspace.db-wal
+workspace.db-shm
+*.log
+
+# 敏感配置
+.env
+.env.*
+!.env.example
+.secrets/
+secrets.local.*

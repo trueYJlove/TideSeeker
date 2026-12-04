@@ -1,0 +1,335 @@
+"""JSON command-line entry points for the local research workflows."""
+
+import argparse
+import json
+import re
+import sqlite3
+import sys
+from collections.abc import Callable, Sequence
+from datetime import date
+from pathlib import Path
+from typing import cast
+from uuid import UUID
+
+import polars as pl
+
+from quant_engine.backtest.portfolio import PortfolioSettings
+from quant_engine.backtest.run import run_backtest
+from quant_engine.config import WorkspaceConfig, initialize_workspace
+from quant_engine.data.base import BaseDataProvider, DateRange, ProviderError
+from quant_engine.data.etl import IncrementalETL
+from quant_engine.data.providers.akshare import AKShareIndexProvider
+from quant_engine.data.providers.baostock import BaoStockProvider
+from quant_engine.data.providers.local_parquet import LocalParquetProvider
+from quant_engine.data.providers.tushare_pro import TushareProProvider
+from quant_engine.data.store import ParquetStore
+from quant_engine.db.repositories import WorkspaceRepository
+from quant_engine.db.sqlite import initialize_database
+from quant_engine.factors.base import FACTOR_ID_PATTERN
+from quant_engine.factors.registry import FactorRegistry
+from quant_engine.regime.classifier import MarketRegime, refresh_market_regime
+from quant_engine.strategy.router import StrategyRouter
+from quant_engine.strategy.schema import StrategyConfig, parse_strategy
+
+_DEFAULT_STRATEGY = "a_share_regime_v1"
+_BUILTINS = Path(__file__).resolve().parents[4] / "strategies" / "builtin"
+_Command = Callable[
+    [argparse.Namespace, WorkspaceConfig, WorkspaceRepository],
+    tuple[int, dict[str, object]],
+]
+
+
+def _day(text: str) -> date:
+    try:
+        parsed = date.fromisoformat(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(
+            "Use a trading date in YYYY-MM-DD format"
+        ) from error
+    if parsed.isoformat() != text:
+        raise argparse.ArgumentTypeError("Use a trading date in YYYY-MM-DD format")
+    return parsed
+
+
+def _provider(args: argparse.Namespace, config: WorkspaceConfig) -> BaseDataProvider:
+    if args.disclosures is not None and args.provider != "baostock":
+        raise ValueError("--disclosures applies to the baostock provider")
+    if args.provider == "local_parquet":
+        if args.source_dir is None:
+            raise ValueError("--source-dir is required with --provider local_parquet")
+        return LocalParquetProvider(args.source_dir)
+    if args.source_dir is not None:
+        raise ValueError("--source-dir applies to the local_parquet provider")
+    if args.provider == "tushare_pro":
+        if not config.tushare_token:
+            raise ValueError("Set TUSHARE_TOKEN before using the tushare_pro provider")
+        return TushareProProvider(config.tushare_token)
+    if args.provider == "akshare":
+        return AKShareIndexProvider()
+    return BaoStockProvider(disclosures=args.disclosures)
+
+
+def _sync(
+    args: argparse.Namespace,
+    config: WorkspaceConfig,
+    repository: WorkspaceRepository,
+) -> tuple[int, dict[str, object]]:
+    source = _provider(args, config)
+    result = IncrementalETL(config).sync(
+        DateRange(args.start, args.end),
+        source,
+        run_id=str(args.run_id) if args.run_id else None,
+    )
+    return (0 if result.status == "DONE" else 1), {
+        "status": result.status,
+        "run_id": result.run_id,
+        "run": repository.sync_run(result.run_id),
+        "failures": [
+            {"scope": part.scope, "key": part.key, "message": message}
+            for part, message in result.failures
+        ],
+    }
+
+
+def _regime(
+    args: argparse.Namespace,
+    config: WorkspaceConfig,
+    repository: WorkspaceRepository,
+) -> tuple[int, dict[str, object]]:
+    store = ParquetStore(config.data_dir)
+    refresh_market_regime(store)
+    daily = store.read("market_regime_daily")
+    if args.date is not None:
+        daily = daily.filter(pl.col("trade_date") == args.date)
+    regime = daily.row(-1, named=True) if not daily.is_empty() else None
+    return 0, {"regime": regime}
+
+
+def _strategy_file(reference: str, config: WorkspaceConfig) -> Path:
+    candidate = Path(reference).expanduser()
+    if candidate.is_file():
+        return candidate.resolve()
+    if re.fullmatch(FACTOR_ID_PATTERN, reference):
+        for parent in (config.root / "strategies", _BUILTINS):
+            for extension in (".yaml", ".yml"):
+                candidate = parent / f"{reference}{extension}"
+                if candidate.is_file():
+                    return candidate.resolve()
+    raise ValueError(f"Strategy file not found: {reference}")
+
+
+def _strategy(
+    args: argparse.Namespace,
+    config: WorkspaceConfig,
+) -> tuple[FactorRegistry, StrategyConfig, str, bool]:
+    registry = FactorRegistry()
+    for plugin in args.plugin:
+        registry.load_plugin(plugin)
+    path = _strategy_file(args.strategy, config)
+    content = path.read_text(encoding="utf-8-sig")
+    strategy = parse_strategy(content, registry, source=path.name)
+    return registry, strategy, content, path.parent == _BUILTINS.resolve()
+
+
+def _market_bounds(store: ParquetStore) -> tuple[date, date]:
+    bounds = store.market_date_bounds()
+    if bounds is None:
+        raise ValueError(
+            "No workspace daily bars. Run sync or use a populated workspace."
+        )
+    return bounds
+
+
+def _screen(
+    args: argparse.Namespace,
+    config: WorkspaceConfig,
+    repository: WorkspaceRepository,
+) -> tuple[int, dict[str, object]]:
+    registry, strategy, yaml_content, builtin = _strategy(args, config)
+    store = ParquetStore(config.data_dir)
+    day = args.date if args.date is not None else _market_bounds(store)[1]
+    result = StrategyRouter(strategy, registry).screen_day(
+        store, day, manual_override=args.override
+    )
+    snapshot_id = repository.save_screen(
+        day, strategy, yaml_content, result, is_builtin=builtin
+    )
+    decision = result.route
+    candidates = result.candidates
+    attribution = [
+        column
+        for column in candidates.columns
+        if column.startswith(("raw_", "pct_", "contrib_"))
+    ]
+    return 0, {
+        "trade_date": day,
+        "strategy": strategy.id,
+        "snapshot_id": snapshot_id,
+        "auto_regime": decision.auto_regime if decision is not None else None,
+        "effective_regime": decision.effective_regime if decision is not None else None,
+        "is_manual_override": decision.is_manual_override
+        if decision is not None
+        else False,
+        "active_sub_strategy": decision.active_sub_strategy
+        if decision is not None
+        else None,
+        "universe_size": result.ranking.height,
+        "candidates": candidates.select(
+            "ts_code", "rank_no", "total_score", *attribution
+        ).to_dicts(),
+    }
+
+
+def _backtest(
+    args: argparse.Namespace,
+    config: WorkspaceConfig,
+    repository: WorkspaceRepository,
+) -> tuple[int, dict[str, object]]:
+    registry, strategy, _, _ = _strategy(args, config)
+    start, end = args.start, args.end
+    if start is None or end is None:
+        first, last = _market_bounds(ParquetStore(config.data_dir))
+        start, end = start or first, end or last
+    settings = PortfolioSettings(
+        initial_cash=args.initial_cash,
+        rebalance_period_days=args.rebalance_period_days,
+        rebalance_on_regime_change=not args.no_regime_rebalance,
+        delist_haircut=args.delist_haircut,
+        lot_size_100=args.lot_size_100,
+        minimum_commission=args.minimum_commission,
+        slippage_bps=args.slippage_bps,
+        commission_rate=args.commission_rate,
+        stamp_duty_rate=args.stamp_duty_rate,
+    )
+    result = run_backtest(
+        config, strategy, registry, start, end, settings=settings, groups=args.groups
+    )
+    audit = json.loads(
+        (result.artifact_dir / "audit_summary.json").read_text(encoding="utf-8")
+    )
+    try:
+        repository.save_backtest(result.run_id, result.artifact_dir, audit)
+    except sqlite3.Error as error:
+        raise RuntimeError(
+            f"Backtest files saved at {result.artifact_dir}. "
+            f"Database write failed: {error}"
+        ) from error
+    return 0, {
+        "run_id": result.run_id,
+        "artifact_dir": result.artifact_dir,
+        "audit": audit,
+    }
+
+
+def _strategy_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--strategy",
+        default=_DEFAULT_STRATEGY,
+        help="workspace strategy ID or YAML path",
+    )
+    parser.add_argument(
+        "--plugin",
+        type=Path,
+        action="append",
+        default=[],
+        help="local factor plugin path",
+    )
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="quant-engine", description="TideSeeker local research engine"
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    sync = commands.add_parser(
+        "sync", help="synchronize daily market and financial data"
+    )
+    sync.add_argument("--start", type=_day, required=True)
+    sync.add_argument("--end", type=_day, required=True)
+    sync.add_argument(
+        "--provider",
+        choices=("baostock", "tushare_pro", "local_parquet", "akshare"),
+        default="baostock",
+    )
+    sync.add_argument("--source-dir", type=Path)
+    sync.add_argument(
+        "--disclosures", type=Path, help="normalized issuer disclosures Parquet"
+    )
+    sync.add_argument("--run-id", type=UUID)
+    sync.set_defaults(handler=_sync)
+
+    regime = commands.add_parser(
+        "regime", help="rebuild and read market regime observations"
+    )
+    regime.add_argument("--date", type=_day)
+    regime.set_defaults(handler=_regime)
+
+    screen = commands.add_parser("screen", help="rank candidates for one trading date")
+    _strategy_arguments(screen)
+    screen.add_argument("--date", type=_day)
+    screen.add_argument("--override", "--override-regime", choices=tuple(MarketRegime))
+    screen.set_defaults(handler=_screen)
+
+    backtest = commands.add_parser(
+        "backtest", help="run both research and portfolio validation"
+    )
+    _strategy_arguments(backtest)
+    backtest.add_argument("--start", type=_day)
+    backtest.add_argument("--end", type=_day)
+    backtest.add_argument("--groups", type=int, choices=(5, 10), default=5)
+    defaults = PortfolioSettings()
+    backtest.add_argument("--initial-cash", type=float, default=defaults.initial_cash)
+    backtest.add_argument(
+        "--rebalance-period-days", type=int, default=defaults.rebalance_period_days
+    )
+    backtest.add_argument("--no-regime-rebalance", action="store_true")
+    backtest.add_argument(
+        "--delist-haircut", type=float, default=defaults.delist_haircut
+    )
+    backtest.add_argument("--lot-size-100", action="store_true")
+    backtest.add_argument(
+        "--minimum-commission", type=float, default=defaults.minimum_commission
+    )
+    backtest.add_argument("--slippage-bps", type=float, default=defaults.slippage_bps)
+    backtest.add_argument(
+        "--commission-rate", type=float, default=defaults.commission_rate
+    )
+    backtest.add_argument(
+        "--stamp-duty-rate", type=float, default=defaults.stamp_duty_rate
+    )
+    backtest.set_defaults(handler=_backtest)
+    return parser
+
+
+def _json_value(value: object) -> str:
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, Path):
+        return str(value)
+    raise TypeError(f"Unexpected JSON value: {type(value).__name__}")
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    try:
+        config = initialize_workspace()
+        initialize_database(config.database_path)
+        repository = WorkspaceRepository(config.database_path)
+        command = cast(_Command, args.handler)
+        status, result = command(args, config, repository)
+        print(json.dumps(result, default=_json_value, allow_nan=False))
+        return status
+    except (
+        OSError,
+        ValueError,
+        RuntimeError,
+        ProviderError,
+        sqlite3.Error,
+        pl.exceptions.PolarsError,
+    ) as error:
+        print(f"quant-engine: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

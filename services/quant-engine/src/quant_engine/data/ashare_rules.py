@@ -1,0 +1,221 @@
+"""Historical mainland A-share rules applied to unadjusted daily bars."""
+
+import re
+from bisect import bisect_left
+from collections import defaultdict, deque
+from collections.abc import Iterable
+from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
+from math import isfinite
+from typing import Literal
+
+from quant_engine.data.base import DateRange, Row, as_date, number, required_date
+
+Board = Literal["MAIN", "CHINEXT", "STAR", "BSE"]
+_MAIN_REGISTRATION = date(2023, 4, 10)
+_CHINEXT_REGISTRATION = date(2020, 8, 24)
+_CENTS = Decimal("0.01")
+_PRICE_COLUMNS = ("open", "high", "low", "close", "pre_close", "adj_factor")
+
+
+def normalize_code(value: str) -> str:
+    code = value.strip().upper()
+    match = re.fullmatch(r"(?:(SH|SZ|BJ)\.)?([0-9]{6})(?:\.(SH|SZ|BJ))?", code)
+    if match is None:
+        raise ValueError(f"Invalid A-share code: {value!r}")
+    prefix, digits, suffix = match.groups()
+    if digits.startswith(("60", "68", "90")):
+        exchange = "SH"
+    elif digits.startswith(("00", "30", "20")):
+        exchange = "SZ"
+    elif digits.startswith(("8", "4", "920")):
+        exchange = "BJ"
+    else:
+        raise ValueError(f"Unsupported A-share code: {value!r}")
+    if any(part is not None and part != exchange for part in (prefix, suffix)):
+        raise ValueError(f"Exchange does not match A-share code: {value!r}")
+    return f"{digits}.{exchange}"
+
+
+def board_for_code(code: str) -> Board:
+    if code.endswith(".BJ"):
+        return "BSE"
+    if code.startswith("68"):
+        return "STAR"
+    if code.startswith("30"):
+        return "CHINEXT"
+    return "MAIN"
+
+
+def price_limits(
+    pre_close: float,
+    board: str,
+    day: date,
+    *,
+    is_st: bool,
+    listing_age: int,
+    listed_on: date | None = None,
+) -> tuple[float, float]:
+    """Return upper/lower prices, with listing_age zero on the first session."""
+    if board == "BSE":
+        unlimited, up, down = listing_age == 0, "1.30", "0.70"
+    elif board == "STAR" or (board == "CHINEXT" and day >= _CHINEXT_REGISTRATION):
+        unlimited = listing_age < 5 and (
+            board == "STAR" or (listed_on or day) >= _CHINEXT_REGISTRATION
+        )
+        up, down = "1.20", "0.80"
+    elif board in ("MAIN", "CHINEXT"):
+        unlimited = (
+            board == "MAIN"
+            and (listed_on or day) >= _MAIN_REGISTRATION
+            and listing_age < 5
+        )
+        if listing_age == 0:
+            up, down = "1.44", "0.64"
+        else:
+            up, down = ("1.05", "0.95") if is_st else ("1.10", "0.90")
+    else:
+        raise ValueError(f"Unsupported board: {board!r}")
+
+    if unlimited:
+        return float("inf"), 0.0
+    if not isfinite(pre_close) or pre_close <= 0:
+        raise ValueError("Price limits require a positive unadjusted pre_close")
+    previous = Decimal(str(pre_close))
+    return (
+        float((previous * Decimal(up)).quantize(_CENTS, rounding=ROUND_HALF_UP)),
+        float((previous * Decimal(down)).quantize(_CENTS, rounding=ROUND_HALF_UP)),
+    )
+
+
+def is_st_name(name: str) -> bool:
+    return re.match(r"^(?:[SN])?\*?ST", name.strip().upper()) is not None
+
+
+def _historical_st(intervals: list[Row], day: date) -> bool | None:
+    for row in reversed(intervals):
+        start, end = required_date(row["start_date"]), as_date(row.get("end_date"))
+        if start <= day and (end is None or day <= end):
+            return bool(row["is_st"])
+    return None
+
+
+def _st_observation(row: Row, day: date) -> tuple[bool, bool]:
+    close, previous = number(row.get("close")), number(row.get("pre_close"))
+    if close is None or previous is None or previous <= 0:
+        return False, False
+    upper, lower = price_limits(previous, "MAIN", day, is_st=True, listing_age=5)
+    return close in (upper, lower), abs(close / previous - 1) > 0.052 + 1e-12
+
+
+def _validate_bar(row: Row) -> None:
+    prices = {column: number(row.get(column)) for column in _PRICE_COLUMNS}
+    for column, value in prices.items():
+        if value is None or value < 0 or (value == 0 and column != "pre_close"):
+            raise ValueError(
+                f"Invalid {column} for {row['ts_code']} on {row['trade_date']}"
+            )
+    low, high = float(str(row["low"])), float(str(row["high"]))
+    volume, amount = number(row.get("volume")), number(row.get("amount"))
+    if (
+        volume is None
+        or volume <= 0
+        or amount is None
+        or not low * 0.99 <= amount / volume <= high * 1.01
+    ):
+        raise ValueError(
+            f"Invalid amount/volume for {row['ts_code']} on {row['trade_date']}"
+        )
+
+
+def complete_daily_bars(
+    stocks: Iterable[Row],
+    history: Iterable[Row],
+    incoming: Iterable[Row],
+    intervals: Iterable[Row],
+    calendar: tuple[date, ...],
+    window: DateRange,
+) -> tuple[list[Row], bool]:
+    """Apply historical rules to a complete, successfully fetched market window."""
+    source: dict[str, dict[date, Row]] = defaultdict(dict)
+    st_intervals: dict[str, list[Row]] = defaultdict(list)
+    for row in history:
+        source[str(row["ts_code"])][required_date(row["trade_date"])] = row
+    for row in incoming:
+        source[str(row["ts_code"])][required_date(row["trade_date"])] = row
+    for row in sorted(intervals, key=lambda item: str(item["start_date"])):
+        st_intervals[str(row["ts_code"])].append(row)
+
+    begin = bisect_left(calendar, window.start)
+    result: list[Row] = []
+    inferred = False
+    for stock in stocks:
+        code, board = str(stock["ts_code"]), str(stock["board"])
+        listed = required_date(stock["list_date"])
+        delisted = as_date(stock.get("delist_date"))
+        first = bisect_left(calendar, listed)
+        observations: deque[tuple[bool, bool]] = deque(maxlen=60)
+        bars = source[code]
+        active_before = [
+            day
+            for day, row in bars.items()
+            if day < window.start
+            and not row.get("is_suspended")
+            and number(row["volume"])
+        ]
+        previous = bars[max(active_before)] if active_before else None
+        for pos in range(max(first, begin - 59), len(calendar)):
+            day = calendar[pos]
+            if day > window.end or (delisted is not None and day >= delisted):
+                break
+            raw = bars.get(day)
+            volume = number(raw.get("volume")) if raw is not None else None
+            suspended = raw is None or volume == 0 or bool(raw.get("is_suspended"))
+            observations.append(
+                _st_observation(raw, day) if not suspended and raw else (False, False)
+            )
+            if day < window.start:
+                continue
+            if not suspended and raw is not None:
+                _validate_bar(raw)
+                previous = raw
+            if previous is None:
+                continue
+
+            known = _historical_st(st_intervals[code], day)
+            native = raw.get("is_st") if raw is not None else None
+            if known is not None:
+                is_st = known
+            elif isinstance(native, bool):
+                is_st = native
+            else:
+                inferred = True
+                is_st = (
+                    board == "MAIN"
+                    and len(observations) == 60
+                    and sum(touch for touch, _ in observations) >= 2
+                    and not any(breach for _, breach in observations)
+                )
+
+            bar = dict(previous)
+            bar.update(
+                ts_code=code,
+                trade_date=day.isoformat(),
+                is_st=is_st,
+                is_suspended=suspended,
+            )
+            listing_age = pos - first if listed >= calendar[0] else max(pos - first, 5)
+            previous_close = number(bar["pre_close"])
+            assert previous_close is not None
+            bar["up_limit"], bar["down_limit"] = price_limits(
+                previous_close,
+                board,
+                day,
+                is_st=is_st,
+                listing_age=listing_age,
+                listed_on=listed,
+            )
+            if suspended:
+                bar.update(volume=0.0, amount=0.0, turnover_rate=0.0, pe_ttm=None)
+            result.append(bar)
+    return result, inferred

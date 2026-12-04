@@ -1,0 +1,345 @@
+import math
+from datetime import date, timedelta
+from pathlib import Path
+from statistics import mean, stdev
+
+import polars as pl
+import pytest
+from polars.testing import assert_frame_equal
+
+from quant_engine.data.store import ParquetStore
+from quant_engine.factors import registry as factor_registry
+from quant_engine.factors.registry import FactorRegistry
+from quant_engine.factors.scorer import CrossSectionalScorer
+from quant_engine.regime.classifier import MarketRegime
+from quant_engine.strategy.router import StrategyRouter
+from quant_engine.strategy.schema import (
+    FactorWeight,
+    SubStrategy,
+    UniverseFilter,
+    load_strategy,
+)
+
+_ROOT = Path(__file__).resolve().parents[4]
+_TEMPLATE = _ROOT / "strategies/builtin/a_share_regime_v1.yaml"
+_DAY = date(2024, 1, 2)
+
+
+def _market(count: int = 80, code: str = "000001.SZ") -> pl.DataFrame:
+    close = [100.0 + 0.45 * i + (i % 5) * 2 for i in range(count)]
+    factors = [1.0 if i < 37 else 2.0 for i in range(count)]
+    raw = [price / factor for price, factor in zip(close, factors, strict=True)]
+    return pl.DataFrame(
+        {
+            "ts_code": [code] * count,
+            "trade_date": [_DAY + timedelta(days=i) for i in range(count)],
+            "open": raw,
+            "high": [price * 1.01 for price in raw],
+            "low": [price * 0.98 for price in raw],
+            "close": raw,
+            "adj_factor": factors,
+            "amount": [1000.0 + i * 14.0 for i in range(count)],
+            "volume": [100.0] * count,
+            "turnover_rate": [1.0 + i % 7 for i in range(count)],
+            "total_mv": [200.0] * count,
+            "is_suspended": [False] * count,
+            "is_st": [False] * count,
+        }
+    )
+
+
+def _financial() -> pl.DataFrame:
+    return pl.DataFrame(
+        {
+            "ts_code": ["000001.SZ"] * 2,
+            "effective_date": [_DAY + timedelta(days=3), _DAY + timedelta(days=12)],
+            "report_period": [date(2022, 12, 31), date(2023, 12, 31)],
+            "ann_date": [_DAY + timedelta(days=2), _DAY + timedelta(days=11)],
+            "net_profit_cum": [4.0, 16.0],
+            "net_profit_cum_ly": [None, 4.0],
+            "net_profit_ttm": [4.0, 16.0],
+            "equity_begin": [None, 45.0],
+            "equity_end": [45.0, 55.0],
+        },
+        schema_overrides={"equity_begin": pl.Float64, "net_profit_cum_ly": pl.Float64},
+    )
+
+
+def test_all_builtin_factors_match_independent_formulas() -> None:
+    registry = FactorRegistry()
+    market = _market()
+    prices = (market["close"] * market["adj_factor"]).to_list()
+    highs = (market["high"] * market["adj_factor"]).to_list()
+    lows = (market["low"] * market["adj_factor"]).to_list()
+    returns = [
+        price / previous - 1
+        for previous, price in zip(prices[:-1], prices[1:], strict=True)
+    ][-20:]
+    amounts = market["amount"].to_list()
+    log_prices = [math.log(price) for price in prices[-60:]]
+    center = mean(log_prices)
+    covariance = sum(
+        (i - 29.5) * (value - center) for i, value in enumerate(log_prices)
+    )
+    x_var = sum((i - 29.5) ** 2 for i in range(60))
+    y_var = sum((value - center) ** 2 for value in log_prices)
+    drawdown = max(
+        1 - trough / peak
+        for i, peak in enumerate(prices[-60:])
+        for trough in prices[-60:][i:]
+    )
+    expected = {
+        "rps_20d": prices[-1] / prices[-21] - 1,
+        "trend_r2_slope_60d": covariance
+        / x_var
+        * 252
+        * (covariance**2 / (x_var * y_var)),
+        "dist_high_60d": prices[-1] / max(highs[-60:]),
+        "ret_5d": prices[-1] / prices[-6] - 1,
+        "bias_20d": (prices[-1] - mean(prices[-20:])) / mean(prices[-20:]),
+        "price_pos_20d": (prices[-1] - min(lows[-20:]))
+        / (max(highs[-20:]) - min(lows[-20:])),
+        "vol_ratio_5_20": mean(amounts[-5:]) / mean(amounts[-20:]),
+        "turnover_20d": mean(market["turnover_rate"].to_list()[-20:]),
+        "up_vol_ratio_20d": sum(
+            a for a, r in zip(amounts[-20:], returns, strict=True) if r > 0
+        )
+        / sum(amounts[-20:]),
+        "vol_20d": stdev(returns) * math.sqrt(252),
+        "downside_vol_20d": math.sqrt(mean([min(r, 0) ** 2 for r in returns]) * 252),
+        "max_dd_60d": drawdown,
+        "ep_ttm": 16 / 200,
+        "roe_ttm": 16 / 50,
+        "profit_yoy": (16 - 4) / 4,
+    }
+    metadata = {item.id: item for item in registry.all_metadata()}
+    assert set(metadata) == set(expected)
+    calculated = registry.compute(market, expected, financial=_financial())
+    for factor_id, expected_value in expected.items():
+        assert calculated[f"raw_{factor_id}"][-1] == pytest.approx(
+            expected_value, abs=1e-9
+        )
+        first = metadata[factor_id].lookback_days - 2
+        if first >= 0:
+            assert calculated[f"raw_{factor_id}"][first] is None
+
+
+def test_drawdown_does_not_reuse_peaks_before_the_window() -> None:
+    prices = [200.0, 50.0, *([160.0] * 17), *([120.0] * 42)]
+    market = _market(len(prices)).with_columns(
+        pl.Series("close", prices),
+        pl.lit(1.0).alias("adj_factor"),
+    )
+    actual = FactorRegistry().compute(market, ["max_dd_60d"])["raw_max_dd_60d"]
+    assert actual[59] == pytest.approx(0.75)
+    assert actual[60] == pytest.approx(0.25)
+
+
+@pytest.mark.parametrize("slope", [0.0, 0.002, -0.001])
+def test_closed_form_trend_on_flat_and_log_linear_paths(slope: float) -> None:
+    prices = [20 * math.exp(slope * i) for i in range(80)]
+    market = _market().with_columns(
+        (pl.Series("close", prices) / pl.col("adj_factor")).alias("close"),
+    )
+    trend = FactorRegistry().compute(market, ["trend_r2_slope_60d"])[
+        "raw_trend_r2_slope_60d"
+    ]
+    assert trend[58] is None
+    assert trend[59:].to_list() == pytest.approx([252 * slope] * 21, abs=1e-9)
+
+
+def test_factor_windows_skip_suspensions_and_do_not_mix_symbols() -> None:
+    market = _market(30).with_columns(
+        is_suspended=pl.col("trade_date") == _DAY + timedelta(days=9),
+        close=pl.when(pl.col("trade_date") == _DAY + timedelta(days=9))
+        .then(100_000.0)
+        .otherwise(pl.col("close")),
+    )
+    second = _market(30, "000002.SZ")
+    registry = FactorRegistry()
+    selection = ["ret_5d", "rps_20d"]
+    combined = registry.compute(pl.concat([market, second]).reverse(), selection)
+    first = combined.filter(pl.col("ts_code") == "000001.SZ").sort("trade_date")
+    expected_second = registry.compute(second, selection)
+    assert_frame_equal(
+        combined.filter(pl.col("ts_code") == "000002.SZ").sort("trade_date"),
+        expected_second,
+    )
+    assert first["raw_ret_5d"][9] is None
+    assert first["raw_rps_20d"][9] is None
+    assert first["raw_rps_20d"][20] is None
+    assert first["raw_rps_20d"][21] == pytest.approx(
+        first["close"][21] / first["close"][0] - 1
+    )
+
+
+def test_market_only_strategy_does_not_join_financials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def unexpected(*args: object) -> pl.DataFrame:
+        raise AssertionError("PIT join should be lazy")
+
+    monkeypatch.setattr(factor_registry, "join_financial_asof", unexpected)
+    frame = FactorRegistry().compute(_market(), ["rps_20d"], financial=_financial())
+    assert frame["raw_rps_20d"][-1] is not None
+
+
+def test_financial_factors_only_see_effective_reports_and_use_pe_fallback() -> None:
+    day = _DAY + timedelta(days=12)
+    market = _market(15).with_columns(
+        total_mv=pl.when(pl.col("trade_date") == day).then(None).otherwise(200.0),
+    )
+    valuation = pl.DataFrame(
+        {"ts_code": ["000001.SZ"], "trade_date": [day], "pe_ttm": [20.0]}
+    )
+    frame = FactorRegistry().compute(
+        market,
+        ["ep_ttm", "roe_ttm", "profit_yoy"],
+        financial=_financial(),
+        valuation=valuation,
+    )
+    assert frame["raw_ep_ttm"][2] is None
+    assert frame["raw_ep_ttm"][11] == pytest.approx(4 / 200)
+    assert frame["raw_ep_ttm"][12] == pytest.approx(1 / 20)
+    assert frame["raw_ep_ttm"][13] == pytest.approx(16 / 200)
+    assert frame["raw_profit_yoy"][11] is None
+    assert frame["raw_profit_yoy"][12] == pytest.approx(3.0)
+
+
+def test_scoring_winsorizes_by_date_and_preserves_raw_values_and_ties() -> None:
+    registry = FactorRegistry()
+    strategy = SubStrategy(top_k=2, factors=[FactorWeight(id="rps_20d", weight=1.0)])
+    source = pl.DataFrame(
+        {
+            "trade_date": [_DAY] * 6 + [_DAY + timedelta(days=1)],
+            "ts_code": ["A", "B", "C", "D", "E", "F", "F"],
+            "raw_rps_20d": [0.0, 1.0, 2.0, 50.0, 500.0, 1e7, 1e7],
+            "is_st": [False] * 5 + [True, False],
+        }
+    )
+    ranked = CrossSectionalScorer(registry).score(
+        source.reverse(),
+        strategy,
+        [UniverseFilter(field="is_st", op="eq", value=False)],
+    )
+    assert ranked["ts_code"].to_list() == ["D", "E", "C", "B", "A", "F"]
+    assert ranked["raw_rps_20d"].to_list()[:2] == [50, 500]
+    assert ranked["pct_rps_20d"].to_list() == [87.5, 87.5, 50, 25, 0, 50]
+    assert ranked["total_score"].to_list() == ranked["contrib_rps_20d"].to_list()
+    assert ranked["rank_no"].to_list() == [1, 2, 3, 4, 5, 1]
+    assert ranked.schema["rank_no"] == pl.Int32
+
+
+def test_scoring_uses_exact_missing_cutoff_and_preserves_values_when_mad_is_zero() -> (
+    None
+):
+    ids = ["rps_20d", "ret_5d", "bias_20d", "vol_20d", "ep_ttm"]
+    plan = SubStrategy(
+        top_k=5, factors=[FactorWeight(id=item, weight=0.2) for item in ids]
+    )
+    source = pl.DataFrame(
+        {
+            "trade_date": [_DAY] * 5,
+            "ts_code": ["A", "B", "C", "D", "E"],
+            "raw_rps_20d": [0.0, 0.0, 100.0, 0.0, None],
+            "raw_ret_5d": [1.0, 3.0, 2.0, float("inf"), float("nan")],
+            "raw_bias_20d": [3.0, 3.0, 3.0, float("-inf"), None],
+            "raw_vol_20d": [3.0, 3.0, 3.0, 3.0, 3.0],
+            "raw_ep_ttm": [2.0, 2.0, 2.0, 2.0, 2.0],
+        }
+    )
+    ranked = CrossSectionalScorer(FactorRegistry()).score(source, plan).sort("ts_code")
+    assert ranked["ts_code"].to_list() == ["A", "B", "C", "D"]
+    assert ranked["raw_ret_5d"][3] is None
+    assert ranked["pct_ret_5d"].to_list() == pytest.approx([100, 0, 50, 50])
+    assert ranked["pct_rps_20d"][2] == 100
+    assert ranked["total_score"].to_list() == pytest.approx(
+        [
+            sum(value for name, value in row.items() if name.startswith("contrib_"))
+            for row in ranked.iter_rows(named=True)
+        ]
+    )
+
+
+def test_builtin_strategy_routes_all_states_and_applies_manual_override() -> None:
+    registry = FactorRegistry()
+    template = load_strategy(_TEMPLATE, registry)
+    router = StrategyRouter(template, registry)
+    routes = [router.route(state) for state in MarketRegime]
+    assert [route.active_sub_strategy for route in routes if route is not None] == [
+        "bull_large",
+        "bull_small",
+        "osc_large",
+        "osc_small",
+        "cash_only",
+    ]
+    change = router.route(MarketRegime.BULL_LARGE, MarketRegime.BEAR_RISK_OFF)
+    assert change is not None
+    assert change.auto_regime == MarketRegime.BULL_LARGE
+    assert change.is_manual_override and change.sub_strategy.top_k == 0
+    assert router.route(None) is None
+
+
+def test_workspace_screen_reads_confirmed_regime_and_returns_daily_attribution(
+    tmp_path: Path,
+) -> None:
+    registry = FactorRegistry()
+    template = load_strategy(_TEMPLATE, registry)
+    store = ParquetStore(tmp_path)
+    bars = pl.concat([_market(), _market(code="000002.SZ")])
+    day = bars["trade_date"].max()
+    assert isinstance(day, date)
+    schema = store.schema("daily_bars")
+    bars = bars.with_columns(
+        pl.lit(None, dtype=dtype).alias(name)
+        for name, dtype in schema.items()
+        if name not in bars.columns
+    )
+    store.write("daily_bars", bars.select(schema.names()), year=day.year)
+    schema = store.schema("market_regime_daily")
+    labels = pl.DataFrame(
+        [
+            {
+                "trade_date": day,
+                "raw_regime": "BEAR_RISK_OFF",
+                "confirmed_regime": "OSC_SMALL",
+            }
+        ],
+        schema=schema,
+    )
+    store.write("market_regime_daily", labels)
+    router = StrategyRouter(template, registry)
+    result = router.screen_day(store, day)
+    assert result.route is not None and result.route.active_sub_strategy == "osc_small"
+    assert result.ranking["ts_code"].to_list() == ["000001.SZ", "000002.SZ"]
+    assert result.candidates["total_score"].to_list() == [50.0, 50.0]
+    assert router.screen_day(
+        store, day, manual_override="BEAR_RISK_OFF"
+    ).candidates.is_empty()
+
+
+def test_scoring_cannot_fill_an_empty_daily_factor_from_another_date() -> None:
+    ids = ["rps_20d", "ret_5d", "ep_ttm"]
+    plan = SubStrategy(
+        top_k=3, factors=[FactorWeight(id=item, weight=1 / 3) for item in ids]
+    )
+    second_day = _DAY + timedelta(days=1)
+    daily = pl.DataFrame(
+        {
+            "trade_date": [_DAY, _DAY, second_day, second_day],
+            "ts_code": ["A", "B", "A", "B"],
+            "raw_rps_20d": [1.0, 2.0, 1.0, 2.0],
+            "raw_ret_5d": [3.0, 2.0, 3.0, 2.0],
+            "raw_ep_ttm": [None, None, 0.1, 0.2],
+            "total_mv": [100.0, 100.0, float("nan"), 100.0],
+        }
+    )
+    ranked = CrossSectionalScorer(FactorRegistry()).score(
+        daily,
+        plan,
+        [UniverseFilter(field="total_mv", op="gt", value=0)],
+    )
+    assert ranked["trade_date"].to_list() == [second_day]
+    assert ranked["ts_code"].to_list() == ["B"]
+    assert ranked["pct_ep_ttm"].to_list() == [50.0]
+    assert ranked["total_score"].to_list() == pytest.approx([50.0])

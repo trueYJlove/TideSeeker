@@ -1,0 +1,274 @@
+"""Factor lookup, point-in-time preparation, and the 120/90 session guard."""
+
+from collections.abc import Iterable
+from datetime import date, timedelta
+from pathlib import Path
+
+import polars as pl
+
+from quant_engine.data.pit import join_financial_asof
+from quant_engine.factors.base import KEY_COLUMNS, BaseFactor, FactorMeta
+from quant_engine.factors.builtin import builtins
+from quant_engine.factors.plugin import PluginValidationError, read_plugin
+
+_FINANCIAL_COLUMNS = (
+    "net_profit_ttm",
+    "net_profit_cum",
+    "net_profit_cum_ly",
+    "equity_begin",
+    "equity_end",
+)
+_MARKET_COLUMNS = (
+    "ts_code",
+    "trade_date",
+    "open",
+    "high",
+    "low",
+    "close",
+    "pre_close",
+    "adj_factor",
+    "volume",
+    "amount",
+    "turnover_rate",
+    "total_mv",
+    "circ_mv",
+    "up_limit",
+    "down_limit",
+    "is_suspended",
+    "is_st",
+)
+_PRICE_COLUMNS = ("open", "high", "low", "close")
+_GUARD_SESSIONS = 120
+_GUARD_PREFIX = 90
+_GUARD_TOLERANCE = 1e-9
+
+
+def _sample() -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
+    days = (date(2024, 1, 2) + timedelta(days=i) for i in range(_GUARD_SESSIONS * 2))
+    sessions = [day for day in days if day.weekday() < 5][:_GUARD_SESSIONS]
+    bars = []
+    values = []
+    reports = []
+    for asset in range(3):
+        code = f"00000{asset + 1}.SZ"
+        for index, day in enumerate(sessions):
+            adjusted = (
+                12.0 + 4 * asset + index * (0.04 - 0.02 * asset) + (index % 7) * 0.12
+            )
+            if index >= _GUARD_PREFIX:
+                adjusted *= 1.25 + 0.15 * asset
+            factor = 1.5 if index >= 35 else 1.0
+            price = adjusted / factor
+            amount = (15.0 + index % 9 + asset) * 100_000
+            bars.append(
+                (
+                    code,
+                    day,
+                    price,
+                    price * 1.01,
+                    price * 0.98,
+                    price,
+                    price * 0.995,
+                    factor,
+                    amount / price,
+                    amount,
+                    1 + (index % 5) / 4,
+                    10e8 + index * 10e6,
+                    8e8 + index * 5e6,
+                    price * 1.1,
+                    price * 0.9,
+                    index % (23 + asset) == 10,
+                    False,
+                )
+            )
+            values.append((code, day, 12.0 + asset + index / 100))
+        for report_day, period, profit in (
+            (sessions[5], date(2022, 12, 31), 1e7 + asset * 1e6),
+            (sessions[30], date(2023, 12, 31), 1.3e7 + asset * 2e6),
+            (sessions[100], date(2023, 12, 31), 2e7 + asset * 2e6),
+        ):
+            reports.append(
+                (
+                    code,
+                    report_day,
+                    period,
+                    report_day - timedelta(days=1),
+                    profit,
+                    profit,
+                    None,
+                    8e7 + asset * 1e6,
+                    9e7 + asset * 2e6,
+                )
+            )
+    return (
+        pl.DataFrame(
+            bars,
+            schema=dict(
+                zip(
+                    _MARKET_COLUMNS,
+                    (
+                        pl.String,
+                        pl.Date,
+                        *(pl.Float64 for _ in range(13)),
+                        pl.Boolean,
+                        pl.Boolean,
+                    ),
+                    strict=True,
+                )
+            ),
+            orient="row",
+        ),
+        pl.DataFrame(
+            reports,
+            schema={
+                "ts_code": pl.String,
+                "effective_date": pl.Date,
+                "report_period": pl.Date,
+                "ann_date": pl.Date,
+                **dict.fromkeys(_FINANCIAL_COLUMNS, pl.Float64),
+            },
+            orient="row",
+        ),
+        pl.DataFrame(
+            values,
+            schema={"ts_code": pl.String, "trade_date": pl.Date, "pe_ttm": pl.Float64},
+            orient="row",
+        ),
+    )
+
+
+def _prepare(
+    daily: pl.DataFrame,
+    fundamental: bool,
+    financial: pl.DataFrame | None,
+    valuation: pl.DataFrame | None,
+) -> pl.DataFrame:
+    market = daily.select(
+        column for column in _MARKET_COLUMNS if column in daily.columns
+    )
+    active = market.filter(~pl.col("is_suspended")).sort(KEY_COLUMNS)
+    active = active.with_columns(
+        pl.when(
+            (pl.col(price) * pl.col("adj_factor")).is_finite()
+            & (pl.col(price) > 0)
+            & (pl.col("adj_factor") > 0)
+        )
+        .then(pl.col(price) * pl.col("adj_factor"))
+        .alias(f"adj_{price}")
+        for price in _PRICE_COLUMNS
+        if price in active.columns
+    )
+    if fundamental:
+        if financial is not None:
+            active = join_financial_asof(active, financial).sort(KEY_COLUMNS)
+        else:
+            active = active.with_columns(
+                pl.lit(None, dtype=pl.Float64).alias(name)
+                for name in _FINANCIAL_COLUMNS
+            )
+        if valuation is not None:
+            active = active.join(
+                valuation.select(*KEY_COLUMNS, "pe_ttm"),
+                on=KEY_COLUMNS,
+                how="left",
+                validate="1:1",
+                maintain_order="left",
+            )
+        else:
+            active = active.with_columns(pl.lit(None, dtype=pl.Float64).alias("pe_ttm"))
+    return active
+
+
+def _calculate(
+    daily: pl.DataFrame,
+    factors: tuple[BaseFactor, ...],
+    financial: pl.DataFrame | None,
+    valuation: pl.DataFrame | None,
+) -> pl.DataFrame:
+    if not factors:
+        return daily
+    fundamental = any(factor.meta.requires_fundamental for factor in factors)
+    active = _prepare(daily, fundamental, financial, valuation)
+    raw = active.select(*KEY_COLUMNS, *(factor.raw_expression() for factor in factors))
+    return daily.join(
+        raw, on=KEY_COLUMNS, how="left", validate="1:1", maintain_order="left"
+    )
+
+
+def _assert_causal(factor: BaseFactor) -> None:
+    daily, financial, valuation = _sample()
+    cutoff = daily["trade_date"].unique().sort()[_GUARD_PREFIX - 1]
+    assert cutoff is not None
+    prefix = pl.col("trade_date") <= cutoff
+    column = factor.meta.raw_column
+    try:
+        full = (
+            _calculate(daily, (factor,), financial, valuation)
+            .filter(prefix)
+            .sort(KEY_COLUMNS)
+        )
+        short = _calculate(
+            daily.filter(prefix),
+            (factor,),
+            financial.filter(pl.col("effective_date") <= cutoff),
+            valuation.filter(prefix),
+        ).sort(KEY_COLUMNS)
+    except (TypeError, ValueError, pl.exceptions.PolarsError) as error:
+        raise PluginValidationError(
+            f"{factor.meta.id} failed the 120/90 session sample: {error}"
+        ) from error
+
+    comparable = pl.DataFrame(
+        {"full": full[column], "short": short[column]}
+    ).with_columns(
+        pl.when(pl.col(name).is_finite()).then(pl.col(name)).alias(name)
+        for name in ("full", "short")
+    )
+    if (comparable["full"].is_null() != comparable["short"].is_null()).any():
+        raise PluginValidationError(
+            f"{factor.meta.id} changed historical validity after truncation"
+        )
+    maximum = comparable.select((pl.col("full") - pl.col("short")).abs().max()).item()
+    if maximum is None:
+        raise PluginValidationError(
+            f"{factor.meta.id} produced no finite values in the first 90 sessions"
+        )
+    if maximum > _GUARD_TOLERANCE:
+        raise PluginValidationError(
+            f"{factor.meta.id} changed historical values by {maximum:.3g}"
+        )
+
+
+class FactorRegistry:
+    """Expose built-ins and register local plugins only after time-axis validation."""
+
+    def __init__(self) -> None:
+        self._factors = {factor.meta.id: factor for factor in builtins()}
+
+    def metadata(self, factor_id: str) -> FactorMeta:
+        return self._factors[factor_id].meta
+
+    def all_metadata(self) -> tuple[FactorMeta, ...]:
+        return tuple(factor.meta for factor in self._factors.values())
+
+    def load_plugin(self, path: Path) -> FactorMeta:
+        factor = read_plugin(path)
+        if factor.meta.id in self._factors:
+            raise PluginValidationError(f"Factor already registered: {factor.meta.id}")
+        _assert_causal(factor)
+        self._factors[factor.meta.id] = factor
+        return factor.meta
+
+    def compute(
+        self,
+        daily: pl.DataFrame,
+        factor_ids: Iterable[str],
+        *,
+        financial: pl.DataFrame | None = None,
+        valuation: pl.DataFrame | None = None,
+    ) -> pl.DataFrame:
+        """Compute requested factors on traded rows and restore suspension rows."""
+        factors = tuple(
+            self._factors[factor_id] for factor_id in dict.fromkeys(factor_ids)
+        )
+        return _calculate(daily, factors, financial, valuation)

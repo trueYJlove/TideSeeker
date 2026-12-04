@@ -1,0 +1,390 @@
+import json
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Any
+
+import polars as pl
+import pytest
+from polars.testing import assert_frame_equal
+
+from quant_engine.backtest.labels import build_labels, prepare_quotes
+from quant_engine.backtest.portfolio import PortfolioSettings, simulate_portfolio
+from quant_engine.backtest.run import run_backtest, validate_ranked_signals
+from quant_engine.config import WorkspaceConfig
+from quant_engine.data.store import ParquetStore
+from quant_engine.factors.registry import FactorRegistry
+from quant_engine.strategy.schema import StrategyConfig
+
+_ZERO = PortfolioSettings(slippage_bps=0, commission_rate=0, stamp_duty_rate=0)
+_LARGE = "BULL_LARGE"
+_RISK = "BEAR_RISK_OFF"
+
+
+def _dates(count: int) -> tuple[date, ...]:
+    return tuple(date(2025, 1, 2) + timedelta(days=i) for i in range(count))
+
+
+def _bars(
+    count: int,
+    tickers: str = "A",
+    overrides: dict[tuple[int, str], dict[str, Any]] | None = None,
+    *,
+    omit: set[tuple[int, str]] | None = None,
+) -> pl.DataFrame:
+    result = []
+    for i, day in enumerate(_dates(count)):
+        for code in tickers:
+            if omit is not None and (i, code) in omit:
+                continue
+            row = {
+                "ts_code": code,
+                "trade_date": day,
+                "open": 10.0,
+                "close": 10.0,
+                "adj_factor": 1.0,
+                "is_suspended": False,
+                "volume": 1000.0,
+                "up_limit": 11.0,
+                "down_limit": 9.0,
+            }
+            row.update((overrides or {}).get((i, code), {}))
+            result.append(row)
+    return pl.DataFrame(result)
+
+
+def _signals(
+    count: int, entries: dict[int, str], sizes: dict[int, int] | None = None
+) -> tuple[pl.DataFrame, pl.DataFrame]:
+    days = _dates(count)
+    ranked = pl.DataFrame(
+        [
+            (days[session], code, rank)
+            for session, codes in entries.items()
+            for rank, code in enumerate(codes, start=1)
+        ],
+        schema={"trade_date": pl.Date, "ts_code": pl.String, "rank_no": pl.Int32},
+        orient="row",
+    )
+    plans = pl.DataFrame(
+        [
+            (
+                days[session],
+                _LARGE if (slots := (sizes or {}).get(session, 1)) else _RISK,
+                slots,
+            )
+            for session in entries.keys() | (sizes or {}).keys()
+        ],
+        schema={
+            "trade_date": pl.Date,
+            "confirmed_regime": pl.String,
+            "top_k": pl.Int32,
+        },
+        orient="row",
+    )
+    return ranked, plans
+
+
+def _simulate(
+    bars: pl.DataFrame,
+    count: int,
+    entries: dict[int, str],
+    sizes: dict[int, int] | None = None,
+    *,
+    stocks: pl.DataFrame | None = None,
+    settings: PortfolioSettings = _ZERO,
+) -> Any:
+    ranked, plans = _signals(count, entries, sizes)
+    dates = _dates(count)
+    return simulate_portfolio(
+        prepare_quotes(bars, dates),
+        ranked,
+        plans,
+        dates,
+        start=dates[0],
+        end=dates[-1],
+        stocks=stocks,
+        settings=settings,
+    )
+
+
+def test_tc02_buys_next_open_instead_of_signal_close() -> None:
+    result = _simulate(
+        _bars(3, overrides={(1, "A"): {"open": 10.80}}),
+        3,
+        {0: "A"},
+        settings=PortfolioSettings(),
+    )
+    assert result.trades["trade_date"].to_list() == [_dates(3)[1]]
+    assert result.trades["fill_price"].to_list() == pytest.approx([10.8 * 1.001])
+
+
+@pytest.mark.parametrize("both_blocked", [False, True])
+def test_tc03_limit_up_uses_next_rank_but_never_exceeds_scan(
+    both_blocked: bool,
+) -> None:
+    overrides = {(1, "A"): {"open": 11.0}}
+    if both_blocked:
+        overrides[(1, "B")] = {"open": 11.0}
+    result = _simulate(_bars(3, "ABC", overrides), 3, {0: "ABC"})
+    assert result.audit["blocked_buy_limit_up"] == (2 if both_blocked else 1)
+    assert result.trades["ts_code"].to_list() == ([] if both_blocked else ["B"])
+
+
+def test_tc04_limit_down_keeps_pending_until_an_open_above_the_limit() -> None:
+    locked = {"open": 9.0, "close": 9.0}
+    bars = _bars(5, overrides={(2, "A"): locked, (3, "A"): locked})
+    result = _simulate(bars, 5, {0: "A", 2: "A", 3: "A"}, {1: 0})
+    assert result.daily_nav["pending_sells"].to_list() == [0, 0, 1, 1, 0]
+    assert result.audit["blocked_sell_limit_down"] == 2
+    assert result.trades["side"].to_list() == ["BUY", "SELL"]
+    assert result.trades["trade_date"].to_list()[-1] == _dates(5)[4]
+
+
+def test_tc05_suspension_marks_at_last_valid_close_and_realizes_gap() -> None:
+    suspended = {"is_suspended": True, "volume": 0.0, "close": 70.0}
+    bars = _bars(
+        5,
+        overrides={
+            (2, "A"): suspended,
+            (3, "A"): suspended,
+            (4, "A"): {"open": 8.0, "down_limit": 7.0},
+        },
+    )
+    result = _simulate(bars, 5, {0: "A"}, {1: 0})
+    assert result.daily_nav["nav"].to_list() == pytest.approx([1, 1, 1, 1, 0.8])
+    assert result.audit["blocked_sell_suspended"] == 2
+
+
+def test_tc06_split_keeps_adjusted_shares_and_equity_constant() -> None:
+    split = {
+        "open": 5.0,
+        "close": 5.0,
+        "adj_factor": 2.0,
+        "up_limit": 5.5,
+        "down_limit": 4.5,
+    }
+    bars = _bars(4, overrides={(2, "A"): split, (3, "A"): split})
+    result = _simulate(bars, 4, {0: "A"})
+    assert result.daily_nav["nav"].to_list() == pytest.approx([1] * 4, abs=1e-9)
+    assert result.trades["adj_shares"].to_list() == [10_000.0]
+
+
+def test_tc07_close_circuit_breaker_only_sells_on_next_open() -> None:
+    result = _simulate(_bars(4), 4, {0: "A"}, {1: 0})
+    assert result.trades["side"].to_list() == ["BUY", "SELL"]
+    assert result.trades["trade_date"].to_list() == list(_dates(4)[1:3])
+    assert result.trades["signal_date"].to_list() == list(_dates(4)[:2])
+
+
+def test_tc08_turnover_costs_conserve_cash_to_the_cent() -> None:
+    settings = PortfolioSettings()
+    result = _simulate(_bars(4), 4, {0: "A"}, {1: 0}, settings=settings)
+    buy_value = settings.initial_cash / (1 + settings.commission_rate)
+    sell_value = buy_value / 1.001 * 0.999
+    expected = sell_value * (1 - settings.commission_rate - settings.stamp_duty_rate)
+    assert result.daily_nav["cash"][-1] == pytest.approx(expected, abs=0.01)
+    assert result.trades["stamp_duty"].to_list() == pytest.approx(
+        [0.0, sell_value * settings.stamp_duty_rate]
+    )
+    assert sum(result.trades["cash_change"]) + settings.initial_cash == pytest.approx(
+        expected, abs=0.01
+    )
+
+
+def test_tc09_delisting_settles_the_last_valid_close_at_a_haircut() -> None:
+    bars = _bars(
+        5,
+        overrides={
+            (2, "A"): {"open": 9.0, "close": 9.0},
+            (3, "A"): {"open": 8.0, "close": 8.0, "down_limit": 8.0},
+        },
+        omit={(4, "A")},
+    )
+    stocks = pl.DataFrame({"ts_code": ["A"], "delist_date": [_dates(5)[4]]})
+    settings = PortfolioSettings(
+        slippage_bps=0, commission_rate=0, stamp_duty_rate=0, delist_haircut=0.25
+    )
+    result = _simulate(bars, 5, {0: "A"}, {1: 0}, stocks=stocks, settings=settings)
+    assert result.trades["reason"].to_list()[-1] == "DELIST"
+    assert result.daily_nav["nav"].to_list() == pytest.approx([1, 1, 0.9, 0.8, 0.6])
+    assert result.audit["delist_liquidations"] == 1
+
+
+def test_lot_and_minimum_commission_apply_to_raw_share_count() -> None:
+    settings = PortfolioSettings(
+        initial_cash=1200.0, lot_size_100=True, minimum_commission=5.0, slippage_bps=0
+    )
+    bars = _bars(3, overrides={(1, "A"): {"adj_factor": 2.0}})
+    result = _simulate(bars, 3, {0: "A"}, settings=settings)
+    assert result.trades["adj_shares"].to_list() == [50.0]
+    assert result.trades["gross_value"].to_list() == [1000.0]
+    assert result.trades["commission"].to_list() == [5.0]
+    assert result.daily_nav["cash"][-1] == 195.0
+
+
+def test_labels_keep_next_open_but_find_the_first_resume_and_settle_delistings() -> (
+    None
+):
+    dates = _dates(7)
+    bars = _bars(
+        7,
+        "ABC",
+        {
+            (1, "A"): {"open": 11.0},
+            (4, "A"): {"is_suspended": True, "volume": 0.0},
+            (5, "A"): {"open": 12.0},
+            (1, "B"): {"is_suspended": True, "volume": 0.0},
+            (3, "C"): {"close": 8.0, "adj_factor": 2.0},
+        },
+        omit={(j, "C") for j in range(4, 7)} | {(4, "B")},
+    )
+    stocks = pl.DataFrame({"ts_code": ["C"], "delist_date": [dates[4]]})
+    result = build_labels(prepare_quotes(bars, dates), dates, stocks).filter(
+        pl.col("trade_date") == dates[0]
+    )
+    assert result["entry_tradable"].to_list() == [False, False, True]
+    assert result["return_3"].to_list() == pytest.approx([12 / 11 - 1, 0, 16 / 10 - 1])
+
+
+def _write_workbench(root: Path, count: int) -> WorkspaceConfig:
+    config = WorkspaceConfig(root, {}, None)
+    store = ParquetStore(config.data_dir)
+    bars = (
+        _bars(count, "ABCDE")
+        .with_columns(
+            close=(pl.col("trade_date") - _dates(1)[0]).dt.total_days() * 0.02 + 10,
+        )
+        .with_columns(
+            open=pl.col("close"),
+            high=pl.col("close"),
+            low=pl.col("close"),
+            pre_close=pl.col("close") - 0.02,
+            amount=1000 * pl.col("close"),
+            up_limit=pl.col("close") * 1.1,
+            down_limit=pl.col("close") * 0.9,
+            is_st=pl.lit(False),
+        )
+    )
+    indices = pl.DataFrame(
+        [
+            (code, day, 100 * (1 + growth) ** index)
+            for index, day in enumerate(_dates(count))
+            for code, growth in (("000300.SH", 0.008), ("000852.SH", 0.003))
+        ],
+        schema={"index_code": pl.String, "trade_date": pl.Date, "close": pl.Float64},
+        orient="row",
+    )
+    for table, frame, year in (
+        ("daily_bars", bars, 2025),
+        ("index_daily", indices, None),
+        ("trade_calendar", pl.DataFrame({"trade_date": _dates(count)}), None),
+    ):
+        schema = store.schema(table)
+        ready = frame.with_columns(
+            pl.lit(None, dtype=dtype).alias(name)
+            for name, dtype in schema.items()
+            if name not in frame.columns
+        )
+        store.write(table, ready.select(schema.names()), year=year)
+    return config
+
+
+def test_tc01_prefix_consistency_and_workspace_artifacts(tmp_path: Path) -> None:
+    strategy = StrategyConfig.model_validate(
+        {
+            "id": "prefix",
+            "version": "1",
+            "routes": {
+                state: "score"
+                for state in (
+                    "BULL_LARGE",
+                    "BULL_SMALL",
+                    "OSC_LARGE",
+                    "OSC_SMALL",
+                    "BEAR_RISK_OFF",
+                )
+            },
+            "sub_strategies": {
+                "score": {"top_k": 2, "factors": [{"id": "rps_20d", "weight": 1.0}]}
+            },
+        }
+    )
+    registry = FactorRegistry()
+    days = _dates(120)
+    full = run_backtest(
+        _write_workbench(tmp_path / "full", 120), strategy, registry, days[25], days[-1]
+    )
+    short = run_backtest(
+        _write_workbench(tmp_path / "short", 90), strategy, registry, days[25], days[89]
+    )
+    assert short.ranking.height > 0 and short.validation.portfolio.trades.height > 0
+    for left, right, keys in (
+        (full.ranking, short.ranking, ["trade_date", "ts_code"]),
+        (
+            full.validation.portfolio.trades,
+            short.validation.portfolio.trades,
+            ["trade_date", "ts_code"],
+        ),
+        (
+            full.validation.portfolio.daily_nav,
+            short.validation.portfolio.daily_nav,
+            ["trade_date"],
+        ),
+    ):
+        prefix = pl.col("trade_date") <= days[88]
+        assert_frame_equal(
+            left.filter(prefix).sort(keys),
+            right.filter(prefix).sort(keys),
+            abs_tol=1e-12,
+            rel_tol=0,
+        )
+    assert {path.name for path in full.artifact_dir.iterdir()} == {
+        "quantile_stats.parquet",
+        "daily_nav.parquet",
+        "trades.parquet",
+        "audit_summary.json",
+    }
+    summary = json.loads(
+        (full.artifact_dir / "audit_summary.json").read_text(encoding="utf-8")
+    )
+    assert summary["run_id"] == full.run_id
+
+
+def test_tc10_perfect_factor_returns_unit_monotonicity_and_rank_ic() -> None:
+    days = _dates(26)
+    bars = _bars(
+        26,
+        "ABCDE",
+        {
+            (i, code): {"open": 10 + i * (5 - rank) * 0.1, "up_limit": 50.0}
+            for i in range(26)
+            for rank, code in enumerate("ABCDE")
+        },
+    )
+    ranked, plans = _signals(26, {i: "ABCDE" for i in range(10)})
+    result = validate_ranked_signals(
+        bars, ranked, plans, days, start=days[0], end=days[-1]
+    )
+    stats = result.quantile_stats
+    assert set(stats["scope"]) == {"ALL", "REGIME", "YEAR"}
+    assert set(stats["universe"]) == {"theoretical", "tradable"}
+    assert stats["monotonicity"].to_list() == pytest.approx([1.0] * stats.height)
+    assert stats["rank_ic"].to_list() == pytest.approx([1.0] * stats.height)
+
+
+def test_limit_up_signal_remains_in_the_theoretical_quantile_only() -> None:
+    dates = _dates(6)
+    bars = _bars(6, "ABCDE", {(1, "A"): {"open": 11.0}, (4, "A"): {"open": 12.0}})
+    ranked, plans = _signals(6, {0: "ABCDE"})
+    outcome = validate_ranked_signals(
+        bars, ranked, plans, dates, start=dates[0], end=dates[-1]
+    )
+    scope = outcome.quantile_stats.filter(
+        (pl.col("scope") == "ALL") & (pl.col("horizon") == 3)
+    )
+    theoretical = scope.filter(pl.col("universe") == "theoretical")
+    executable = scope.filter(pl.col("universe") == "tradable")
+    assert theoretical["quantile"].to_list() == [1, 2, 3, 4, 5]
+    assert executable["quantile"].to_list() == [2, 3, 4, 5]
+    assert theoretical["mean_return"][0] == pytest.approx(12 / 11 - 1)
+    assert outcome.portfolio.trades["ts_code"].to_list() == ["B"]

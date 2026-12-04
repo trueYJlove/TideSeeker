@@ -1,0 +1,213 @@
+import json
+import os
+import subprocess
+import sys
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Any
+
+import polars as pl
+
+from quant_engine.db.repositories import ManualTrade, WorkspaceRepository
+from quant_engine.db.sqlite import initialize_database, transaction
+
+
+def _sessions() -> list[date]:
+    dates = [date(2025, 1, 2) + timedelta(days=offset) for offset in range(150)]
+    return [day for day in dates if day.weekday() < 5][:90]
+
+
+def _local_source(root: Path, days: list[date]) -> None:
+    stocks = ["000001.SZ", "600000.SH"]
+    reference = root / "reference"
+    index = root / "market" / "index_daily"
+    daily = root / "market" / "daily_bars" / "year=2025"
+    reports = root / "fundamental"
+    for directory in (reference, index, daily, reports):
+        directory.mkdir(parents=True)
+    pl.DataFrame({"trade_date": days}).write_parquet(
+        reference / "trade_calendar.parquet"
+    )
+    pl.DataFrame(
+        {
+            "ts_code": stocks,
+            "name": ["sample one", "sample two"],
+            "list_date": [date(1999, 1, 4)] * 2,
+            "industry_l1": ["sample"] * 2,
+        }
+    ).write_parquet(reference / "stock_basic.parquet")
+    bars = []
+    for asset, code in enumerate(stocks):
+        for position, day in enumerate(days):
+            close = 10.0 + asset + position * (0.02 + asset * 0.015)
+            bars.append(
+                {
+                    "trade_date": day,
+                    "ts_code": code,
+                    "open": close,
+                    "high": close * 1.01,
+                    "low": close * 0.99,
+                    "close": close,
+                    "pre_close": close - 0.02,
+                    "adj_factor": 1.0,
+                    "volume": 1000.0,
+                    "amount": close * 1000,
+                    "turnover_rate": 1.0,
+                    "total_mv": 1_000_000.0,
+                    "circ_mv": 800_000.0,
+                    "is_suspended": False,
+                    "is_st": False,
+                }
+            )
+    pl.DataFrame(bars).write_parquet(daily / "part.parquet")
+    pl.DataFrame(
+        [
+            {
+                "index_code": code,
+                "trade_date": day,
+                "close": 100 * (1 + growth) ** position,
+                "amount": 10_000.0,
+            }
+            for position, day in enumerate(days)
+            for code, growth in (
+                ("000300.SH", 0.007),
+                ("000852.SH", 0.003),
+                ("000985.CSI", 0.005),
+            )
+        ]
+    ).write_parquet(index / "part.parquet")
+    pl.DataFrame(
+        [
+            {
+                "ts_code": code,
+                "report_period": period,
+                "ann_date": days[offset],
+                "net_profit_cum": profit,
+                "equity_begin": 500_000.0,
+                "equity_end": 510_000.0,
+            }
+            for code in stocks
+            for period, offset, profit in (
+                (date(2023, 12, 31), 1, 20_000.0),
+                (date(2024, 12, 31), 15, 40_000.0),
+            )
+        ]
+    ).write_parquet(reports / "financial_reports.parquet")
+
+
+def _command(workspace: Path, *args: str, expected: int = 0) -> dict[str, Any]:
+    launcher = Path(sys.executable).with_name(
+        "quant-engine.exe" if os.name == "nt" else "quant-engine"
+    )
+    result = subprocess.run(
+        [str(launcher), *args],
+        capture_output=True,
+        encoding="utf-8",
+        timeout=45,
+        env={
+            **os.environ,
+            "QUANT_WORKSPACE_DIR": str(workspace),
+            "PYTHONIOENCODING": "utf-8",
+        },
+    )
+    assert result.returncode == expected, result.stderr
+    data = json.loads(result.stdout)
+    assert isinstance(data, dict)
+    return data
+
+
+def test_four_installed_commands_share_the_workspace_and_record_results(
+    tmp_path: Path,
+) -> None:
+    dates = _sessions()
+    source, workspace = tmp_path / "input", tmp_path / "workspace"
+    _local_source(source, dates)
+    run = _command(
+        workspace,
+        "sync",
+        "--provider",
+        "local_parquet",
+        "--source-dir",
+        str(source),
+        "--start",
+        dates[0].isoformat(),
+        "--end",
+        dates[-1].isoformat(),
+    )
+    assert run["status"] == "DONE" and run["run"]["checkpoints"]["DONE"] >= 4
+    regime = _command(workspace, "regime", "--date", dates[-1].isoformat())
+    assert regime["regime"]["confirmed_regime"] == "BULL_LARGE"
+
+    arguments = ("screen", "--date", dates[-1].isoformat(), "--override", "OSC_SMALL")
+    screen = _command(workspace, *arguments)
+    assert screen["auto_regime"] == "BULL_LARGE"
+    assert screen["effective_regime"] == "OSC_SMALL" and screen["is_manual_override"]
+    assert (
+        screen["candidates"] and "contrib_trend_r2_slope_60d" in screen["candidates"][0]
+    )
+    snapshot, code = screen["snapshot_id"], screen["candidates"][0]["ts_code"]
+    with transaction(workspace / "workspace.db", immediate=True) as db:
+        db.execute(
+            "UPDATE screening_candidates SET user_note=? "
+            "WHERE snapshot_id=? AND ts_code=?",
+            ("manual review", snapshot, code),
+        )
+    assert _command(workspace, *arguments)["snapshot_id"] == snapshot
+    with transaction(workspace / "workspace.db") as db:
+        row = db.execute(
+            """SELECT user_note, factor_breakdown_json FROM screening_candidates
+            WHERE snapshot_id=? AND ts_code=?""",
+            (snapshot, code),
+        ).fetchone()
+        assert row is not None and row[0] == "manual review"
+        assert "trend_r2_slope_60d" in json.loads(row[1])
+
+    backtest = _command(workspace, "backtest", "--strategy", "a_share_regime_v1")
+    assert set(path.name for path in Path(backtest["artifact_dir"]).iterdir()) == {
+        "quantile_stats.parquet",
+        "daily_nav.parquet",
+        "trades.parquet",
+        "audit_summary.json",
+    }
+    assert backtest["audit"]["pit_mode"] == "EXACT_ANN_DATE"
+    assert backtest["audit"]["trade_count"] > 0
+    repository = WorkspaceRepository(workspace / "workspace.db")
+    saved = repository.backtest_run(backtest["run_id"])
+    assert saved is not None and saved["artifact_dir"] == backtest["artifact_dir"]
+    assert repository.strategy("a_share_regime_v1") is not None
+
+
+def test_sync_partial_returns_machine_readable_error_and_checkpoint(
+    tmp_path: Path,
+) -> None:
+    data = _command(
+        tmp_path,
+        "sync",
+        "--provider",
+        "local_parquet",
+        "--source-dir",
+        str(tmp_path / "missing"),
+        "--start",
+        "2025-01-02",
+        "--end",
+        "2025-01-03",
+        expected=1,
+    )
+    assert data["status"] == "PARTIAL" and data["run"]["checkpoints"]["FAILED"] == 1
+    assert "Missing local trading calendar" in data["failures"][0]["message"]
+
+
+def test_manual_journal_repository_uses_distinct_user_records(tmp_path: Path) -> None:
+    path = tmp_path / "workspace.db"
+    initialize_database(path)
+    repository = WorkspaceRepository(path)
+    trade_id = repository.record_trade(
+        ManualTrade("600000.SH", date(2025, 6, 3), 10.5, 100)
+    )
+    record = repository.journal_trade(trade_id)
+    assert record is not None
+    assert (record["ts_code"], record["entry_date"], record["entry_shares"]) == (
+        "600000.SH",
+        "2025-06-03",
+        100,
+    )

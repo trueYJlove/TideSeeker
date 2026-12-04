@@ -1,0 +1,50 @@
+id: a_share_regime_v1
+version: "1"
+
+universe_filters:
+  - {field: is_suspended, op: eq, value: false}
+  - {field: is_st, op: eq, value: false}
+
+routes:
+  BULL_LARGE: bull_large
+  BULL_SMALL: bull_small
+  OSC_LARGE: osc_large
+  OSC_SMALL: osc_small
+  BEAR_RISK_OFF: cash_only
+
+sub_strategies:
+  bull_large:
+    top_k: 20
+    factors:
+      - {id: trend_r2_slope_60d, weight: 0.30}
+      - {id: rps_20d, weight: 0.25}
+      - {id: up_vol_ratio_20d, weight: 0.20}
+      - {id: roe_ttm, weight: 0.15}
+      - {id: profit_yoy, weight: 0.10}
+  bull_small:
+    top_k: 20
+    factors:
+      - {id: rps_20d, weight: 0.30}
+      - {id: dist_high_60d, weight: 0.25}
+      - {id: vol_ratio_5_20, direction: desc, weight: 0.20}
+      - {id: downside_vol_20d, direction: asc, weight: 0.15}
+      - {id: profit_yoy, weight: 0.10}
+  osc_large:
+    top_k: 20
+    factors:
+      - {id: ep_ttm, weight: 0.25}
+      - {id: roe_ttm, weight: 0.25}
+      - {id: bias_20d, direction: asc, weight: 0.20}
+      - {id: vol_20d, direction: asc, weight: 0.15}
+      - {id: turnover_20d, direction: asc, weight: 0.15}
+  osc_small:
+    top_k: 20
+    factors:
+      - {id: trend_r2_slope_60d, weight: 0.25}
+      - {id: ret_5d, direction: asc, weight: 0.25}
+      - {id: price_pos_20d, direction: asc, weight: 0.20}
+      - {id: vol_ratio_5_20, direction: asc, weight: 0.15}
+      - {id: max_dd_60d, direction: asc, weight: 0.15}
+  cash_only:
+    top_k: 0
+    factors: []

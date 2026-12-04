@@ -1,0 +1,359 @@
+"""Workspace Parquet contracts and read-only DuckDB views."""
+
+import os
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import date
+from functools import partial
+from os import replace as atomic_replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import sleep
+
+import duckdb
+import polars as pl
+
+from quant_engine.concurrency import StorageRWLock
+
+_IS_WINDOWS = os.name == "nt"
+_SCHEMA_VERSION = "1"
+_STORAGE_LOCK = StorageRWLock()
+
+
+@dataclass(frozen=True)
+class _Table:
+    path: str
+    schema: pl.Schema
+    sort_by: tuple[str, ...]
+
+
+_TABLES = {
+    "daily_bars": _Table(
+        "market/daily_bars",
+        pl.Schema(
+            {
+                "ts_code": pl.String,
+                "trade_date": pl.Date,
+                "open": pl.Float64,
+                "high": pl.Float64,
+                "low": pl.Float64,
+                "close": pl.Float64,
+                "pre_close": pl.Float64,
+                "adj_factor": pl.Float64,
+                "volume": pl.Float64,
+                "amount": pl.Float64,
+                "turnover_rate": pl.Float64,
+                "total_mv": pl.Float64,
+                "circ_mv": pl.Float64,
+                "up_limit": pl.Float64,
+                "down_limit": pl.Float64,
+                "is_suspended": pl.Boolean,
+                "is_st": pl.Boolean,
+            }
+        ),
+        ("ts_code", "trade_date"),
+    ),
+    "index_daily": _Table(
+        "market/index_daily/part.parquet",
+        pl.Schema(
+            {
+                "index_code": pl.String,
+                "trade_date": pl.Date,
+                "open": pl.Float64,
+                "high": pl.Float64,
+                "low": pl.Float64,
+                "close": pl.Float64,
+                "pct_chg": pl.Float64,
+                "amount": pl.Float64,
+            }
+        ),
+        ("index_code", "trade_date"),
+    ),
+    "stock_basic": _Table(
+        "reference/stock_basic.parquet",
+        pl.Schema(
+            {
+                "ts_code": pl.String,
+                "name": pl.String,
+                "exchange": pl.String,
+                "board": pl.String,
+                "industry_l1": pl.String,
+                "list_date": pl.Date,
+                "delist_date": pl.Date,
+                "is_delisted": pl.Boolean,
+            }
+        ),
+        ("ts_code",),
+    ),
+    "financial_pit": _Table(
+        "fundamental/financial_pit.parquet",
+        pl.Schema(
+            {
+                "ts_code": pl.String,
+                "report_type": pl.String,
+                "report_period": pl.Date,
+                "ann_date": pl.Date,
+                "effective_date": pl.Date,
+                "is_statutory_fallback": pl.Boolean,
+                "net_profit_ttm": pl.Float64,
+                "net_profit_cum": pl.Float64,
+                "net_profit_cum_ly": pl.Float64,
+                "equity_begin": pl.Float64,
+                "equity_end": pl.Float64,
+            }
+        ),
+        ("ts_code", "effective_date", "report_period"),
+    ),
+    "risk_events": _Table(
+        "events/risk_events.parquet",
+        pl.Schema(
+            {
+                "ts_code": pl.String,
+                "event_type": pl.String,
+                "severity": pl.String,
+                "summary": pl.String,
+                "ann_date": pl.Date,
+                "event_date": pl.Date,
+                "impact_ratio": pl.Float64,
+            }
+        ),
+        ("ts_code", "event_date"),
+    ),
+    "market_regime_daily": _Table(
+        "derived/market_regime_daily.parquet",
+        pl.Schema(
+            {
+                "trade_date": pl.Date,
+                "raw_regime": pl.String,
+                "confirmed_regime": pl.String,
+                "is_circuit_breaker": pl.Boolean,
+                "days_in_regime": pl.Int32,
+                "cooldown_remaining": pl.Int32,
+                "confidence_score": pl.Float64,
+                "breadth_ma20": pl.Float64,
+                "comp_idx_dev": pl.Float64,
+                "comp_ma20_slope": pl.Float64,
+                "style_spread_20d": pl.Float64,
+                "mkt_amt_ratio": pl.Float64,
+                "panic_drop_ratio": pl.Float64,
+            }
+        ),
+        ("trade_date",),
+    ),
+    "valuation_daily": _Table(
+        "market/valuation_daily/part.parquet",
+        pl.Schema({"ts_code": pl.String, "trade_date": pl.Date, "pe_ttm": pl.Float64}),
+        ("ts_code", "trade_date"),
+    ),
+    "trade_calendar": _Table(
+        "reference/trade_calendar.parquet",
+        pl.Schema({"trade_date": pl.Date}),
+        ("trade_date",),
+    ),
+    "st_intervals": _Table(
+        "reference/st_intervals.parquet",
+        pl.Schema(
+            {
+                "ts_code": pl.String,
+                "start_date": pl.Date,
+                "end_date": pl.Date,
+                "is_st": pl.Boolean,
+            }
+        ),
+        ("ts_code", "start_date"),
+    ),
+}
+
+_DUCKDB_TYPES = {
+    pl.String: "VARCHAR",
+    pl.Date: "DATE",
+    pl.Float64: "DOUBLE",
+    pl.Boolean: "BOOLEAN",
+    pl.Int32: "INTEGER",
+}
+
+
+def publish_staged_file(staged: Path, destination: Path, lock: StorageRWLock) -> None:
+    """Publish a complete file staged on the destination filesystem.
+
+    Readers must hold the same lock from opening through closing the destination.
+    A failed replace leaves disposal or reuse of the staged file to the caller.
+    """
+    with lock.write_lock():
+        replace_staged_file(staged, destination)
+
+
+def replace_staged_file(staged: Path, destination: Path) -> None:
+    """Replace a file whose caller already holds any required publication lock."""
+    if _IS_WINDOWS:
+        for _ in range(5):
+            try:
+                atomic_replace(staged, destination)
+            except PermissionError:
+                sleep(0.2)
+            else:
+                return
+    atomic_replace(staged, destination)
+
+
+def _check_parquet(path: Path, table: _Table) -> None:
+    version = pl.read_parquet_metadata(path).get("schema_version")
+    if version != _SCHEMA_VERSION:
+        raise ValueError(f"Unexpected schema_version {version!r} in {path}")
+    if pl.read_parquet_schema(path) != table.schema:
+        raise ValueError(f"Unexpected Parquet schema in {path}")
+
+
+class ParquetStore:
+    """Read tables and publish complete partitions under the process-wide lock."""
+
+    def __init__(self, data_dir: Path) -> None:
+        self._data_dir = data_dir.resolve()
+
+    def _files(self, name: str, table: _Table) -> list[Path]:
+        path = self._data_dir / table.path
+        if name == "daily_bars":
+            return sorted(path.glob("year=[0-9][0-9][0-9][0-9]/part.parquet"))
+        return [path] if path.is_file() else []
+
+    def schema(self, name: str) -> pl.Schema:
+        return pl.Schema(_TABLES[name].schema)
+
+    def _stage(
+        self, name: str, frame: pl.DataFrame, year: int | None, staged: Path
+    ) -> Path:
+        table = _TABLES[name]
+        if dict(frame.schema) != dict(table.schema):
+            raise ValueError(f"Unexpected schema for {name}")
+        for key in table.sort_by:
+            if frame[key].null_count():
+                raise ValueError(f"Null sort key {key} in {name}")
+
+        destination = self._data_dir / table.path
+        if name == "daily_bars":
+            if year is None or not 1 <= year <= 9999:
+                raise ValueError("daily_bars requires a valid partition year")
+            if not (frame["trade_date"].dt.year() == year).all():
+                raise ValueError(f"trade_date outside partition year {year}")
+            destination = destination / f"year={year:04d}" / "part.parquet"
+        elif year is not None:
+            raise ValueError(f"{name} has no yearly partition")
+
+        if name == "market_regime_daily" and frame["trade_date"].is_duplicated().any():
+            raise ValueError("market_regime_daily requires unique trade_date values")
+
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        ordered = frame.select(table.schema.names()).sort(table.sort_by)
+        ordered.write_parquet(staged, metadata={"schema_version": _SCHEMA_VERSION})
+        _check_parquet(staged, table)
+        return destination
+
+    def write(self, name: str, frame: pl.DataFrame, *, year: int | None = None) -> None:
+        """Validate and atomically replace a table or one daily-bars partition."""
+        staging = self._data_dir / ".staging"
+        staging.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix="run_", dir=staging) as directory:
+            staged = Path(directory) / "part.parquet.tmp"
+            destination = self._stage(name, frame, year, staged)
+            publish_staged_file(staged, destination, _STORAGE_LOCK)
+
+    def apply_updates(
+        self,
+        build: Callable[
+            [Callable[[str], pl.DataFrame]],
+            Iterable[tuple[str, pl.DataFrame, int | None]],
+        ],
+    ) -> None:
+        """Read, prepare and publish a group of complete files under one write lock."""
+        staging = self._data_dir / ".staging"
+        staging.mkdir(parents=True, exist_ok=True)
+        with (
+            _STORAGE_LOCK.write_lock(),
+            TemporaryDirectory(prefix="publish_", dir=staging) as directory,
+        ):
+            files = []
+            for sequence, (name, frame, year) in enumerate(build(self._read)):
+                staged = Path(directory) / f"{sequence}.part.parquet.tmp"
+                files.append((staged, self._stage(name, frame, year, staged)))
+            for staged, destination in files:
+                replace_staged_file(staged, destination)
+
+    def _read(self, name: str, *, start: date | None = None) -> pl.DataFrame:
+        table = _TABLES[name]
+        paths = self._files(name, table)
+        if name == "daily_bars" and start is not None:
+            paths = [
+                path
+                for path in paths
+                if int(path.parent.name.removeprefix("year=")) >= start.year
+            ]
+        for path in paths:
+            _check_parquet(path, table)
+        if not paths:
+            return pl.DataFrame(schema=table.schema)
+        if start is not None and "trade_date" in table.schema:
+            return (
+                pl.scan_parquet(paths, hive_partitioning=False)
+                .filter(pl.col("trade_date") >= start)
+                .sort(table.sort_by)
+                .collect()
+            )
+        return pl.read_parquet(paths, hive_partitioning=False).sort(table.sort_by)
+
+    def read(self, name: str) -> pl.DataFrame:
+        """Read all published partitions in the specified sort order."""
+        with _STORAGE_LOCK.read_lock():
+            return self._read(name)
+
+    def market_date_bounds(self) -> tuple[date, date] | None:
+        """Find available trading dates without materializing the quote columns."""
+        with _STORAGE_LOCK.read_lock():
+            table = _TABLES["daily_bars"]
+            paths = self._files("daily_bars", table)
+            if not paths:
+                return None
+            for path in paths:
+                _check_parquet(path, table)
+            first, last = (
+                pl.scan_parquet(paths, hive_partitioning=False)
+                .select(
+                    pl.col("trade_date").min().alias("first"),
+                    pl.col("trade_date").max().alias("last"),
+                )
+                .collect()
+                .row(0)
+            )
+            if isinstance(first, date) and isinstance(last, date):
+                return first, last
+            return None
+
+    @contextmanager
+    def read_snapshot(
+        self, *, start: date | None = None
+    ) -> Iterator[Callable[[str], pl.DataFrame]]:
+        """Read a set of tables from one consistent workspace publication."""
+        with _STORAGE_LOCK.read_lock():
+            yield partial(self._read, start=start)
+
+    @contextmanager
+    def duckdb_views(self) -> Iterator[duckdb.DuckDBPyConnection]:
+        """Keep the referenced files stable for the lifetime of the view session."""
+        with _STORAGE_LOCK.read_lock(), duckdb.connect() as connection:
+            for name, table in _TABLES.items():
+                paths = self._files(name, table)
+                for path in paths:
+                    _check_parquet(path, table)
+                if paths:
+                    relation = connection.from_parquet(
+                        [str(path) for path in paths], hive_partitioning=False
+                    )
+                else:
+                    columns = ", ".join(
+                        f"CAST(NULL AS {_DUCKDB_TYPES[dtype.base_type()]}) AS {column}"
+                        for column, dtype in table.schema.items()
+                    )
+                    relation = connection.sql(f"SELECT {columns} WHERE false")
+                relation.create_view(name)
+
+            yield connection

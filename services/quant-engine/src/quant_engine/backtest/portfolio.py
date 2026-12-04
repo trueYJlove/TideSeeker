@@ -1,0 +1,472 @@
+"""Daily portfolio simulation with raw-price checks and adjusted-share accounting."""
+
+from collections import defaultdict
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import date
+from math import floor, fsum, isfinite
+
+import polars as pl
+
+from quant_engine.backtest.labels import LIMIT_EPSILON
+
+_QUOTE_COLUMNS = (
+    "_session",
+    "open",
+    "close",
+    "adj_factor",
+    "volume",
+    "is_suspended",
+    "up_limit",
+    "down_limit",
+)
+_TRADE_SCHEMA = {
+    "trade_date": pl.Date,
+    "signal_date": pl.Date,
+    "ts_code": pl.String,
+    "side": pl.String,
+    "reason": pl.String,
+    "rank_no": pl.Int32,
+    "adj_shares": pl.Float64,
+    "raw_open": pl.Float64,
+    "fill_price": pl.Float64,
+    "gross_value": pl.Float64,
+    "commission": pl.Float64,
+    "stamp_duty": pl.Float64,
+    "cash_change": pl.Float64,
+}
+_NAV_SCHEMA = {
+    "trade_date": pl.Date,
+    "signal_date": pl.Date,
+    "confirmed_regime": pl.String,
+    "cash": pl.Float64,
+    "market_value": pl.Float64,
+    "equity": pl.Float64,
+    "nav": pl.Float64,
+    "positions": pl.Int32,
+    "pending_sells": pl.Int32,
+}
+
+
+@dataclass(frozen=True, slots=True)
+class PortfolioSettings:
+    initial_cash: float = 100_000.0
+    rebalance_period_days: int = 5
+    rebalance_on_regime_change: bool = True
+    slippage_bps: float = 10.0
+    commission_rate: float = 0.00025
+    stamp_duty_rate: float = 0.0005
+    lot_size_100: bool = False
+    minimum_commission: float = 0.0
+    delist_haircut: float = 0.0
+
+    def __post_init__(self) -> None:
+        if not isfinite(self.initial_cash) or self.initial_cash <= 0:
+            raise ValueError("initial_cash must be positive and finite")
+        if (
+            type(self.rebalance_period_days) is not int
+            or self.rebalance_period_days < 1
+        ):
+            raise ValueError("rebalance_period_days must be a positive integer")
+        if not 0 <= self.slippage_bps < 10_000:
+            raise ValueError("slippage_bps must be in [0, 10000)")
+        if not (0 <= self.commission_rate < 1 and 0 <= self.stamp_duty_rate < 1):
+            raise ValueError("Commission and stamp duty rates must be in [0, 1)")
+        if not isfinite(self.minimum_commission) or self.minimum_commission < 0:
+            raise ValueError("minimum_commission must be finite and nonnegative")
+        if not 0 <= self.delist_haircut <= 1:
+            raise ValueError("delist_haircut must be in [0, 1]")
+
+
+@dataclass(frozen=True, slots=True)
+class PortfolioResult:
+    daily_nav: pl.DataFrame
+    trades: pl.DataFrame
+    audit: dict[str, int | float]
+
+
+def _positive(value: float | None) -> bool:
+    return value is not None and isfinite(value) and value > 0
+
+
+@dataclass(frozen=True, slots=True)
+class _Quote:
+    open: float | None
+    close: float | None
+    adj_factor: float | None
+    volume: float | None
+    suspended: bool
+    up_limit: float | None
+    down_limit: float | None
+
+    def mark(self, price: float | None) -> float | None:
+        if self.suspended is not False or not (
+            _positive(price) and _positive(self.adj_factor) and _positive(self.volume)
+        ):
+            return None
+        assert price is not None and self.adj_factor is not None
+        adjusted = price * self.adj_factor
+        return adjusted if isfinite(adjusted) else None
+
+
+class _QuoteBook:
+    """Index compact quote ranges by ticker, without materializing Python rows."""
+
+    def __init__(self, market: pl.DataFrame) -> None:
+        self._quotes = market.select(_QUOTE_COLUMNS)
+        self._sessions = self._quotes["_session"]
+        self._ranges: dict[str, tuple[int, int, int, int]] = {}
+        offsets = market.group_by("ts_code", maintain_order=True).agg(
+            pl.len().alias("size"),
+            pl.col("_session").first().alias("first"),
+            pl.col("_session").last().alias("last"),
+        )
+        offset = 0
+        for code, length, first, last in offsets.iter_rows():
+            self._ranges[code] = (offset, length, first, last)
+            offset += length
+
+    def get(self, ticker: str, session: int) -> _Quote | None:
+        section = self._ranges.get(ticker)
+        if section is None:
+            return None
+        offset, length, first, last = section
+        if not first <= session <= last:
+            return None
+        if length == last - first + 1:
+            row = offset + session - first
+        else:
+            row = offset + int(
+                self._sessions.slice(offset, length).search_sorted(session)
+            )
+        index, *quote = self._quotes.row(row)
+        return _Quote(*quote) if index == session else None
+
+
+@dataclass(slots=True)
+class _Position:
+    shares: float
+    bought: date
+    last_close: float
+    pending_sell: bool = False
+
+
+@dataclass(slots=True)
+class _Portfolio:
+    settings: PortfolioSettings
+    cash: float
+    holdings: dict[str, _Position] = field(default_factory=dict)
+    trades: list[tuple[object, ...]] = field(default_factory=list)
+    counters: dict[str, int] = field(
+        default_factory=lambda: dict.fromkeys(
+            (
+                "blocked_buy_limit_up",
+                "blocked_buy_suspended",
+                "blocked_sell_limit_down",
+                "blocked_sell_suspended",
+                "blocked_sell_t_plus_1",
+                "delist_liquidations",
+            ),
+            0,
+        )
+    )
+
+    def _commission(self, gross: float) -> float:
+        return max(
+            gross * self.settings.commission_rate, self.settings.minimum_commission
+        )
+
+    def _sell(
+        self,
+        day: date,
+        signal_day: date | None,
+        ticker: str,
+        fill: float,
+        opening: float | None,
+        reason: str,
+    ) -> None:
+        held = self.holdings.pop(ticker)
+        gross = fill * held.shares
+        commission = self._commission(gross) if gross > 0 else 0.0
+        tax = gross * self.settings.stamp_duty_rate
+        cash_change = gross - commission - tax
+        self.cash += cash_change
+        self.trades.append(
+            (
+                day,
+                signal_day,
+                ticker,
+                "SELL",
+                reason,
+                None,
+                held.shares,
+                opening,
+                fill,
+                gross,
+                commission,
+                tax,
+                cash_change,
+            )
+        )
+
+    def sell_open(
+        self,
+        day: date,
+        signal_day: date | None,
+        ticker: str,
+        quote: _Quote | None,
+        reason: str,
+    ) -> None:
+        held = self.holdings[ticker]
+        held.pending_sell = True
+        if held.bought == day:
+            self.counters["blocked_sell_t_plus_1"] += 1
+            return
+        price = quote.mark(quote.open) if quote is not None else None
+        if (
+            price is None
+            or quote is None
+            or quote.open is None
+            or quote.down_limit is None
+            or not isfinite(quote.down_limit)
+            or quote.down_limit < 0
+        ):
+            self.counters["blocked_sell_suspended"] += 1
+            return
+        if quote.open <= quote.down_limit + LIMIT_EPSILON:
+            self.counters["blocked_sell_limit_down"] += 1
+            return
+        fill = price * (1 - self.settings.slippage_bps / 10_000)
+        self._sell(day, signal_day, ticker, fill, quote.open, reason)
+
+    def buy_open(
+        self,
+        day: date,
+        signal_day: date,
+        ticker: str,
+        rank: int,
+        quote: _Quote | None,
+        budget: float,
+    ) -> None:
+        price = quote.mark(quote.open) if quote is not None else None
+        if (
+            price is None
+            or quote is None
+            or quote.open is None
+            or quote.up_limit is None
+            or not quote.up_limit > 0
+        ):
+            self.counters["blocked_buy_suspended"] += 1
+            return
+        if quote.open >= quote.up_limit - LIMIT_EPSILON:
+            self.counters["blocked_buy_limit_up"] += 1
+            return
+        budget = min(budget, self.cash)
+        gross_cap = min(
+            budget / (1 + self.settings.commission_rate),
+            budget - self.settings.minimum_commission,
+        )
+        if gross_cap <= 0:
+            return
+        fill = price * (1 + self.settings.slippage_bps / 10_000)
+        shares = gross_cap / fill
+        if self.settings.lot_size_100:
+            assert quote.adj_factor is not None
+            shares = floor(shares * quote.adj_factor / 100) * 100 / quote.adj_factor
+        if shares <= 0:
+            return
+        gross = shares * fill
+        commission = self._commission(gross)
+        cash_change = -(gross + commission)
+        self.cash = max(0.0, self.cash + cash_change)
+        self.holdings[ticker] = _Position(shares, day, price)
+        self.trades.append(
+            (
+                day,
+                signal_day,
+                ticker,
+                "BUY",
+                "REBALANCE",
+                rank,
+                shares,
+                quote.open,
+                fill,
+                gross,
+                commission,
+                0.0,
+                cash_change,
+            )
+        )
+
+    def close_day(
+        self,
+        day: date,
+        signal_day: date | None,
+        quotes: dict[str, _Quote | None],
+        delisted: dict[str, date],
+    ) -> float:
+        for ticker, held in list(self.holdings.items()):
+            if ticker in delisted and delisted[ticker] <= day:
+                fill = held.last_close * (1 - self.settings.delist_haircut)
+                self._sell(day, signal_day, ticker, fill, None, "DELIST")
+                self.counters["delist_liquidations"] += 1
+                continue
+            quote = quotes.get(ticker)
+            close = quote.mark(quote.close) if quote is not None else None
+            if close is not None:
+                held.last_close = close
+        return fsum(held.shares * held.last_close for held in self.holdings.values())
+
+
+def _candidate_lists(
+    ranked: pl.DataFrame, max_scan: int
+) -> dict[date, list[tuple[int, str]]]:
+    candidates: dict[date, list[tuple[int, str]]] = defaultdict(list)
+    for day, rank, code in (
+        ranked.filter(pl.col("rank_no") <= max_scan)
+        .select("trade_date", "rank_no", "ts_code")
+        .sort(["trade_date", "rank_no", "ts_code"])
+        .iter_rows()
+    ):
+        candidates[day].append((rank, code))
+    return candidates
+
+
+def simulate_portfolio(
+    market: pl.DataFrame,
+    ranked: pl.DataFrame,
+    plans: pl.DataFrame,
+    sessions: Sequence[date],
+    *,
+    start: date,
+    end: date,
+    stocks: pl.DataFrame | None = None,
+    settings: PortfolioSettings | None = None,
+) -> PortfolioResult:
+    """Simulate opening orders from the immediately preceding in-window close."""
+    settings = settings or PortfolioSettings()
+    portfolio = _Portfolio(settings, settings.initial_cash)
+    book = _QuoteBook(market)
+    routes = {
+        day: (regime, slots)
+        for day, regime, slots in plans.select(
+            "trade_date", "confirmed_regime", "top_k"
+        ).iter_rows()
+    }
+    top = max((slots for _, slots in routes.values()), default=0)
+    candidates = _candidate_lists(ranked, min(2 * top, top + 15))
+    delisted = (
+        dict(stocks.select("ts_code", "delist_date").drop_nulls().iter_rows())
+        if stocks is not None
+        else {}
+    )
+    last_rebalance: int | None = None
+    last_regime: str | None = None
+    nav: list[tuple[object, ...]] = []
+    for session, day in enumerate(sessions):
+        if day < start or day > end:
+            continue
+        previous = (
+            sessions[session - 1]
+            if session and sessions[session - 1] >= start
+            else None
+        )
+        route = routes.get(previous) if previous is not None else None
+        regime, limit = route if route is not None else (None, 0)
+        can_rebalance = route is not None and (
+            limit == 0
+            or last_rebalance is None
+            or settings.rebalance_on_regime_change
+            and regime != last_regime
+            or session - last_rebalance >= settings.rebalance_period_days
+        )
+        ranked_today = (
+            candidates.get(previous, [])
+            if previous is not None and can_rebalance
+            else []
+        )
+        targets = {code for rank, code in ranked_today if rank <= limit}
+        quotes = {ticker: book.get(ticker, session) for ticker in portfolio.holdings}
+        for ticker, held in list(portfolio.holdings.items()):
+            if ticker in delisted and delisted[ticker] <= day:
+                continue
+            if held.pending_sell or (can_rebalance and ticker not in targets):
+                reason = "PENDING" if held.pending_sell else "REBALANCE"
+                portfolio.sell_open(day, previous, ticker, quotes[ticker], reason)
+
+        if can_rebalance and previous is not None:
+            last_rebalance = session
+            if limit > len(portfolio.holdings) and portfolio.cash > 0:
+                _buy_candidates(
+                    portfolio,
+                    book,
+                    quotes,
+                    ranked_today,
+                    delisted,
+                    session,
+                    day,
+                    previous,
+                    limit,
+                )
+        if route is not None:
+            last_regime = regime
+        market_value = portfolio.close_day(day, previous, quotes, delisted)
+        equity = portfolio.cash + market_value
+        nav.append(
+            (
+                day,
+                previous,
+                regime,
+                portfolio.cash,
+                market_value,
+                equity,
+                equity / settings.initial_cash,
+                len(portfolio.holdings),
+                sum(held.pending_sell for held in portfolio.holdings.values()),
+            )
+        )
+
+    daily = pl.DataFrame(nav, schema=_NAV_SCHEMA, orient="row")
+    trades = pl.DataFrame(portfolio.trades, schema=_TRADE_SCHEMA, orient="row")
+    final_equity = (
+        float(daily["equity"][-1]) if not daily.is_empty() else settings.initial_cash
+    )
+    audit: dict[str, int | float] = {
+        **portfolio.counters,
+        "trade_count": trades.height,
+        "initial_cash": settings.initial_cash,
+        "final_equity": final_equity,
+        "total_return": final_equity / settings.initial_cash - 1,
+    }
+    return PortfolioResult(daily, trades, audit)
+
+
+def _buy_candidates(
+    portfolio: _Portfolio,
+    book: _QuoteBook,
+    quotes: dict[str, _Quote | None],
+    candidates: list[tuple[int, str]],
+    delisted: dict[str, date],
+    session: int,
+    day: date,
+    previous: date,
+    limit: int,
+) -> None:
+    values = []
+    for ticker, held in portfolio.holdings.items():
+        quote = quotes[ticker]
+        mark = quote.mark(quote.open) if quote is not None else None
+        values.append(held.shares * (mark if mark is not None else held.last_close))
+    equity = portfolio.cash + fsum(values)
+    budget = min(portfolio.cash / (limit - len(portfolio.holdings)), equity / limit)
+    scan = min(2 * limit, limit + 15)
+    for rank, ticker in candidates:
+        if rank > scan or len(portfolio.holdings) == limit or portfolio.cash <= 0:
+            break
+        if ticker in portfolio.holdings or (
+            ticker in delisted and delisted[ticker] <= day
+        ):
+            continue
+        if ticker not in quotes:
+            quotes[ticker] = book.get(ticker, session)
+        portfolio.buy_open(day, previous, ticker, rank, quotes[ticker], budget)

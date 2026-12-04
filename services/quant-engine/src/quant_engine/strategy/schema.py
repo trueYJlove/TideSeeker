@@ -1,0 +1,187 @@
+"""Strict, declarative YAML strategies with typed universe filters."""
+
+from math import fsum, isfinite
+from pathlib import Path
+from typing import Any, Literal, Self
+
+import polars as pl
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from yaml.constructor import ConstructorError
+from yaml.nodes import MappingNode
+
+from quant_engine.factors.base import FACTOR_ID_PATTERN, Direction
+from quant_engine.factors.registry import FactorRegistry
+from quant_engine.regime.classifier import MarketRegime
+
+_BOOL_FIELDS = {"is_st", "is_suspended"}
+REFERENCE_FILTER_FIELDS = {"board", "exchange", "industry_l1"}
+_TEXT_FIELDS = {"ts_code", *REFERENCE_FILTER_FIELDS}
+_NUMBER_FIELDS = {"close", "volume", "amount", "turnover_rate", "total_mv", "circ_mv"}
+_COMPARISONS = {"eq", "ne", "gt", "gte", "lt", "lte"}
+_WEIGHT_TOLERANCE = 1e-6
+
+
+class _StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+
+class UniverseFilter(_StrictModel):
+    field: str
+    op: Literal["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in"]
+    value: bool | str | int | float | list[str]
+
+    @model_validator(mode="after")
+    def check_type(self) -> Self:
+        if self.field in _BOOL_FIELDS:
+            if self.op not in ("eq", "ne") or type(self.value) is not bool:
+                raise ValueError(f"{self.field} requires eq or ne and a boolean")
+        elif self.field in _TEXT_FIELDS:
+            if self.op in ("eq", "ne") and isinstance(self.value, str):
+                return self
+            if (
+                self.op in ("in", "not_in")
+                and isinstance(self.value, list)
+                and self.value
+            ):
+                return self
+            raise ValueError(
+                f"{self.field} requires a string or a nonempty string list"
+            )
+        elif self.field in _NUMBER_FIELDS:
+            if self.op not in _COMPARISONS or type(self.value) not in (int, float):
+                raise ValueError(f"{self.field} requires a numeric comparison")
+            assert isinstance(self.value, (int, float))
+            try:
+                finite = isfinite(self.value)
+            except OverflowError:
+                finite = False
+            if not finite:
+                raise ValueError(f"{self.field} requires a finite comparison value")
+        else:
+            raise ValueError(f"Unknown universe filter field {self.field!r}")
+        return self
+
+    def expression(self) -> pl.Expr:
+        column = pl.col(self.field)
+        value = self.value
+        if self.field in _NUMBER_FIELDS:
+            column = pl.when(column.is_finite()).then(column)
+        if self.op in ("in", "not_in"):
+            assert isinstance(value, list)
+            matches = column.is_in(value)
+            return matches if self.op == "in" else ~matches
+        match self.op:
+            case "eq":
+                return column == value
+            case "ne":
+                return column != value
+            case "gt":
+                return column > value
+            case "gte":
+                return column >= value
+            case "lt":
+                return column < value
+            case "lte":
+                return column <= value
+        raise AssertionError(f"Unsupported validated filter operation {self.op}")
+
+
+class FactorWeight(_StrictModel):
+    id: str = Field(pattern=FACTOR_ID_PATTERN)
+    weight: float = Field(gt=0, le=1, allow_inf_nan=False)
+    direction: Direction | None = None
+
+
+class SubStrategy(_StrictModel):
+    top_k: int = Field(ge=0)
+    factors: list[FactorWeight] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def check_factors(self) -> Self:
+        if self.top_k == 0:
+            if self.factors:
+                raise ValueError("A cash-only sub-strategy must have no factors")
+            return self
+        ids = [factor.id for factor in self.factors]
+        if not ids or len(set(ids)) != len(ids):
+            raise ValueError("Scoring requires a nonempty list of distinct factors")
+        if abs(fsum(factor.weight for factor in self.factors) - 1) > _WEIGHT_TOLERANCE:
+            raise ValueError("Factor weights must sum to one within 1e-6")
+        return self
+
+
+def resolve_direction(factor: FactorWeight, registry: FactorRegistry) -> Direction:
+    try:
+        default = registry.metadata(factor.id).default_direction
+    except KeyError as error:
+        raise ValueError(f"Unknown factor {factor.id!r}") from error
+    direction = factor.direction if factor.direction is not None else default
+    if direction is None:
+        raise ValueError(
+            f"Factor {factor.id!r} requires an explicit asc or desc direction"
+        )
+    return direction
+
+
+class StrategyConfig(_StrictModel):
+    id: str = Field(pattern=FACTOR_ID_PATTERN)
+    version: str = Field(min_length=1)
+    universe_filters: list[UniverseFilter] = Field(default_factory=list)
+    sub_strategies: dict[str, SubStrategy]
+    routes: dict[str, str]
+
+    @model_validator(mode="after")
+    def check_routes(self) -> Self:
+        if set(self.routes) != {str(regime) for regime in MarketRegime}:
+            raise ValueError("Routes must cover exactly the five market regimes")
+        unknown = set(self.routes.values()) - self.sub_strategies.keys()
+        if unknown:
+            raise ValueError(
+                f"Routes reference unknown sub-strategies: {sorted(unknown)}"
+            )
+        return self
+
+    def check_registry(self, registry: FactorRegistry) -> None:
+        for branch in self.sub_strategies.values():
+            for factor in branch.factors:
+                resolve_direction(factor, registry)
+
+
+class _StrategyLoader(yaml.SafeLoader):
+    def construct_mapping(
+        self, node: MappingNode, deep: bool = False
+    ) -> dict[Any, Any]:
+        self.flatten_mapping(node)
+        seen: set[object] = set()
+        for key_node, _ in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            if not isinstance(key, str):
+                raise ConstructorError(
+                    None, None, "Expected a string strategy key", key_node.start_mark
+                )
+            if key in seen:
+                raise ConstructorError(
+                    None, None, f"Duplicate strategy key {key!r}", key_node.start_mark
+                )
+            seen.add(key)
+        return super().construct_mapping(node, deep=deep)
+
+
+def load_strategy(path: Path, registry: FactorRegistry) -> StrategyConfig:
+    """Load a safe YAML document and check all factor references before routing."""
+    return parse_strategy(
+        path.read_text(encoding="utf-8-sig"), registry, source=path.name
+    )
+
+
+def parse_strategy(
+    content: str, registry: FactorRegistry, *, source: str = "strategy"
+) -> StrategyConfig:
+    try:
+        data = yaml.load(content, Loader=_StrategyLoader)
+    except yaml.YAMLError as error:
+        raise ValueError(f"Invalid strategy YAML in {source}: {error}") from error
+    strategy = StrategyConfig.model_validate(data)
+    strategy.check_registry(registry)
+    return strategy
