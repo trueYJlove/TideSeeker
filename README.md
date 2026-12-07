@@ -63,13 +63,15 @@ print(result.run_id, result.status, result.failures)
 - 本地数据源使用 `LocalParquetProvider(Path(...))`，输入目录独立于输出工作区。必需文件为 `reference/trade_calendar.parquet`、`reference/stock_basic.parquet` 及所请求年份的 `market/daily_bars/year=YYYY/part.parquet`。交易日历包含 `trade_date` 和可选 `is_open`。可选输入支持指数、财报、历史 ST 区间和风险事件，路径见适配器代码。财报需要覆盖相应公告日及其后的交易日历，缺日期的财报按法定兜底处理。
 - `market/valuation_daily/part.parquet` 单独保留可用的 `pe_ttm`，供盈利收益率兜底使用。`daily_bars` 延续定稿列结构。
 
+数据降级边界：BaoStock 行情中的 `total_mv` 与 `circ_mv` 为空；`ep_ttm` 回退 `1/pe_ttm`，且不自动拉取财报。未通过 `--disclosures` 提供 PIT 财报时，依赖财报的因子（`roe_ttm`、`profit_yoy`）将无有效值。
+
 ### 查看 M3 市场状态
 
 行情或指数发布后，内核按工作区交易日历回放可用历史，更新 `derived/market_regime_daily.parquet`。可通过 `ParquetStore.read("market_regime_daily")` 查看六项观测、原始候选态、确认态、熔断标记与剩余冷却日。需要指定起止日期时，在回放完成后裁切结果。
 
 个股广度按具备 20 个有效交易样本的股票计算，成交额与恐慌比例使用当日非 ST 正常交易股。缺失观测会中断常规确认。首次可判定时初始化确认态，后续中性区间沿用最近确认的大小盘方向。重复熔断会重新开始五日冷却。`confidence_score` 保留为空，定稿尚未定义计算公式。
 
-**实网待复验**　BaoStock 全市场同步与 Tushare Pro 实网调用待复验。
+BaoStock 全市场 5,154 只股票增量同步与断点续传已实网核验通过；Tushare Pro 实网调用待配置 `TUSHARE_TOKEN` 后补验。
 
 ### 运行 M4 策略选股
 
@@ -132,6 +134,8 @@ uv run quant-engine backtest --strategy a_share_regime_v1
 本地导入使用 `--provider local_parquet --source-dir <目录>`。Tushare Pro 通过环境变量 `TUSHARE_TOKEN` 读取凭据。`sync` 返回 `PARTIAL` 时退出码为 1，JSON 中保留运行 ID 和失败分片。可用同一窗口或 `--run-id` 续跑。
 
 BaoStock 同步提供行情和原始 `peTTM`。如需同时发布 PIT 财报，使用 `--disclosures <Parquet 文件>` 提供从原始披露和更正公告核对的财报。每个公告版本单独一行，填入 `ts_code`、`report_period`、`ann_date`、年初至报告期末的归母净利润 `net_profit_cum`、期末归母股东权益 `equity_end` 和公告链接 `source_url`。金额单位为人民币元，可选 `equity_begin`。续跑会保留已下载行情及估值，财报在正式发布前载入。公告文件缺失或校验失败时会保留市场分片并记录发布失败。
+
+数据降级边界：BaoStock 行情中的 `total_mv` 与 `circ_mv` 为空；`ep_ttm` 回退 `1/pe_ttm`，且不自动拉取财报。未通过 `--disclosures` 提供 PIT 财报时，依赖财报的因子（`roe_ttm`、`profit_yoy`）将无有效值。
 
 父进程通过 `uv run python -m quant_engine.main` 启动服务，并保持 stdin 管道打开。服务绑定 `127.0.0.1` 的动态端口，启动成功后向 stdout 写入一行 `ENGINE_READY` JSON，包含 `event`、`host`、`port`、`session_token` 和 `pid`。客户端使用该端口调用 `GET /api/v1/system/health`，在 `X-Session-Token` 发送握手令牌。Host 仅接受 `127.0.0.1` 或 `localhost`，可附握手端口。非法 Host 返回 403，令牌缺失或错误返回 401。父进程关闭 stdin 后服务自行退出。服务日志写入工作区 `logs/engine.log`，单份 10 MiB，保留 5 份备份。
 
