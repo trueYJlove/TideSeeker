@@ -1,0 +1,206 @@
+"""Bounded in-process background jobs with cooperative cancellation."""
+
+import logging
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from threading import Event, RLock
+from typing import Callable, Mapping
+from uuid import uuid4
+
+from quant_engine.api.errors import ApiError
+from quant_engine.config import WorkspaceConfig
+from quant_engine.data.store import ParquetStore
+from quant_engine.db.repositories import JobStatus, JobType, WorkspaceRepository
+
+ProgressCallback = Callable[[float, str, str], None]
+ProviderRegistrar = Callable[[object], None]
+JobOperation = Callable[
+    [Event, ProgressCallback, ProviderRegistrar], Mapping[str, object]
+]
+
+_TERMINAL = {"SUCCEEDED", "FAILED", "CANCELLED"}
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+@dataclass(slots=True)
+class _Control:
+    job_id: str
+    job_type: JobType
+    operation: JobOperation
+    cancel_event: Event = field(default_factory=Event)
+    future: Future[None] | None = None
+    provider: object | None = None
+
+
+class JobManager:
+    def __init__(
+        self,
+        config: WorkspaceConfig,
+        store: ParquetStore,
+        repository: WorkspaceRepository,
+    ) -> None:
+        self._config = config
+        self._store = store
+        self._repository = repository
+        self._sync_executor = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="engine-sync"
+        )
+        self._backtest_executor = ThreadPoolExecutor(
+            max_workers=2, thread_name_prefix="engine-backtest"
+        )
+        self._controls: dict[str, _Control] = {}
+        self._lock = RLock()
+        self._shutdown = False
+
+    def submit(
+        self,
+        job_type: JobType,
+        params: Mapping[str, object],
+        operation: JobOperation,
+    ) -> dict[str, object]:
+        with self._lock:
+            if self._shutdown:
+                raise ApiError(409, "CONFLICT", "The engine is shutting down")
+            if job_type == "SYNC" and self._repository.has_active_job("SYNC"):
+                raise ApiError(409, "CONFLICT", "A data sync job is already active")
+            job_id = str(uuid4())
+            self._repository.create_job(job_id, job_type, params)
+            control = _Control(job_id, job_type, operation)
+            self._controls[job_id] = control
+            executor = (
+                self._sync_executor if job_type == "SYNC" else self._backtest_executor
+            )
+            control.future = executor.submit(self._execute, control)
+            return self._repository.get_job(job_id) or {}
+
+    def _execute(self, control: _Control) -> None:
+        if control.cancel_event.is_set():
+            self._finish(control, "CANCELLED", message="Cancelled before start")
+            return
+        self._repository.update_job(
+            control.job_id,
+            status="RUNNING",
+            stage="RUNNING",
+            message="Job started",
+            started_at=_now(),
+        )
+
+        def progress(percent: float, stage: str, message: str) -> None:
+            bounded = min(100.0, max(0.0, float(percent)))
+            self._repository.update_job(
+                control.job_id,
+                progress_pct=bounded,
+                stage=stage,
+                message=message,
+            )
+
+        def register_provider(provider: object) -> None:
+            with self._lock:
+                control.provider = provider
+                cancelled = control.cancel_event.is_set()
+            if cancelled:
+                self._abort_provider(provider)
+
+        try:
+            result = control.operation(
+                control.cancel_event, progress, register_provider
+            )
+        except Exception as error:
+            from quant_engine.data.etl import SyncCancelled
+
+            if isinstance(error, SyncCancelled) or control.cancel_event.is_set():
+                self._finish(control, "CANCELLED", message="Job cancelled")
+                return
+            logging.getLogger("quant_engine.jobs").exception(
+                "Background job failed: %s", control.job_id
+            )
+            self._finish(
+                control,
+                "FAILED",
+                message="Job failed",
+                error_message="Job failed; see engine.log",
+            )
+            return
+        if control.cancel_event.is_set():
+            self._finish(control, "CANCELLED", message="Job cancelled")
+        else:
+            self._finish(control, "SUCCEEDED", message="Job completed", result=result)
+
+    def _finish(
+        self,
+        control: _Control,
+        status: JobStatus,
+        *,
+        message: str,
+        result: Mapping[str, object] | None = None,
+        error_message: str | None = None,
+    ) -> None:
+        self._repository.update_job(
+            control.job_id,
+            status=status,
+            stage=status,
+            message=message,
+            result=result,
+            error_message=error_message,
+            finished_at=_now(),
+            progress_pct=100.0 if status == "SUCCEEDED" else None,
+        )
+        with self._lock:
+            self._controls.pop(control.job_id, None)
+
+    def get(self, job_id: str) -> dict[str, object] | None:
+        return self._repository.get_job(job_id)
+
+    def cancel(self, job_id: str) -> dict[str, object] | None:
+        provider: object | None = None
+        with self._lock:
+            job = self._repository.get_job(job_id)
+            if job is None:
+                return None
+            status = str(job["status"])
+            if status in _TERMINAL:
+                raise ApiError(409, "CONFLICT", "A completed job cannot be cancelled")
+            control = self._controls.get(job_id)
+            if control is None:
+                raise ApiError(409, "CONFLICT", "The job is no longer active")
+            control.cancel_event.set()
+            if status == "QUEUED" and control.future is not None:
+                if control.future.cancel():
+                    self._finish(control, "CANCELLED", message="Cancelled before start")
+                    return self._repository.get_job(job_id)
+            provider = control.provider
+            self._repository.update_job(
+                job_id, stage="CANCEL_REQUESTED", message="Cancellation requested"
+            )
+        if provider is not None:
+            self._abort_provider(provider)
+        return self._repository.get_job(job_id)
+
+    def shutdown(self) -> None:
+        with self._lock:
+            self._shutdown = True
+            controls = list(self._controls.values())
+            for control in controls:
+                control.cancel_event.set()
+                if control.future is not None and control.future.cancel():
+                    self._finish(control, "CANCELLED", message="Engine shutdown")
+        for control in controls:
+            if control.provider is not None:
+                self._abort_provider(control.provider)
+        self._sync_executor.shutdown(wait=False, cancel_futures=True)
+        self._backtest_executor.shutdown(wait=False, cancel_futures=True)
+
+    @staticmethod
+    def _abort_provider(provider: object) -> None:
+        abort = getattr(provider, "abort", None)
+        if callable(abort):
+            try:
+                abort()
+            except Exception:
+                logging.getLogger("quant_engine.jobs").exception(
+                    "Failed to abort a provider"
+                )

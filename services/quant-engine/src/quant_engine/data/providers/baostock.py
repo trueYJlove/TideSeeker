@@ -252,3 +252,8 @@ class BaoStockProvider(BaseDataProvider):
     def close(self) -> None:
         self._worker.close()
         self._index_source.close()
+
+    def abort(self) -> None:
+        self._abort_event.set()
+        self._worker.terminate()
+        self._index_source.abort()

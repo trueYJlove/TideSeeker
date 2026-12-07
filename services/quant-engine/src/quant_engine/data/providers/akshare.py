@@ -81,3 +81,7 @@ class AKShareIndexProvider(BaseDataProvider):
 
     def close(self) -> None:
         self._worker.close()
+
+    def abort(self) -> None:
+        self._abort_event.set()
+        self._worker.terminate()

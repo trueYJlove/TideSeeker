@@ -7,20 +7,57 @@ import os
 import secrets
 import socket
 from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager
 from threading import Thread
-from typing import TextIO
+from typing import AsyncIterator, TextIO
 
 import uvicorn
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import Response
+
+from quant_engine.api.context import AppContext
+from quant_engine.api.errors import (
+    StrictJSONResponse,
+    error_body,
+    install_error_handlers,
+)
+from quant_engine.api.routes import data, jobs, regime, screening, system
+from quant_engine.config import WorkspaceConfig, initialize_workspace
+from quant_engine.db.sqlite import initialize_database
 
 LOOPBACK = "127.0.0.1"
 
 
-def create_app(port: int, session_token: str) -> FastAPI:
+def create_app(
+    port: int,
+    session_token: str,
+    config: WorkspaceConfig | None = None,
+) -> FastAPI:
     if not 1 <= port <= 65535 or not session_token:
         raise ValueError("The local service needs a bound port and a session token")
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    workspace = config or initialize_workspace()
+    initialize_database(workspace.database_path)
+    context = AppContext.create(workspace)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        await asyncio.to_thread(
+            context.repository.fail_orphaned_jobs, "ENGINE_RESTARTED"
+        )
+        try:
+            yield
+        finally:
+            await asyncio.to_thread(context.jobs.shutdown)
+
+    app = FastAPI(
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        default_response_class=StrictJSONResponse,
+        lifespan=lifespan,
+    )
+    app.state.context = context
+    install_error_handlers(app)
     allowed_hosts = {LOOPBACK, "localhost", f"{LOOPBACK}:{port}", f"localhost:{port}"}
     expected = session_token.encode("ascii")
 
@@ -31,17 +68,26 @@ def create_app(port: int, session_token: str) -> FastAPI:
     ) -> Response:
         hosts = request.headers.getlist("host")
         if len(hosts) != 1 or hosts[0].lower() not in allowed_hosts:
-            return JSONResponse({"detail": "Invalid Host"}, status_code=403)
+            return StrictJSONResponse(
+                error_body("FORBIDDEN_HOST", "Invalid Host"), status_code=403
+            )
         tokens = request.headers.getlist("x-session-token")
         if len(tokens) != 1 or not secrets.compare_digest(
             tokens[0].encode("latin-1"), expected
         ):
-            return JSONResponse({"detail": "Invalid session token"}, status_code=401)
+            return StrictJSONResponse(
+                error_body("UNAUTHORIZED", "Invalid session token"), status_code=401
+            )
         return await call_next(request)
 
-    @app.get("/api/v1/system/health")
-    async def health() -> dict[str, str]:
-        return {"status": "ok"}
+    for router in (
+        system.router,
+        jobs.router,
+        data.router,
+        regime.router,
+        screening.router,
+    ):
+        app.include_router(router)
 
     return app
 

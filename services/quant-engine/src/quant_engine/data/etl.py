@@ -6,11 +6,11 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, date, datetime
 from itertools import islice
 from math import isfinite
 from pathlib import Path
-from threading import Lock
+from threading import Event, Lock
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -54,6 +54,10 @@ class SyncResult:
     run_id: str
     status: Literal["DONE", "PARTIAL"]
     failures: tuple[tuple[Partition, str], ...] = ()
+
+
+class SyncCancelled(Exception):
+    """Raised after completed partition checkpoints have been persisted."""
 
 
 @dataclass(frozen=True)
@@ -114,12 +118,16 @@ class IncrementalETL:
         provider: BaseDataProvider | None = None,
         *,
         run_id: str | None = None,
+        cancel_event: Event | None = None,
+        progress_callback: Callable[[float, str, str], None] | None = None,
     ) -> SyncResult:
         """Sync a closed date window and resume any matching unfinished run."""
         source = provider or BaoStockProvider()
         with _SYNC_LOCK:
             try:
-                return self._sync(source, window, run_id)
+                return self._sync(
+                    source, window, run_id, cancel_event, progress_callback
+                )
             finally:
                 source.close()
 
@@ -148,9 +156,17 @@ class IncrementalETL:
             ).fetchone()
             if row is None:
                 db.execute(
-                    """INSERT INTO data_sync_runs (id, provider, sync_scope, status)
-                    VALUES (?, ?, ?, 'RUNNING')""",
-                    (run_id, source.name, scope),
+                    """INSERT INTO data_sync_runs
+                    (id, provider, sync_scope, status, created_at)
+                    VALUES (?, ?, ?, 'RUNNING', ?)""",
+                    (
+                        run_id,
+                        source.name,
+                        scope,
+                        datetime.now(UTC)
+                        .isoformat(timespec="seconds")
+                        .replace("+00:00", "Z"),
+                    ),
                 )
                 return run_id, False
             if row[:2] != (source.name, scope):
@@ -160,7 +176,14 @@ class IncrementalETL:
             if row[2] == "DONE":
                 return run_id, True
             db.execute(
-                "UPDATE data_sync_runs SET status='RUNNING' WHERE id=?", (run_id,)
+                """UPDATE data_sync_runs SET status='RUNNING',
+                created_at=COALESCE(created_at, ?) WHERE id=?""",
+                (
+                    datetime.now(UTC)
+                    .isoformat(timespec="seconds")
+                    .replace("+00:00", "Z"),
+                    run_id,
+                ),
             )
             return run_id, False
 
@@ -305,6 +328,8 @@ class IncrementalETL:
         directory: Path,
         pending: Iterable[Partition],
         sessions: frozenset[date],
+        cancel_event: Event | None,
+        progress_callback: Callable[[float, str, str], None] | None,
     ) -> tuple[tuple[Partition, str], ...]:
         sequence = (
             max(
@@ -320,8 +345,13 @@ class IncrementalETL:
         failures: list[tuple[Partition, str]] = []
         row_count = 0
         workers = source.capabilities.max_concurrency
+        remaining = list(pending)
+        total = len(remaining)
+        completed = 0
         with ThreadPoolExecutor(max_workers=workers) as executor:
-            for group in _chunks(pending, workers):
+            for group in _chunks(remaining, workers):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise SyncCancelled
                 tasks = [
                     executor.submit(self._fetch, source, part, window, sessions)
                     for part in group
@@ -340,6 +370,17 @@ class IncrementalETL:
                         sequence += 1
                         buffer.clear()
                         row_count = 0
+                    completed += 1
+                if progress_callback is not None:
+                    percent = 100.0 if total == 0 else completed * 100.0 / total
+                    progress_callback(
+                        percent, "SYNC_DOWNLOAD", f"{completed}/{total} partitions"
+                    )
+                if cancel_event is not None and cancel_event.is_set():
+                    if buffer:
+                        self._stage(run_id, directory, sequence, buffer)
+                        buffer.clear()
+                    raise SyncCancelled
                 if failures:
                     break
         if buffer:
@@ -450,8 +491,7 @@ class IncrementalETL:
                 )
             )
             latest: dict[str, Row] = {
-                str(row["ts_code"]): row
-                for row in prior_rows.iter_rows(named=True)
+                str(row["ts_code"]): row for row in prior_rows.iter_rows(named=True)
             }
             for row in daily.sort(["ts_code", "trade_date"]).iter_rows(named=True):
                 code = str(row["ts_code"])
@@ -574,9 +614,15 @@ class IncrementalETL:
         source: BaseDataProvider,
         window: DateRange,
         run_id: str | None,
+        cancel_event: Event | None,
+        progress_callback: Callable[[float, str, str], None] | None,
     ) -> SyncResult:
         initialize_database(self._db)
+        if cancel_event is not None and cancel_event.is_set():
+            raise SyncCancelled
         run_id, done = self._run(source, window, run_id)
+        if progress_callback is not None:
+            progress_callback(0.0, "SYNC_PLAN", "Planning partitions")
         directory = self._staging / f"run_{run_id}"
         if directory.resolve().parent != self._staging.resolve():
             raise RuntimeError(
@@ -596,6 +642,13 @@ class IncrementalETL:
             KeyError,
             pl.exceptions.PolarsError,
         ) as error:
+            if cancel_event is not None and cancel_event.is_set():
+                with transaction(self._db, immediate=True) as db:
+                    db.execute(
+                        "UPDATE data_sync_runs SET status='PARTIAL' WHERE id=?",
+                        (run_id,),
+                    )
+                raise SyncCancelled from error
             plan = Partition("plan", "metadata")
             self._stage(
                 run_id,
@@ -606,14 +659,29 @@ class IncrementalETL:
             return self._partial(run_id, ((plan, str(error)),))
         self._register(run_id, parts)
         done_parts = self._checkpoints(run_id)
-        failures = self._download(
-            source,
-            window,
-            run_id,
-            directory,
-            (part for part in parts if part not in done_parts),
-            frozenset(day for day in calendar if window.start <= day <= window.end),
-        )
+        try:
+            failures = self._download(
+                source,
+                window,
+                run_id,
+                directory,
+                (part for part in parts if part not in done_parts),
+                frozenset(day for day in calendar if window.start <= day <= window.end),
+                cancel_event,
+                progress_callback,
+            )
+        except SyncCancelled:
+            with transaction(self._db, immediate=True) as db:
+                db.execute(
+                    "UPDATE data_sync_runs SET status='PARTIAL' WHERE id=?", (run_id,)
+                )
+            raise
+        if cancel_event is not None and cancel_event.is_set():
+            with transaction(self._db, immediate=True) as db:
+                db.execute(
+                    "UPDATE data_sync_runs SET status='PARTIAL' WHERE id=?", (run_id,)
+                )
+            raise SyncCancelled
         if failures:
             return self._partial(run_id, failures)
 
