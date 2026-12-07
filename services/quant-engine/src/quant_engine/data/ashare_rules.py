@@ -16,6 +16,7 @@ _MAIN_REGISTRATION = date(2023, 4, 10)
 _CHINEXT_REGISTRATION = date(2020, 8, 24)
 _CENTS = Decimal("0.01")
 _PRICE_COLUMNS = ("open", "high", "low", "close", "pre_close", "adj_factor")
+_ADJUSTMENT_REFERENCE_TOLERANCE = 0.05
 
 
 def normalize_code(value: str) -> str:
@@ -125,6 +126,40 @@ def _validate_bar(row: Row) -> None:
     ):
         raise ValueError(
             f"Invalid amount/volume for {row['ts_code']} on {row['trade_date']}"
+        )
+
+
+def validate_adjustment_continuity(previous: Row, current: Row) -> None:
+    """Reject a daily adjustment factor that breaks the adjusted reference price."""
+    previous_close = number(previous.get("close"))
+    previous_factor = number(previous.get("adj_factor"))
+    reference_price = number(current.get("pre_close"))
+    current_factor = number(current.get("adj_factor"))
+    if (
+        previous_close is None
+        or previous_factor is None
+        or reference_price is None
+        or current_factor is None
+        or previous_close <= 0
+        or previous_factor <= 0
+        or reference_price <= 0
+        or current_factor <= 0
+    ):
+        return
+
+    previous_adjusted_close = previous_close * previous_factor
+    current_adjusted_reference = reference_price * current_factor
+    ratio = current_adjusted_reference / previous_adjusted_close
+    if not isfinite(ratio) or not (
+        1 - _ADJUSTMENT_REFERENCE_TOLERANCE
+        <= ratio
+        <= 1 + _ADJUSTMENT_REFERENCE_TOLERANCE
+    ):
+        raise ValueError(
+            "Adjustment factor continuity failed for "
+            f"{current.get('ts_code')} on {current.get('trade_date')}: "
+            f"adjusted pre_close is {ratio:.6g} times the previous adjusted close "
+            f"({previous.get('trade_date')})"
         )
 
 

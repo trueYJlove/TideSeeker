@@ -216,6 +216,40 @@ def test_permanent_error_is_checkpointed_and_publication_waits(
     assert etl.store.read("daily_bars").height == 3
 
 
+def test_incremental_adjustment_factor_reversion_blocks_publication(
+    workspace: Path,
+    daily_bars: pl.DataFrame,
+    stock_basic: pl.DataFrame,
+) -> None:
+    etl = IncrementalETL(initialize_workspace())
+    first_sync = etl.sync(
+        DateRange(_CALENDAR[1], _CALENDAR[2]),
+        Source(daily_bars.head(2), stock_basic),
+    )
+    assert first_sync.status == "DONE"
+    prior_bars = etl.store.read("daily_bars")
+    prior_stocks = etl.store.read("stock_basic")
+
+    reversion = daily_bars.tail(1).with_columns(
+        pl.lit(1.0).alias("adj_factor"),
+        pl.lit(False).alias("is_suspended"),
+        pl.lit(1000.0).alias("volume"),
+        pl.lit(50_000.0).alias("amount"),
+    )
+    result = etl.sync(
+        DateRange(_CALENDAR[-1], _CALENDAR[-1]),
+        Source(reversion, stock_basic),
+    )
+
+    assert result.status == "PARTIAL"
+    assert result.failures[0][0] == Partition("publish", "workspace")
+    assert "000001.SZ" in result.failures[0][1]
+    assert _CALENDAR[-1].isoformat() in result.failures[0][1]
+    assert "continuity failed" in result.failures[0][1]
+    assert_frame_equal(etl.store.read("daily_bars"), prior_bars)
+    assert_frame_equal(etl.store.read("stock_basic"), prior_stocks)
+
+
 def test_local_parquet_provider_uses_separate_source_and_merges_incrementally(
     workspace: Path,
     daily_bars: pl.DataFrame,

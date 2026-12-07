@@ -5,7 +5,12 @@ import httpx
 import pytest
 
 from quant_engine.data import base
-from quant_engine.data.base import DateRange, Partition, Row, TransientProviderError
+from quant_engine.data.base import (
+    DateRange,
+    Partition,
+    Row,
+    TransientProviderError,
+)
 from quant_engine.data.providers._worker import AdapterWorker
 from quant_engine.data.providers.akshare import AKShareIndexProvider
 from quant_engine.data.providers.baostock import BaoStockProvider
@@ -73,9 +78,10 @@ def test_tushare_direct_post_converts_market_units(
 
 
 class BaoResponses(AdapterWorker):
-    def __init__(self) -> None:
+    def __init__(self, adjustment_rows: list[Row] | None = None) -> None:
         self.closed = 0
         self.attempts = 0
+        self.adjustment_rows = adjustment_rows
 
     def close(self) -> None:
         self.closed += 1
@@ -85,7 +91,11 @@ class BaoResponses(AdapterWorker):
             self.attempts += 1
             if self.attempts == 1:
                 raise TransientProviderError("session disconnected", disconnected=True)
-            return [{"dividOperateDate": "2025-06-04", "backAdjustFactor": "2.0"}]
+            return (
+                self.adjustment_rows
+                if self.adjustment_rows is not None
+                else [{"dividOperateDate": "2025-06-04", "backAdjustFactor": "2.0"}]
+            )
         if api == "query_history_k_data_plus":
             assert params["adjustflag"] == "3"
             bar: Row = {"tradestatus": "1", "turn": "1.2", "isST": "0", "peTTM": "20"}
@@ -127,6 +137,29 @@ def test_baostock_reconnect_raw_price_factor_and_pe(
     assert [row["adj_factor"] for row in result] == [1, 2]
     assert [row["amount"] for row in result] == [100_000, 50_000]
     assert [row["pe_ttm"] for row in result] == [20, 20]
+
+
+@pytest.mark.parametrize(
+    "adjustment_rows",
+    [
+        [],
+        [{"dividOperateDate": "2025-06-04", "backAdjustFactor": "10765.421466"}],
+    ],
+    ids=("empty-adjustment-response", "extreme-factor-jump"),
+)
+def test_baostock_rejects_adjustment_reference_discontinuity(
+    adjustment_rows: list[Row], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worker = BaoResponses(adjustment_rows)
+    source = BaoStockProvider(worker)
+    monkeypatch.setattr(source._bucket, "acquire", lambda: None)
+    days = DateRange(date(2025, 6, 3), date(2025, 6, 4))
+
+    with pytest.raises(
+        ValueError,
+        match=r"Adjustment factor continuity failed for 600000\.SH on 2025-06-04",
+    ):
+        source.fetch(Partition("stock", "600000.SH"), days)
 
 
 def test_rate_limits_halve_the_provider_rate_and_use_exponential_backoff(

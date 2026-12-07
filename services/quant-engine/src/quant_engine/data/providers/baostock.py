@@ -6,7 +6,10 @@ from pathlib import Path
 
 import polars as pl
 
-from quant_engine.data.ashare_rules import normalize_code
+from quant_engine.data.ashare_rules import (
+    normalize_code,
+    validate_adjustment_continuity,
+)
 from quant_engine.data.base import (
     INDICES,
     BaseDataProvider,
@@ -159,6 +162,14 @@ class BaoStockProvider(BaseDataProvider):
                     "is_st": str(st) == "1" if str(st) in ("0", "1") else None,
                 }
             )
+        result.sort(key=lambda row: required_date(row["trade_date"]))
+        previous: Row | None = None
+        for bar in result:
+            if bar["is_suspended"]:
+                continue
+            if previous is not None:
+                validate_adjustment_continuity(previous, bar)
+            previous = bar
         return result
 
     def disclosure_reports(self, window: DateRange) -> list[Row]:

@@ -17,7 +17,10 @@ from uuid import UUID, uuid4
 import polars as pl
 
 from quant_engine.config import WorkspaceConfig
-from quant_engine.data.ashare_rules import complete_daily_bars
+from quant_engine.data.ashare_rules import (
+    complete_daily_bars,
+    validate_adjustment_continuity,
+)
 from quant_engine.data.base import (
     BaseDataProvider,
     Batch,
@@ -433,6 +436,30 @@ class IncrementalETL:
                 modes.valuation = "NATIVE"
 
         daily = self._frame("daily_bars", rows)
+        if not daily.is_empty():
+            prior_rows = (
+                prior.filter(pl.col("trade_date") < window.start)
+                .group_by("ts_code", maintain_order=True)
+                .tail(1)
+                .select(
+                    "ts_code",
+                    "trade_date",
+                    "close",
+                    "adj_factor",
+                    "is_suspended",
+                )
+            )
+            latest: dict[str, Row] = {
+                str(row["ts_code"]): row
+                for row in prior_rows.iter_rows(named=True)
+            }
+            for row in daily.sort(["ts_code", "trade_date"]).iter_rows(named=True):
+                code = str(row["ts_code"])
+                if not row["is_suspended"]:
+                    previous = latest.get(code)
+                    if previous is not None:
+                        validate_adjustment_continuity(previous, row)
+                    latest[code] = row
         if modes.valuation == "DERIVED_PE_TTM" and not reports.is_empty():
             valuation = self._frame(
                 "valuation_daily",
