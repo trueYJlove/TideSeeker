@@ -1,5 +1,6 @@
 """Transactional access to a local SQLite database."""
 
+import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
@@ -83,6 +84,35 @@ _MIGRATIONS = (
             artifact_dir TEXT NOT NULL
         )""",
     ),
+    (
+        """CREATE TABLE background_jobs (
+            id TEXT PRIMARY KEY NOT NULL,
+            job_type TEXT NOT NULL CHECK (job_type IN ('SYNC', 'BACKTEST')),
+            status TEXT NOT NULL CHECK (
+                status IN ('QUEUED', 'RUNNING', 'SUCCEEDED', 'FAILED', 'CANCELLED')
+            ),
+            progress_pct REAL NOT NULL DEFAULT 0.0,
+            stage TEXT NOT NULL DEFAULT 'QUEUED',
+            message TEXT,
+            params_json TEXT NOT NULL,
+            result_json TEXT,
+            error_message TEXT,
+            created_at TEXT NOT NULL,
+            started_at TEXT,
+            finished_at TEXT
+        )""",
+        "CREATE INDEX idx_background_jobs_created_at "
+        "ON background_jobs (created_at DESC)",
+        "ALTER TABLE data_sync_runs ADD COLUMN created_at TEXT",
+        "ALTER TABLE backtest_runs ADD COLUMN strategy_id TEXT",
+        "ALTER TABLE backtest_runs ADD COLUMN start_date TEXT",
+        "ALTER TABLE backtest_runs ADD COLUMN end_date TEXT",
+        "ALTER TABLE backtest_runs ADD COLUMN created_at TEXT",
+        "CREATE INDEX idx_data_sync_runs_created_at "
+        "ON data_sync_runs (created_at DESC)",
+        "CREATE INDEX idx_backtest_runs_strategy_created "
+        "ON backtest_runs (strategy_id, created_at DESC)",
+    ),
 )
 
 
@@ -132,4 +162,25 @@ def initialize_database(database_path: Path) -> None:
         ):
             for statement in statements:
                 connection.execute(statement)
+            if next_version == 2:
+                rows = connection.execute(
+                    "SELECT id, summary_metrics_json FROM backtest_runs"
+                ).fetchall()
+                for run_id, summary in rows:
+                    try:
+                        metrics = json.loads(summary) if summary else {}
+                    except (TypeError, json.JSONDecodeError):
+                        metrics = {}
+                    if not isinstance(metrics, dict):
+                        metrics = {}
+                    connection.execute(
+                        """UPDATE backtest_runs SET strategy_id=?, start_date=?,
+                        end_date=? WHERE id=?""",
+                        (
+                            metrics.get("strategy"),
+                            metrics.get("start_date"),
+                            metrics.get("end_date"),
+                            run_id,
+                        ),
+                    )
             connection.execute(f"PRAGMA user_version = {next_version}")

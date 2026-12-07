@@ -2,6 +2,7 @@
 
 import json
 import os
+import signal
 import subprocess
 from pathlib import Path
 from queue import Empty, Queue
@@ -51,6 +52,7 @@ class AdapterWorker:
                 if key.upper() != "TUSHARE_TOKEN"
             },
             encoding="utf-8",
+            start_new_session=os.name != "nt",
         )
         assert self._process.stdout is not None
         self._replies = Queue()
@@ -99,5 +101,42 @@ class AdapterWorker:
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
+        if process.stdout is not None:
+            process.stdout.close()
+
+    def terminate(self) -> None:
+        """Terminate an in-flight adapter without waiting for graceful shutdown."""
+        process, self._process = self._process, None
+        if process is None:
+            return
+        if os.name == "nt":
+            if process.poll() is None:
+                try:
+                    subprocess.run(
+                        ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                        check=False,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=0.75,
+                    )
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+        else:
+            try:
+                getattr(os, "killpg")(process.pid, getattr(signal, "SIGTERM"))
+            except (AttributeError, ProcessLookupError):
+                pass
+        try:
+            process.wait(timeout=0.25)
+        except subprocess.TimeoutExpired:
+            pass
+        if os.name != "nt":
+            try:
+                getattr(os, "killpg")(process.pid, getattr(signal, "SIGKILL"))
+            except (AttributeError, ProcessLookupError):
+                pass
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=0.5)
         if process.stdout is not None:
             process.stdout.close()

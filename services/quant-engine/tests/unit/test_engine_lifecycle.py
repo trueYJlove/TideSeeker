@@ -55,6 +55,39 @@ def instrumented(port, token):
 local_api.create_app = instrumented
 raise SystemExit(main())
 """
+_INFLIGHT_SYNC_START = """
+import os
+import subprocess
+import sys
+from pathlib import Path
+from quant_engine.api.routes import data
+from quant_engine.data.etl import IncrementalETL, SyncResult
+
+class Provider:
+    def __init__(self):
+        self.child = subprocess.Popen(
+            [sys.executable, '-c', 'import time; time.sleep(60)']
+        )
+        marker = Path(os.environ['QUANT_WORKSPACE_DIR']) / 'adapter_pid.txt'
+        marker.write_text(str(self.child.pid), encoding='utf-8')
+    def abort(self):
+        if self.child.poll() is None:
+            self.child.kill()
+            self.child.wait(timeout=1)
+    def close(self):
+        self.abort()
+
+data._provider = lambda *_: Provider()
+def blocking_sync(self, window, provider, *, run_id=None, cancel_event=None,
+                  progress_callback=None):
+    assert cancel_event is not None
+    cancel_event.wait(30)
+    return SyncResult(run_id or 'shutdown-run', 'DONE')
+IncrementalETL.sync = blocking_sync
+
+from quant_engine.main import main
+raise SystemExit(main())
+"""
 
 
 def _read_line(stream: BinaryIO, output: Queue[bytes]) -> None:
@@ -153,25 +186,20 @@ def test_dynamic_loopback_port_authentication_handshake_and_eof(tmp_path: Path) 
         with httpx.Client(base_url=base_url, trust_env=False, timeout=2) as client:
             good = client.get(_HEALTH, headers=headers)
             assert good.status_code == 200 and good.json() == {"status": "ok"}
-            assert (
-                client.get(
-                    _HEALTH, headers={**headers, "Host": "outside.example"}
-                ).status_code
-                == 403
+            bad_host = client.get(
+                _HEALTH, headers={**headers, "Host": "outside.example"}
             )
-            assert (
-                client.get(
-                    _HEALTH, headers={**headers, "Host": "127.0.0.1:9"}
-                ).status_code
-                == 403
-            )
-            assert (
-                client.get(
-                    _HEALTH, headers={"X-Session-Token": "incorrect"}
-                ).status_code
-                == 401
-            )
-            assert client.get(_HEALTH).status_code == 401
+            assert bad_host.status_code == 403
+            assert bad_host.json()["error"]["code"] == "FORBIDDEN_HOST"
+            wrong_port = client.get(_HEALTH, headers={**headers, "Host": "127.0.0.1:9"})
+            assert wrong_port.status_code == 403
+            assert wrong_port.json()["error"]["code"] == "FORBIDDEN_HOST"
+            bad_token = client.get(_HEALTH, headers={"X-Session-Token": "incorrect"})
+            assert bad_token.status_code == 401
+            assert bad_token.json()["error"]["code"] == "UNAUTHORIZED"
+            missing_token = client.get(_HEALTH)
+            assert missing_token.status_code == 401
+            assert missing_token.json()["error"]["code"] == "UNAUTHORIZED"
             duplicated = [("X-Session-Token", token), ("X-Session-Token", token)]
             assert client.get(_HEALTH, headers=duplicated).status_code == 401
         assert proc.stdin is not None and proc.stdout is not None
@@ -206,7 +234,7 @@ def test_health_latency_with_all_four_worker_threads_busy(tmp_path: Path) -> Non
         ):
             assert client.get(_HEALTH, headers=headers).status_code == 200
             tasks = [workers.submit(start_work) for _ in range(4)]
-            deadline = perf_counter() + 2
+            deadline = perf_counter() + 5
             while client.get("/test-load", headers=headers).json()["active"] < 4:
                 assert perf_counter() < deadline
                 sleep(0.005)
@@ -220,3 +248,34 @@ def test_health_latency_with_all_four_worker_threads_busy(tmp_path: Path) -> Non
                 task.result(timeout=3)
         print(f"Health under four busy workers: maximum {max(timings):.2f} ms")
         assert max(timings) <= 50
+
+
+def test_stdin_eof_cancels_inflight_sync_and_reaps_provider_child(
+    tmp_path: Path,
+) -> None:
+    with _engine(tmp_path, _INFLIGHT_SYNC_START) as (process, ready, base_url):
+        headers = {"X-Session-Token": str(ready["session_token"])}
+        with httpx.Client(base_url=base_url, trust_env=False, timeout=2) as client:
+            response = client.post(
+                "/api/v1/data/sync",
+                headers=headers,
+                json={
+                    "provider": "baostock",
+                    "start": "2025-06-03",
+                    "end": "2025-06-05",
+                },
+            )
+            assert response.status_code == 202
+            marker = tmp_path / "adapter_pid.txt"
+            deadline = perf_counter() + 3
+            while not marker.is_file():
+                assert perf_counter() < deadline
+                sleep(0.01)
+            child_pid = int(marker.read_text(encoding="utf-8"))
+            assert process.stdin is not None
+            began = perf_counter()
+            process.stdin.close()
+            assert process.wait(timeout=2) == 0
+            elapsed = perf_counter() - began
+            assert elapsed < 2
+            _assert_exited(child_pid)

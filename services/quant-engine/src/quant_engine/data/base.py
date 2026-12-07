@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from math import isfinite
 from random import uniform
-from threading import Lock, local
+from threading import Event, Lock, local
 from time import monotonic, sleep
 from typing import Literal, TypeVar
 
@@ -68,15 +68,19 @@ class TransientProviderError(ProviderError):
 class TokenBucket:
     """Refill one request at a time, without blocking another waiting thread."""
 
-    def __init__(self, rpm: int) -> None:
+    def __init__(self, rpm: int, cancel_event: Event | None = None) -> None:
         self._rate = rpm / 60
         self._tokens = 1.0
         self._last = monotonic()
         self._consecutive_limits = 0
         self._lock = Lock()
+        self._cancel_event = cancel_event
 
     def acquire(self) -> None:
         while True:
+            cancel_event = self._cancel_event
+            if cancel_event is not None and cancel_event.is_set():
+                raise ProviderError("Provider request cancelled")
             with self._lock:
                 now = monotonic()
                 self._tokens = min(1.0, self._tokens + (now - self._last) * self._rate)
@@ -85,7 +89,7 @@ class TokenBucket:
                     self._tokens -= 1
                     return
                 wait = (1.0 - self._tokens) / self._rate
-            sleep(wait)
+            sleep(min(wait, 0.05) if cancel_event is not None else wait)
 
     def feedback(self, limited: bool) -> None:
         with self._lock:
@@ -100,7 +104,8 @@ class BaseDataProvider(ABC):
     capabilities: ProviderCapabilities
 
     def __init__(self) -> None:
-        self._bucket = TokenBucket(self.capabilities.max_rpm)
+        self._abort_event = Event()
+        self._bucket = TokenBucket(self.capabilities.max_rpm, self._abort_event)
         self._thread = local()
 
     @property
@@ -113,11 +118,15 @@ class BaseDataProvider(ABC):
 
     def request(self, action: Callable[[], T]) -> T:
         for attempt in range(6):
+            if self._abort_event.is_set():
+                raise ProviderError("Provider request cancelled")
             self._bucket.acquire()
             try:
                 result = action()
             except TransientProviderError as error:
                 self._bucket.feedback(error.limited)
+                if self._abort_event.is_set():
+                    raise ProviderError("Provider request cancelled") from error
                 if attempt == 5:
                     raise
                 self._thread.retries = self.retry_count + 1
@@ -145,6 +154,11 @@ class BaseDataProvider(ABC):
 
     def close(self) -> None:
         """Release provider resources. Reconnect lazily on the next request."""
+
+    def abort(self) -> None:
+        """Interrupt a running request where the provider supports it."""
+        self._abort_event.set()
+        self.close()
 
 
 def as_date(value: Value) -> date | None:

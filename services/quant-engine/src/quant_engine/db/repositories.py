@@ -4,13 +4,23 @@ import json
 import sqlite3
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, date, datetime
 from hashlib import sha256
 from pathlib import Path
+from typing import Literal
+
+import yaml
 
 from quant_engine.db.sqlite import transaction
 from quant_engine.strategy.router import DailyScreen
 from quant_engine.strategy.schema import StrategyConfig
+
+JobType = Literal["SYNC", "BACKTEST"]
+JobStatus = Literal["QUEUED", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED"]
+
+
+def _utc_now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +62,270 @@ class WorkspaceRepository:
 
     def strategy(self, strategy_id: str) -> dict[str, object] | None:
         return self._record("SELECT * FROM strategies WHERE id=?", strategy_id)
+
+    def list_strategies(self) -> list[dict[str, object]]:
+        """Merge database records with builtin and workspace YAML metadata."""
+        strategies: dict[str, dict[str, object]] = {}
+        builtin_dir = Path(__file__).resolve().parents[5] / "strategies" / "builtin"
+        for directory, is_builtin in (
+            (builtin_dir, True),
+            (self._path.parent / "strategies", False),
+        ):
+            if not directory.is_dir():
+                continue
+            for path in sorted((*directory.glob("*.yaml"), *directory.glob("*.yml"))):
+                try:
+                    content = path.read_text(encoding="utf-8-sig")
+                    document = yaml.safe_load(content)
+                except (OSError, yaml.YAMLError):
+                    continue
+                if not isinstance(document, dict):
+                    continue
+                strategy_id, version = document.get("id"), document.get("version")
+                if not isinstance(strategy_id, str) or not isinstance(version, str):
+                    continue
+                strategies[strategy_id] = {
+                    "id": strategy_id,
+                    "version": version,
+                    "is_builtin": is_builtin,
+                    "is_active": True,
+                    "content_hash": sha256(content.encode("utf-8")).hexdigest(),
+                }
+        with transaction(self._path) as db:
+            db.row_factory = sqlite3.Row
+            for row in db.execute(
+                """SELECT id, version, content_hash, is_builtin, is_active
+                FROM strategies"""
+            ):
+                stored = dict(row)
+                strategies[str(stored["id"])] = {
+                    **stored,
+                    "is_builtin": bool(stored["is_builtin"]),
+                    "is_active": bool(stored["is_active"]),
+                }
+        return sorted(strategies.values(), key=lambda item: str(item["id"]))
+
+    def list_screening_snapshots(
+        self,
+        strategy_id: str | None,
+        start: date | None,
+        end: date | None,
+        limit: int,
+        offset: int,
+    ) -> dict[str, object]:
+        clauses: list[str] = []
+        parameters: list[object] = []
+        if strategy_id is not None:
+            clauses.append("strategy_id=?")
+            parameters.append(strategy_id)
+        if start is not None:
+            clauses.append("trade_date>=?")
+            parameters.append(start.isoformat())
+        if end is not None:
+            clauses.append("trade_date<=?")
+            parameters.append(end.isoformat())
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        with transaction(self._path) as db:
+            db.row_factory = sqlite3.Row
+            total = int(
+                db.execute(
+                    f"SELECT COUNT(*) FROM daily_screening_snapshots{where}",
+                    parameters,
+                ).fetchone()[0]
+            )
+            rows = db.execute(
+                f"""SELECT id, trade_date, strategy_id, auto_regime,
+                effective_regime, is_manual_override, active_sub_strategy,
+                universe_size FROM daily_screening_snapshots{where}
+                ORDER BY trade_date DESC, id DESC LIMIT ? OFFSET ?""",
+                [*parameters, limit, offset],
+            )
+            items = [
+                {**dict(row), "is_manual_override": bool(row["is_manual_override"])}
+                for row in rows
+            ]
+        return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+    def get_screening_snapshot(self, snapshot_id: int) -> dict[str, object] | None:
+        with transaction(self._path) as db:
+            db.row_factory = sqlite3.Row
+            snapshot = db.execute(
+                "SELECT * FROM daily_screening_snapshots WHERE id=?", (snapshot_id,)
+            ).fetchone()
+            if snapshot is None:
+                return None
+            candidates = db.execute(
+                """SELECT ts_code, rank_no, total_score, factor_breakdown_json,
+                risk_tags_json, user_action, user_note FROM screening_candidates
+                WHERE snapshot_id=? ORDER BY rank_no, ts_code""",
+                (snapshot_id,),
+            )
+            return {
+                **dict(snapshot),
+                "is_manual_override": bool(snapshot["is_manual_override"]),
+                "candidates": [
+                    {
+                        "ts_code": row["ts_code"],
+                        "rank_no": row["rank_no"],
+                        "total_score": row["total_score"],
+                        "factor_breakdown": json.loads(row["factor_breakdown_json"]),
+                        "risk_tags": json.loads(row["risk_tags_json"]),
+                        "user_action": row["user_action"],
+                        "user_note": row["user_note"],
+                    }
+                    for row in candidates
+                ],
+            }
+
+    def list_backtest_runs(
+        self, strategy_id: str | None, limit: int, offset: int
+    ) -> dict[str, object]:
+        where = " WHERE strategy_id=?" if strategy_id is not None else ""
+        parameters: list[object] = [strategy_id] if strategy_id is not None else []
+        with transaction(self._path) as db:
+            db.row_factory = sqlite3.Row
+            total = int(
+                db.execute(
+                    f"SELECT COUNT(*) FROM backtest_runs{where}", parameters
+                ).fetchone()[0]
+            )
+            rows = db.execute(
+                f"""SELECT b.id AS run_id, b.strategy_id, s.version AS strategy_version,
+                b.start_date, b.end_date, b.summary_metrics_json, b.pit_mode,
+                b.has_delisted_data, b.created_at FROM backtest_runs b
+                LEFT JOIN strategies s ON s.id=b.strategy_id{where}
+                ORDER BY b.created_at DESC, b.rowid DESC LIMIT ? OFFSET ?""",
+                [*parameters, limit, offset],
+            )
+            items = []
+            for row in rows:
+                try:
+                    metrics = json.loads(row["summary_metrics_json"] or "{}")
+                except json.JSONDecodeError:
+                    metrics = {}
+                if not isinstance(metrics, dict):
+                    metrics = {}
+                items.append(
+                    {
+                        "run_id": row["run_id"],
+                        "strategy_id": row["strategy_id"],
+                        "strategy_version": row["strategy_version"]
+                        or metrics.get("strategy_version"),
+                        "start_date": row["start_date"],
+                        "end_date": row["end_date"],
+                        "total_return": metrics.get("total_return"),
+                        "total_turnover": metrics.get("total_turnover"),
+                        "trade_count": metrics.get("trade_count"),
+                        "pit_mode": row["pit_mode"],
+                        "has_delisted_data": (
+                            bool(row["has_delisted_data"])
+                            if row["has_delisted_data"] is not None
+                            else None
+                        ),
+                        "created_at": row["created_at"],
+                    }
+                )
+        return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+    def create_job(
+        self, job_id: str, job_type: JobType, params: Mapping[str, object]
+    ) -> dict[str, object]:
+        if job_type not in ("SYNC", "BACKTEST"):
+            raise ValueError(f"Unsupported background job type: {job_type}")
+        created_at = _utc_now()
+        encoded = json.dumps(dict(params), allow_nan=False, separators=(",", ":"))
+        with transaction(self._path, immediate=True) as db:
+            db.execute(
+                """INSERT INTO background_jobs
+                (id, job_type, status, params_json, created_at)
+                VALUES (?, ?, 'QUEUED', ?, ?)""",
+                (job_id, job_type, encoded, created_at),
+            )
+        job = self.get_job(job_id)
+        assert job is not None
+        return job
+
+    def update_job(
+        self,
+        job_id: str,
+        *,
+        status: JobStatus | None = None,
+        progress_pct: float | None = None,
+        stage: str | None = None,
+        message: str | None = None,
+        result: Mapping[str, object] | None = None,
+        error_message: str | None = None,
+        started_at: str | None = None,
+        finished_at: str | None = None,
+    ) -> None:
+        values: dict[str, object] = {}
+        for key, value in (
+            ("status", status),
+            ("progress_pct", progress_pct),
+            ("stage", stage),
+            ("message", message),
+            ("error_message", error_message),
+            ("started_at", started_at),
+            ("finished_at", finished_at),
+        ):
+            if value is not None:
+                values[key] = value
+        if result is not None:
+            values["result_json"] = json.dumps(
+                dict(result), allow_nan=False, separators=(",", ":")
+            )
+        if not values:
+            return
+        assignments = ", ".join(f"{key}=?" for key in values)
+        with transaction(self._path, immediate=True) as db:
+            db.execute(
+                f"UPDATE background_jobs SET {assignments} WHERE id=?",
+                [*values.values(), job_id],
+            )
+
+    def get_job(self, job_id: str) -> dict[str, object] | None:
+        with transaction(self._path) as db:
+            db.row_factory = sqlite3.Row
+            row = db.execute(
+                "SELECT * FROM background_jobs WHERE id=?", (job_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            job = dict(row)
+        job["params"] = json.loads(str(job.pop("params_json")))
+        encoded_result = job.pop("result_json")
+        job["result"] = json.loads(encoded_result) if encoded_result else None
+        return job
+
+    def fail_orphaned_jobs(self, reason: str) -> int:
+        with transaction(self._path, immediate=True) as db:
+            cursor = db.execute(
+                """UPDATE background_jobs SET status='FAILED', stage='FAILED',
+                message=?, error_message=?, finished_at=?
+                WHERE status IN ('QUEUED', 'RUNNING')""",
+                (reason, reason, _utc_now()),
+            )
+            return cursor.rowcount
+
+    def has_active_job(self, job_type: JobType) -> bool:
+        with transaction(self._path) as db:
+            return (
+                db.execute(
+                    """SELECT 1 FROM background_jobs WHERE job_type=?
+                    AND status IN ('QUEUED', 'RUNNING') LIMIT 1""",
+                    (job_type,),
+                ).fetchone()
+                is not None
+            )
+
+    def active_jobs_count(self) -> int:
+        with transaction(self._path) as db:
+            result = db.execute(
+                """SELECT COUNT(*) FROM background_jobs
+                WHERE status IN ('QUEUED','RUNNING')"""
+            ).fetchone()
+            assert result is not None
+            return int(result[0])
 
     def _record(self, query: str, key: int | str) -> dict[str, object] | None:
         with transaction(self._path) as db:
@@ -177,16 +451,20 @@ class WorkspaceRepository:
     def save_backtest(
         self, run_id: str, directory: Path, audit: Mapping[str, object]
     ) -> None:
+        created_at = audit.get("created_at") or _utc_now()
         with transaction(self._path, immediate=True) as db:
             db.execute(
                 """INSERT INTO backtest_runs
                 (id, strategy_hash, pit_mode, has_delisted_data,
-                 summary_metrics_json, artifact_dir)
-                VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
+                 summary_metrics_json, artifact_dir, strategy_id, start_date,
+                 end_date, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
                 strategy_hash=excluded.strategy_hash, pit_mode=excluded.pit_mode,
                 has_delisted_data=excluded.has_delisted_data,
                 summary_metrics_json=excluded.summary_metrics_json,
-                artifact_dir=excluded.artifact_dir""",
+                artifact_dir=excluded.artifact_dir,
+                strategy_id=excluded.strategy_id, start_date=excluded.start_date,
+                end_date=excluded.end_date, created_at=excluded.created_at""",
                 (
                     run_id,
                     audit["strategy_hash"],
@@ -194,6 +472,10 @@ class WorkspaceRepository:
                     audit.get("has_delisted_data"),
                     json.dumps(dict(audit), allow_nan=False),
                     str(directory),
+                    audit.get("strategy") or audit.get("strategy_id"),
+                    audit.get("start_date"),
+                    audit.get("end_date"),
+                    created_at,
                 ),
             )
 
