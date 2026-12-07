@@ -13,6 +13,7 @@ import polars as pl
 
 from quant_engine.backtest.labels import build_labels, prepare_quotes, warmup_start
 from quant_engine.backtest.portfolio import (
+    FactorCoverageSummary,
     PortfolioResult,
     PortfolioSettings,
     simulate_portfolio,
@@ -48,6 +49,18 @@ class BacktestRun:
     validation: ValidationResult
 
 
+def _clip_window(frame: pl.DataFrame, start: date, end: date) -> pl.DataFrame:
+    """Avoid materializing a filtered copy when a panel is already in-window."""
+    if frame.is_empty():
+        return frame
+    first = frame["trade_date"].min()
+    last = frame["trade_date"].max()
+    if isinstance(first, date) and isinstance(last, date):
+        if first >= start and last <= end:
+            return frame
+    return frame.filter(pl.col("trade_date").is_between(start, end))
+
+
 def validate_ranked_signals(
     bars: pl.DataFrame,
     ranked: pl.DataFrame,
@@ -59,16 +72,16 @@ def validate_ranked_signals(
     stocks: pl.DataFrame | None = None,
     settings: PortfolioSettings | None = None,
     groups: int = 5,
+    factor_coverage_summary: FactorCoverageSummary | None = None,
 ) -> ValidationResult:
     """Validate a ranked daily panel without feeding forward labels to execution."""
     if end < start:
         raise ValueError("End date precedes start date")
     dates = tuple(sorted(set(sessions)))
     market = prepare_quotes(bars, dates)
-    eligible = pl.col("trade_date").is_between(start, end)
-    ranked = ranked.filter(eligible)
-    plans = plans.filter(eligible)
-    labels = build_labels(market, dates, stocks).filter(eligible)
+    ranked = _clip_window(ranked, start, end)
+    plans = _clip_window(plans, start, end)
+    labels = _clip_window(build_labels(market, dates, stocks), start, end)
     grouped = quantile_statistics(ranked, labels, plans, groups=groups)
     portfolio = simulate_portfolio(
         market,
@@ -79,6 +92,7 @@ def validate_ranked_signals(
         end=end,
         stocks=stocks,
         settings=settings,
+        factor_coverage_summary=factor_coverage_summary,
     )
     return ValidationResult(grouped, portfolio)
 
@@ -91,7 +105,7 @@ def _rank_signals(
     financial: pl.DataFrame | None,
     valuation: pl.DataFrame | None,
     stocks: pl.DataFrame,
-) -> tuple[pl.DataFrame, pl.DataFrame]:
+) -> tuple[pl.DataFrame, pl.DataFrame, FactorCoverageSummary]:
     routes = pl.DataFrame(
         [
             (state, branch, strategy.sub_strategies[branch].top_k)
@@ -108,7 +122,11 @@ def _rank_signals(
     )
     active = plans.filter(pl.col("top_k") > 0)
     if active.is_empty():
-        return pl.DataFrame(schema=_RANK_SCHEMA), plans.drop("_branch")
+        return pl.DataFrame(schema=_RANK_SCHEMA), plans.drop("_branch"), {
+            factor.id: {"average": None, "minimum": None, "sample_days": 0}
+            for branch in strategy.sub_strategies.values()
+            for factor in branch.factors
+        }
     active_names = set(active["_branch"].to_list())
     branches = [strategy.sub_strategies[name] for name in sorted(active_names)]
     ids = list(
@@ -129,6 +147,69 @@ def _rank_signals(
         scored = scored.join(
             stocks.select("ts_code", *fields), on="ts_code", how="left", validate="m:1"
         )
+    factor_coverages: dict[str, list[float]] = {}
+    for name in sorted(active_names):
+        branch = strategy.sub_strategies[name]
+        count_columns = {
+            factor.id: f"_coverage_count_{index}"
+            for index, factor in enumerate(branch.factors)
+        }
+        raw_columns = {
+            factor.id: registry.metadata(factor.id).raw_column
+            for factor in branch.factors
+        }
+        coverage_columns = list(
+            dict.fromkeys(
+                (
+                    "trade_date",
+                    *raw_columns.values(),
+                    *(rule.field for rule in strategy.universe_filters),
+                )
+            )
+        )
+        branch_panel = (
+            scored.filter(pl.col("_branch") == name)
+            .select(coverage_columns)
+            .filter(*(rule.expression() for rule in strategy.universe_filters))
+        )
+        daily_coverage = branch_panel.group_by("trade_date").agg(
+            pl.len().alias("_eligible_count"),
+            *(
+                pl.col(raw_columns[factor.id])
+                .is_finite()
+                .fill_null(False)
+                .cast(pl.UInt32)
+                .sum()
+                .alias(count_columns[factor.id])
+                for factor in branch.factors
+            ),
+        )
+        active_days = active.filter(pl.col("_branch") == name).select(
+            "trade_date"
+        )
+        coverage_panel = active_days.join(
+            daily_coverage, on="trade_date", how="left"
+        ).with_columns(
+            pl.col("_eligible_count").fill_null(0),
+            *(
+                pl.col(count_columns[factor.id]).fill_null(0)
+                for factor in branch.factors
+            ),
+        )
+        for factor in branch.factors:
+            ratio = coverage_panel.select(
+                pl.when(pl.col("_eligible_count") > 0)
+                .then(
+                    pl.col(count_columns[factor.id]).cast(pl.Float64)
+                    / pl.col("_eligible_count")
+                )
+                .otherwise(0.0)
+                .alias("coverage")
+            )["coverage"].to_list()
+            factor_coverages.setdefault(factor.id, []).extend(
+                float(value) for value in ratio
+            )
+        del branch_panel, daily_coverage, active_days, coverage_panel
     scorer = CrossSectionalScorer(registry)
     ranked = [
         scorer.score(
@@ -137,7 +218,20 @@ def _rank_signals(
         for name, branch in strategy.sub_strategies.items()
         if name in active_names
     ]
-    return pl.concat(ranked), plans.drop("_branch")
+    factor_ids = dict.fromkeys(
+        factor.id
+        for branch in strategy.sub_strategies.values()
+        for factor in branch.factors
+    )
+    factor_coverage_summary: FactorCoverageSummary = {}
+    for factor_id in factor_ids:
+        values = factor_coverages.get(factor_id, [])
+        factor_coverage_summary[factor_id] = {
+            "average": sum(values) / len(values) if values else None,
+            "minimum": min(values) if values else None,
+            "sample_days": len(values),
+        }
+    return pl.concat(ranked), plans.drop("_branch"), factor_coverage_summary
 
 
 def _publish(
@@ -237,7 +331,7 @@ def run_backtest(
     regimes = classify_market(
         compute_indicators(warm_bars, indices.filter(past), calendar.filter(past))
     )
-    ranked, plans = _rank_signals(
+    ranked, plans, factor_coverage_summary = _rank_signals(
         strategy,
         registry,
         regimes.filter(pl.col("trade_date") >= start),
@@ -276,6 +370,7 @@ def run_backtest(
         stocks=stocks,
         settings=settings,
         groups=groups,
+        factor_coverage_summary=factor_coverage_summary,
     )
     run_id, artifact_dir = _publish(
         config.root / "backtest_artifacts",

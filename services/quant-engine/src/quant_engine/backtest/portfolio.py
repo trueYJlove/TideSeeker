@@ -46,6 +46,8 @@ _NAV_SCHEMA = {
     "positions": pl.Int32,
     "pending_sells": pl.Int32,
 }
+FactorCoverageSummary = dict[str, dict[str, float | int | None]]
+PortfolioAudit = dict[str, int | float | FactorCoverageSummary]
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,7 +84,7 @@ class PortfolioSettings:
 class PortfolioResult:
     daily_nav: pl.DataFrame
     trades: pl.DataFrame
-    audit: dict[str, int | float]
+    audit: PortfolioAudit
 
 
 def _positive(value: float | None) -> bool:
@@ -342,6 +344,7 @@ def simulate_portfolio(
     end: date,
     stocks: pl.DataFrame | None = None,
     settings: PortfolioSettings | None = None,
+    factor_coverage_summary: FactorCoverageSummary | None = None,
 ) -> PortfolioResult:
     """Simulate opening orders from the immediately preceding in-window close."""
     settings = settings or PortfolioSettings()
@@ -431,12 +434,62 @@ def simulate_portfolio(
     final_equity = (
         float(daily["equity"][-1]) if not daily.is_empty() else settings.initial_cash
     )
-    audit: dict[str, int | float] = {
+    active_dates = set(
+        plans.filter(
+            pl.col("trade_date").is_between(start, end) & (pl.col("top_k") > 0)
+        )["trade_date"].to_list()
+    )
+    # Ranked signals start at rank 1, which is always within a positive route's
+    # candidate scan. Reuse the compact candidate-date index instead of copying
+    # the full ranking panel to derive unique signal dates.
+    active_signal_days = sum(day in candidates for day in active_dates)
+    empty_signal_days = len(active_dates) - active_signal_days
+    total_commission = (
+        float(trades["commission"].sum()) if not trades.is_empty() else 0.0
+    )
+    total_stamp_duty = (
+        float(trades["stamp_duty"].sum()) if not trades.is_empty() else 0.0
+    )
+    estimated_slippage_cost = 0.0
+    if not trades.is_empty():
+        session_by_date = {day: index for index, day in enumerate(sessions)}
+        for ticker, trade_day, opening, fill, shares in trades.select(
+            "ts_code", "trade_date", "raw_open", "fill_price", "adj_shares"
+        ).iter_rows():
+            trade_session = session_by_date.get(trade_day)
+            if opening is None or trade_session is None:
+                continue
+            quote = book.get(ticker, trade_session)
+            if quote is None or not _positive(quote.adj_factor):
+                continue
+            assert quote.adj_factor is not None
+            estimated_slippage_cost += (
+                abs(fill - opening * quote.adj_factor) * shares
+            )
+    mean_equity = daily["equity"].mean() if not daily.is_empty() else None
+    average_equity = (
+        float(mean_equity)
+        if isinstance(mean_equity, (int, float))
+        else settings.initial_cash
+    )
+    total_turnover = (
+        float(trades["gross_value"].sum()) / average_equity
+        if average_equity > 0 and not trades.is_empty()
+        else 0.0
+    )
+    audit: PortfolioAudit = {
         **portfolio.counters,
         "trade_count": trades.height,
         "initial_cash": settings.initial_cash,
         "final_equity": final_equity,
         "total_return": final_equity / settings.initial_cash - 1,
+        "total_commission": total_commission,
+        "total_stamp_duty": total_stamp_duty,
+        "estimated_slippage_cost": estimated_slippage_cost,
+        "total_turnover": total_turnover,
+        "active_signal_days": active_signal_days,
+        "empty_signal_days": empty_signal_days,
+        "factor_coverage_summary": factor_coverage_summary or {},
     }
     return PortfolioResult(daily, trades, audit)
 

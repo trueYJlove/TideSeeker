@@ -92,6 +92,7 @@ def _simulate(
     *,
     stocks: pl.DataFrame | None = None,
     settings: PortfolioSettings = _ZERO,
+    factor_coverage_summary: dict[str, dict[str, float | int | None]] | None = None,
 ) -> Any:
     ranked, plans = _signals(count, entries, sizes)
     dates = _dates(count)
@@ -104,6 +105,7 @@ def _simulate(
         end=dates[-1],
         stocks=stocks,
         settings=settings,
+        factor_coverage_summary=factor_coverage_summary,
     )
 
 
@@ -189,6 +191,43 @@ def test_tc08_turnover_costs_conserve_cash_to_the_cent() -> None:
     assert sum(result.trades["cash_change"]) + settings.initial_cash == pytest.approx(
         expected, abs=0.01
     )
+
+
+def test_audit_summarizes_costs_turnover_signal_days_and_factor_coverage() -> None:
+    coverage: dict[str, dict[str, float | int | None]] = {
+        "rps_20d": {"average": 0.8, "minimum": 0.5, "sample_days": 3}
+    }
+    result = _simulate(
+        _bars(4),
+        4,
+        {0: "A"},
+        {1: 0, 2: 1},
+        settings=PortfolioSettings(),
+        factor_coverage_summary=coverage,
+    )
+
+    assert result.audit["total_commission"] == pytest.approx(
+        result.trades["commission"].sum()
+    )
+    assert result.audit["total_stamp_duty"] == pytest.approx(
+        result.trades["stamp_duty"].sum()
+    )
+    expected_slippage = sum(
+        abs(fill - opening) * shares
+        for opening, fill, shares in result.trades.select(
+            "raw_open", "fill_price", "adj_shares"
+        ).iter_rows()
+        if opening is not None
+    )
+    assert result.audit["estimated_slippage_cost"] == pytest.approx(
+        expected_slippage
+    )
+    assert result.audit["total_turnover"] == pytest.approx(
+        result.trades["gross_value"].sum() / result.daily_nav["equity"].mean()
+    )
+    assert result.audit["active_signal_days"] == 1
+    assert result.audit["empty_signal_days"] == 1
+    assert result.audit["factor_coverage_summary"] == coverage
 
 
 def test_tc09_delisting_settles_the_last_valid_close_at_a_haircut() -> None:
@@ -348,6 +387,17 @@ def test_tc01_prefix_consistency_and_workspace_artifacts(tmp_path: Path) -> None
         (full.artifact_dir / "audit_summary.json").read_text(encoding="utf-8")
     )
     assert summary["run_id"] == full.run_id
+    assert summary["active_signal_days"] > 0
+    assert summary["empty_signal_days"] == 0
+    assert summary["total_commission"] >= 0
+    assert summary["total_stamp_duty"] >= 0
+    assert summary["estimated_slippage_cost"] >= 0
+    assert summary["total_turnover"] > 0
+    assert summary["factor_coverage_summary"]["rps_20d"]["average"] > 0
+    assert (
+        summary["factor_coverage_summary"]["rps_20d"]["minimum"]
+        <= summary["factor_coverage_summary"]["rps_20d"]["average"]
+    )
 
 
 def test_tc10_perfect_factor_returns_unit_monotonicity_and_rank_ic() -> None:
