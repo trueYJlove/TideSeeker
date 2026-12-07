@@ -21,11 +21,44 @@ from quant_engine.api.errors import (
     error_body,
     install_error_handlers,
 )
-from quant_engine.api.routes import data, jobs, regime, screening, system
+from quant_engine.api.routes import (
+    backtest,
+    data,
+    jobs,
+    regime,
+    screening,
+    strategies,
+    system,
+)
 from quant_engine.config import WorkspaceConfig, initialize_workspace
 from quant_engine.db.sqlite import initialize_database
 
 LOOPBACK = "127.0.0.1"
+_ROUTERS = (
+    system.router,
+    jobs.router,
+    data.router,
+    regime.router,
+    screening.router,
+    strategies.router,
+    backtest.router,
+)
+
+
+def create_openapi_app() -> FastAPI:
+    """Build the route schema without initializing a workspace or executors."""
+    app = FastAPI(
+        title="TideSeeker Local API",
+        version="0.2.0",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        default_response_class=StrictJSONResponse,
+    )
+    app.openapi_version = "3.1.0"
+    for router in _ROUTERS:
+        app.include_router(router)
+    return app
 
 
 def create_app(
@@ -50,12 +83,15 @@ def create_app(
             await asyncio.to_thread(context.jobs.shutdown)
 
     app = FastAPI(
+        title="TideSeeker Local API",
+        version="0.2.0",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
         default_response_class=StrictJSONResponse,
         lifespan=lifespan,
     )
+    app.openapi_version = "3.1.0"
     app.state.context = context
     install_error_handlers(app)
     allowed_hosts = {LOOPBACK, "localhost", f"{LOOPBACK}:{port}", f"localhost:{port}"}
@@ -80,13 +116,7 @@ def create_app(
             )
         return await call_next(request)
 
-    for router in (
-        system.router,
-        jobs.router,
-        data.router,
-        regime.router,
-        screening.router,
-    ):
+    for router in _ROUTERS:
         app.include_router(router)
 
     return app

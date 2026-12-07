@@ -1,7 +1,8 @@
 """Warm up the strategy, run both validation layers, and publish the artifacts."""
 
 import json
-from collections.abc import Sequence
+import threading
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import date
 from hashlib import sha256
@@ -47,6 +48,18 @@ class BacktestRun:
     artifact_dir: Path
     ranking: pl.DataFrame
     validation: ValidationResult
+
+
+class BacktestCancelled(RuntimeError):
+    """Raised when a backtest cooperatively stops before publication."""
+
+
+ProgressCallback = Callable[[float, str, str], None]
+
+
+def _check_cancel(cancel_event: threading.Event | None) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise BacktestCancelled("Backtest cancelled")
 
 
 def _clip_window(frame: pl.DataFrame, start: date, end: date) -> pl.DataFrame:
@@ -122,11 +135,15 @@ def _rank_signals(
     )
     active = plans.filter(pl.col("top_k") > 0)
     if active.is_empty():
-        return pl.DataFrame(schema=_RANK_SCHEMA), plans.drop("_branch"), {
-            factor.id: {"average": None, "minimum": None, "sample_days": 0}
-            for branch in strategy.sub_strategies.values()
-            for factor in branch.factors
-        }
+        return (
+            pl.DataFrame(schema=_RANK_SCHEMA),
+            plans.drop("_branch"),
+            {
+                factor.id: {"average": None, "minimum": None, "sample_days": 0}
+                for branch in strategy.sub_strategies.values()
+                for factor in branch.factors
+            },
+        )
     active_names = set(active["_branch"].to_list())
     branches = [strategy.sub_strategies[name] for name in sorted(active_names)]
     ids = list(
@@ -184,9 +201,7 @@ def _rank_signals(
                 for factor in branch.factors
             ),
         )
-        active_days = active.filter(pl.col("_branch") == name).select(
-            "trade_date"
-        )
+        active_days = active.filter(pl.col("_branch") == name).select("trade_date")
         coverage_panel = active_days.join(
             daily_coverage, on="trade_date", how="left"
         ).with_columns(
@@ -244,7 +259,10 @@ def _publish(
     groups: int,
     pit_mode: str | None,
     has_delisted_data: bool,
+    cancel_event: threading.Event | None = None,
+    progress_callback: ProgressCallback | None = None,
 ) -> tuple[str, Path]:
+    _check_cancel(cancel_event)
     run_id = str(uuid4())
     root = root.resolve()
     destination = root / run_id
@@ -254,9 +272,14 @@ def _publish(
     ).hexdigest()
     with TemporaryDirectory(prefix=".backtest-", dir=root) as staging:
         directory = Path(staging)
+        if progress_callback is not None:
+            progress_callback(90.0, "PUBLISH", "Writing backtest artifacts")
         result.quantile_stats.write_parquet(directory / "quantile_stats.parquet")
+        _check_cancel(cancel_event)
         result.portfolio.daily_nav.write_parquet(directory / "daily_nav.parquet")
+        _check_cancel(cancel_event)
         result.portfolio.trades.write_parquet(directory / "trades.parquet")
+        _check_cancel(cancel_event)
         with (directory / "audit_summary.json").open("w", encoding="utf-8") as file:
             json.dump(
                 {
@@ -281,6 +304,7 @@ def _publish(
             raise RuntimeError(
                 "Artifact publication path escapes the backtest directory"
             )
+        _check_cancel(cancel_event)
         directory.rename(destination)
     return run_id, destination
 
@@ -294,10 +318,15 @@ def run_backtest(
     *,
     settings: PortfolioSettings | None = None,
     groups: int = 5,
+    cancel_event: threading.Event | None = None,
+    progress_callback: ProgressCallback | None = None,
 ) -> BacktestRun:
     """Load a warmed local snapshot and run the M5 research workflow."""
     if end < start:
         raise ValueError("End date precedes start date")
+    _check_cancel(cancel_event)
+    if progress_callback is not None:
+        progress_callback(2.0, "WARMUP", "Loading warmed market snapshot")
     settings = settings or PortfolioSettings()
     strategy.check_registry(registry)
     metadata = [
@@ -317,6 +346,7 @@ def run_backtest(
         stocks = read("stock_basic")
         financial = read("financial_pit") if needs_pit else None
         valuation = read("valuation_daily") if needs_pit else None
+    _check_cancel(cancel_event)
     if bars.is_empty():
         raise ValueError("No daily bars are available for the backtest")
     observed = bars["trade_date"].unique()
@@ -328,9 +358,14 @@ def run_backtest(
     )
     past = pl.col("trade_date") <= end
     warm_bars = bars.filter(past)
+    if progress_callback is not None:
+        progress_callback(18.0, "REGIME", "Classifying market regimes")
     regimes = classify_market(
         compute_indicators(warm_bars, indices.filter(past), calendar.filter(past))
     )
+    _check_cancel(cancel_event)
+    if progress_callback is not None:
+        progress_callback(32.0, "SCORING", "Ranking strategy candidates")
     ranked, plans, factor_coverage_summary = _rank_signals(
         strategy,
         registry,
@@ -340,6 +375,7 @@ def run_backtest(
         valuation,
         stocks,
     )
+    _check_cancel(cancel_event)
     visible_pit = (
         financial.filter(pl.col("effective_date") <= end)
         if financial is not None
@@ -360,8 +396,18 @@ def run_backtest(
         .join(delisted, on="ts_code", how="semi")
         .is_empty()
     )
-    result = validate_ranked_signals(
-        bars,
+    if progress_callback is not None:
+        progress_callback(52.0, "QUANTILES", "Calculating quantile statistics")
+    market = prepare_quotes(bars, sessions)
+    ranked = _clip_window(ranked, start, end)
+    plans = _clip_window(plans, start, end)
+    labels = _clip_window(build_labels(market, sessions, stocks), start, end)
+    grouped = quantile_statistics(ranked, labels, plans, groups=groups)
+    _check_cancel(cancel_event)
+    if progress_callback is not None:
+        progress_callback(70.0, "PORTFOLIO", "Simulating portfolio")
+    portfolio = simulate_portfolio(
+        market,
         ranked,
         plans,
         sessions,
@@ -369,9 +415,10 @@ def run_backtest(
         end=end,
         stocks=stocks,
         settings=settings,
-        groups=groups,
         factor_coverage_summary=factor_coverage_summary,
     )
+    result = ValidationResult(grouped, portfolio)
+    _check_cancel(cancel_event)
     run_id, artifact_dir = _publish(
         config.root / "backtest_artifacts",
         result,
@@ -382,5 +429,16 @@ def run_backtest(
         groups,
         pit_mode,
         has_delisted_data,
+        cancel_event,
+        progress_callback,
     )
+    try:
+        _check_cancel(cancel_event)
+    except BacktestCancelled:
+        import shutil
+
+        shutil.rmtree(artifact_dir, ignore_errors=True)
+        raise
+    if progress_callback is not None:
+        progress_callback(100.0, "DONE", "Backtest artifacts published")
     return BacktestRun(run_id, artifact_dir, ranked, result)

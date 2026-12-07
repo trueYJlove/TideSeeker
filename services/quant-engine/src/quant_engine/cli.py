@@ -298,6 +298,11 @@ def _parser() -> argparse.ArgumentParser:
         "--stamp-duty-rate", type=float, default=defaults.stamp_duty_rate
     )
     backtest.set_defaults(handler=_backtest)
+
+    openapi = commands.add_parser(
+        "export-openapi", help="export the local API OpenAPI 3.1 schema"
+    )
+    openapi.add_argument("--output", type=Path)
     return parser
 
 
@@ -311,6 +316,24 @@ def _json_value(value: object) -> str:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if args.command == "export-openapi":
+        from quant_engine.local_api import create_openapi_app
+
+        content = (
+            json.dumps(
+                create_openapi_app().openapi(),
+                indent=2,
+                ensure_ascii=False,
+                allow_nan=False,
+            )
+            + "\n"
+        )
+        if args.output is None:
+            sys.stdout.write(content)
+        else:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(content, encoding="utf-8")
+        return 0
     try:
         config = initialize_workspace()
         initialize_database(config.database_path)
