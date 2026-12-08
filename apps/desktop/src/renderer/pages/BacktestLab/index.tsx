@@ -365,7 +365,8 @@ export function BacktestLabPage() {
   const navOption = useMemo(() => buildNavChartOption(navItems), [navItems]);
   const navRef = useECharts(navOption);
 
-  const currentArtifactMissing = artifactMissingRunId === selectedRunId || artifactMissing(detail.error) || artifactMissing(nav.error);
+  const currentArtifactMissing = Boolean(selectedRunId)
+    && (artifactMissingRunId === selectedRunId || artifactMissing(detail.error) || artifactMissing(nav.error));
   const detailError = errorFrom(detail.error);
   const navError = errorFrom(nav.error);
   const historyError = errorFrom(history.error);

@@ -124,6 +124,25 @@ describe('EngineManager', () => {
     unsubscribe();
   });
 
+  it('logs the exit code, signal, and stderr tail on an unexpected child exit', async () => {
+    const { child, manager } = createManager();
+    const starting = manager.start();
+    sendReady(child);
+    await starting;
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const stderrTail = 'engine traceback: PermissionError';
+    child.stderr.write(stderrTail);
+
+    child.emit('exit', 17, 'SIGTERM');
+
+    expect(errorLog).toHaveBeenCalledWith('[TideSeeker] Engine process exited unexpectedly', {
+      code: 17,
+      signal: 'SIGTERM',
+      stderrTail,
+    });
+    expect(manager.getLifecycleState().status).toBe('FAILED');
+  });
+
   it('closes stdin and lets the before-quit handler finish on graceful exit', async () => {
     vi.useFakeTimers();
     const { child, manager } = createManager();

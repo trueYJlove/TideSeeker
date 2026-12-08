@@ -249,10 +249,17 @@ export class EngineManager extends EventEmitter {
       });
       this.finishStart();
     });
-    child.once('exit', () => {
+    child.once('exit', (code, signal) => {
       closeHandshakeReader();
       if (this.child !== child) return;
       const wasStopping = this.lifecycle.status === 'STOPPING';
+      if (!wasStopping) {
+        console.error('[TideSeeker] Engine process exited unexpectedly', {
+          code,
+          signal,
+          stderrTail: this.stderrTail,
+        });
+      }
       this.child = null;
       this.connection = null;
       this.readyPid = null;
