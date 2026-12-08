@@ -1,0 +1,168 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { components } from '../../src/shared/api-types';
+import { BacktestLabPage } from '../../src/renderer/pages/BacktestLab';
+import { buildNavChartOption, buildRegimeSegments, chartHasFiniteNav } from '../../src/renderer/pages/BacktestLab/chart-utils';
+
+vi.mock('../../src/renderer/lib/useECharts', async () => {
+  const React = await import('react');
+  return { useECharts: () => React.useRef<HTMLDivElement>(null) };
+});
+
+vi.mock('../../src/renderer/lib/job-store', () => ({
+  jobStore: { trackJob: vi.fn(), cancelJob: vi.fn() },
+  useJobStore: () => ({ engine: { status: 'READY', message: null }, jobs: [] }),
+}));
+
+type NavPoint = components['schemas']['BacktestNavPoint'];
+type QuantileRow = components['schemas']['BacktestQuantileRow'];
+
+const navItem = (tradeDate: string, regime: string | null, nav: number | null, benchmarkNav: number | null): NavPoint => ({
+  trade_date: tradeDate,
+  signal_date: tradeDate,
+  signal_regime: regime,
+  cash: 0,
+  market_value: 0,
+  equity: 0,
+  nav,
+  positions: 0,
+  pending_sells: 0,
+  drawdown: 0,
+  benchmark_nav: benchmarkNav,
+});
+
+const quantile = (scope: string, segment: string, q = 1): QuantileRow => ({
+  universe: 'tradable', scope, segment, horizon: 5, quantile: q, observations: 12,
+  mean_return: 0.03, mean_excess_return: 0.01, win_rate: 0.55, profit_loss_ratio: 1.2,
+  monotonicity: 0.4, rank_ic: 0.08, icir: 0.5,
+});
+
+const detail: components['schemas']['BacktestDetailResponse'] = {
+  run_id: 'run-001', strategy_id: 'a_share_regime_v1', strategy_version: '1',
+  start_date: '2025-01-01', end_date: '2025-03-31', created_at: '2025-04-01T08:30:00Z',
+  audit: {
+    total_return: 0.12, total_turnover: 1.4, trade_count: 32,
+    total_commission: 120, total_stamp_duty: 80, estimated_slippage_cost: 45,
+    active_signal_days: 40, empty_signal_days: 2,
+    factor_coverage_summary: { roe_ttm: { average: 0.62, minimum: 0.4, sample_days: 40 } },
+    blocked_buy_limit_up: 3,
+  },
+  kpis: { annualized_return: 0.42, max_drawdown: -0.15, sharpe_ratio: 1.2, win_rate: 0.53 },
+  diagnostic_warnings: [{ code: 'LOW_FACTOR_COVERAGE', severity: 'warning', message: 'ROE 因子覆盖率偏低。' }],
+};
+
+const trade: components['schemas']['BacktestTrade'] = {
+  trade_date: '2025-02-03', signal_date: '2025-01-24', ts_code: '600001.SH', side: 'BUY',
+  reason: 'TOP_RANK', rank_no: 1, adj_shares: 100, raw_open: 10, fill_price: 10.02,
+  gross_value: 1002, commission: 5, stamp_duty: 0, cash_change: -1007, name: '龙头科技',
+};
+
+function defaultApi() {
+  return {
+    getSystemStatus: vi.fn(async () => ({ data: {
+      workspace_dir: 'workspace', schema_version: 2, tushare_configured: true,
+      market_date_bounds: { start: '2024-01-02', end: '2025-03-31' }, latest_regime_date: null,
+      latest_regime: null, active_jobs_count: 0,
+    } })),
+    listStrategies: vi.fn(async () => ({ data: { items: [{ id: 'a_share_regime_v1', version: '1', is_builtin: true, is_active: true, content_hash: 'abc' }], total: 1 } })),
+    listBacktests: vi.fn(async () => ({ data: { items: [{ run_id: 'run-001', strategy_id: 'a_share_regime_v1', strategy_version: '1', start_date: '2025-01-01', end_date: '2025-03-31', total_return: 0.12, total_turnover: 1.4, trade_count: 32, pit_mode: null, has_delisted_data: null, created_at: '2025-04-01T08:30:00Z' }], total: 1, limit: 10, offset: 0 } })),
+    getBacktestDetail: vi.fn(async () => ({ data: detail })),
+    getBacktestNav: vi.fn(async () => ({ data: { run_id: 'run-001', total: 2, benchmark: '000300.SH' as const, items: [navItem('2025-01-02', 'BULL_LARGE', 1, null), navItem('2025-01-03', 'BULL_LARGE', 1.01, null)] } })),
+    getBacktestQuantiles: vi.fn(async (_runId: string, query?: { scope?: string }) => ({ data: { total: 2, items: query?.scope === 'REGIME' ? [quantile('REGIME', 'BULL_LARGE'), quantile('REGIME', 'OSC_SMALL', 2)] : [quantile('ALL', 'ALL')] } })),
+    listBacktestTrades: vi.fn(async () => ({ data: { items: [trade], total: 1, limit: 10, offset: 0 } })),
+    startBacktest: vi.fn(),
+    getSystemHealth: vi.fn(), getJob: vi.fn(), cancelJob: vi.fn(), getDataCoverage: vi.fn(), startDataSync: vi.fn(),
+    getLatestRegime: vi.fn(), runScreening: vi.fn(), listScreeningSnapshots: vi.fn(), getScreeningSnapshot: vi.fn(),
+  };
+}
+
+function renderPage(api = defaultApi()) {
+  Object.defineProperty(window, 'tideseeker', {
+    configurable: true,
+    value: { api, engine: { getLifecycleState: vi.fn(), restart: vi.fn(), onLifecycleChange: vi.fn(() => () => {}) } },
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0, staleTime: 0 } } });
+  return { ...render(<QueryClientProvider client={client}><BacktestLabPage /></QueryClientProvider>), api, client };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+describe('BacktestLab chart diagnostics', () => {
+  it('creates continuous regime markArea bands from the sampled sequence', () => {
+    const sampled = [
+      navItem('2025-01-02', 'BULL_LARGE', 1, 1),
+      navItem('2025-01-10', 'BULL_LARGE', 1.1, 1.02),
+      navItem('2025-01-20', 'OSC_SMALL', 1.05, 1.01),
+      navItem('2025-01-31', 'OSC_SMALL', 1.08, null),
+      navItem('2025-02-03', 'BEAR_RISK_OFF', 1.02, 1.03),
+    ];
+    expect(buildRegimeSegments(sampled)).toEqual([
+      { regime: 'BULL_LARGE', startDate: '2025-01-02', endDate: '2025-01-10', startIndex: 0, endIndex: 1 },
+      { regime: 'OSC_SMALL', startDate: '2025-01-20', endDate: '2025-01-31', startIndex: 2, endIndex: 3 },
+      { regime: 'BEAR_RISK_OFF', startDate: '2025-02-03', endDate: '2025-02-03', startIndex: 4, endIndex: 4 },
+    ]);
+    const option = buildNavChartOption(sampled);
+    const chart = option as { series?: Array<{ markArea?: { data?: unknown[] } }> };
+    expect(chart.series?.[0]?.markArea?.data).toHaveLength(3);
+    expect(chart.series?.[1]?.markArea?.data).toBeUndefined();
+    expect(chart.series?.[2]?.markArea?.data).toHaveLength(3);
+  });
+
+  it('keeps empty, one-point, and missing-benchmark series within finite axes', () => {
+    const empty = buildNavChartOption([]);
+    expect(chartHasFiniteNav([])).toBe(false);
+    const emptyChart = empty as { yAxis?: Array<{ min?: number; max?: number }> };
+    expect(emptyChart.yAxis?.[0]).toMatchObject({ min: 0, max: 1 });
+
+    const single = [navItem('2025-02-03', 'BULL_SMALL', 1, null)];
+    const option = buildNavChartOption(single);
+    expect(chartHasFiniteNav(single)).toBe(true);
+    const singleChart = option as {
+      series?: Array<{ data?: unknown[]; showSymbol?: boolean; connectNulls?: boolean }>;
+      yAxis?: Array<{ min?: number; max?: number }>;
+    };
+    expect(singleChart.series?.[0]).toMatchObject({ data: [1], showSymbol: true });
+    expect(singleChart.series?.[1]).toMatchObject({ data: [null], connectNulls: false, showSymbol: true });
+    expect(Number.isFinite(singleChart.yAxis?.[0]?.min)).toBe(true);
+    expect(Number.isFinite(singleChart.yAxis?.[0]?.max)).toBe(true);
+    expect((singleChart.yAxis?.[0]?.max ?? 0) > (singleChart.yAxis?.[0]?.min ?? 0)).toBe(true);
+  });
+});
+
+describe('BacktestLab workflow', () => {
+  it('shows API diagnostics and trade names from the real response shape', async () => {
+    renderPage();
+    expect(await screen.findByText('LOW_FACTOR_COVERAGE')).toBeTruthy();
+    expect(screen.getByText('ROE 因子覆盖率偏低。')).toBeTruthy();
+    expect(await screen.findByText('龙头科技')).toBeTruthy();
+    expect(screen.getByText('估算总摩擦')).toBeTruthy();
+  });
+
+  it('shows a dedicated card when the saved artifact directory is missing', async () => {
+    const api = defaultApi();
+    api.getBacktestDetail.mockResolvedValue({ error: { code: 'ARTIFACT_MISSING', message: 'missing', details: null } } as never);
+    renderPage(api);
+    expect(await screen.findByText('本地回测产物目录已缺失')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '返回历史运行' })).toBeTruthy();
+  });
+
+  it('derives quantile segments from the response and resets them after scope changes', async () => {
+    renderPage();
+    const scope = await screen.findByLabelText('分层范围');
+    const segment = screen.getByLabelText('分层区段') as HTMLSelectElement;
+    await waitFor(() => expect(within(segment).getByRole('option', { name: 'ALL' })).toBeTruthy());
+    fireEvent.change(scope, { target: { value: 'REGIME' } });
+    await waitFor(() => expect(within(segment).getByRole('option', { name: 'BULL_LARGE' })).toBeTruthy());
+    fireEvent.change(segment, { target: { value: 'BULL_LARGE' } });
+    expect(segment.value).toBe('BULL_LARGE');
+    fireEvent.change(scope, { target: { value: 'YEAR' } });
+    await waitFor(() => expect(segment.value).toBe(''));
+  });
+});
