@@ -1,0 +1,48 @@
+import { ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
+import type { ApiMethods } from '../src/shared/ipc-contract';
+import { createApiProxy } from './api-proxy';
+import { EngineManager } from './engine-manager';
+
+const API_METHODS: ReadonlyArray<keyof ApiMethods> = [
+  'getSystemHealth', 'getSystemStatus', 'getJob', 'cancelJob', 'getDataCoverage',
+  'startDataSync', 'getLatestRegime', 'runScreening', 'listScreeningSnapshots',
+  'getScreeningSnapshot', 'listStrategies', 'startBacktest', 'listBacktests',
+  'getBacktestDetail', 'getBacktestNav', 'getBacktestQuantiles', 'listBacktestTrades',
+];
+
+function assertTrustedSender(event: IpcMainInvokeEvent, window: BrowserWindow | null): void {
+  if (!window || window.isDestroyed() || event.senderFrame !== window.webContents.mainFrame) {
+    throw new Error('IPC_UNTRUSTED_SENDER');
+  }
+}
+
+export function registerIpcBridge(engine: EngineManager, getWindow: () => BrowserWindow | null): () => void {
+  const api = createApiProxy(engine);
+  const handlers: string[] = [];
+  const register = (channel: string, handler: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) => {
+    ipcMain.handle(channel, (event, ...args) => {
+      assertTrustedSender(event, getWindow());
+      return handler(event, ...args);
+    });
+    handlers.push(channel);
+  };
+
+  register('engine:get-lifecycle-state', () => engine.getLifecycleState());
+  register('engine:restart', () => engine.restart().catch(() => engine.getLifecycleState()));
+  for (const methodName of API_METHODS) {
+    register(`api:${methodName}`, (_event, ...args) => {
+      const method = api[methodName] as (...values: unknown[]) => Promise<unknown>;
+      return method(...args);
+    });
+  }
+
+  const unsubscribe = engine.onLifecycleChange((state) => {
+    const window = getWindow();
+    if (window && !window.isDestroyed()) window.webContents.send('engine:lifecycle-change', state);
+  });
+
+  return () => {
+    unsubscribe();
+    for (const channel of handlers) ipcMain.removeHandler(channel);
+  };
+}

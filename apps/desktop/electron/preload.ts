@@ -1,0 +1,42 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import type { ApiMethods, DesktopBridge, EngineLifecycleState } from '../src/shared/ipc-contract';
+
+function invokeApi<Name extends keyof ApiMethods>(
+  name: Name,
+  ...args: Parameters<ApiMethods[Name]>
+): ReturnType<ApiMethods[Name]> {
+  return ipcRenderer.invoke(`api:${name}`, ...args) as ReturnType<ApiMethods[Name]>;
+}
+
+const bridge: DesktopBridge = {
+  api: {
+    getSystemHealth: () => invokeApi('getSystemHealth'),
+    getSystemStatus: () => invokeApi('getSystemStatus'),
+    getJob: (jobId) => invokeApi('getJob', jobId),
+    cancelJob: (jobId) => invokeApi('cancelJob', jobId),
+    getDataCoverage: () => invokeApi('getDataCoverage'),
+    startDataSync: (body) => invokeApi('startDataSync', body),
+    getLatestRegime: () => invokeApi('getLatestRegime'),
+    runScreening: (body) => invokeApi('runScreening', body),
+    listScreeningSnapshots: (query) => invokeApi('listScreeningSnapshots', query),
+    getScreeningSnapshot: (snapshotId) => invokeApi('getScreeningSnapshot', snapshotId),
+    listStrategies: () => invokeApi('listStrategies'),
+    startBacktest: (body) => invokeApi('startBacktest', body),
+    listBacktests: (query) => invokeApi('listBacktests', query),
+    getBacktestDetail: (runId) => invokeApi('getBacktestDetail', runId),
+    getBacktestNav: (runId, query) => invokeApi('getBacktestNav', runId, query),
+    getBacktestQuantiles: (runId, query) => invokeApi('getBacktestQuantiles', runId, query),
+    listBacktestTrades: (runId, query) => invokeApi('listBacktestTrades', runId, query),
+  },
+  engine: {
+    getLifecycleState: () => ipcRenderer.invoke('engine:get-lifecycle-state') as Promise<EngineLifecycleState>,
+    restart: () => ipcRenderer.invoke('engine:restart') as Promise<EngineLifecycleState>,
+    onLifecycleChange: (callback) => {
+      const listener = (_event: Electron.IpcRendererEvent, state: EngineLifecycleState) => callback(state);
+      ipcRenderer.on('engine:lifecycle-change', listener);
+      return () => ipcRenderer.removeListener('engine:lifecycle-change', listener);
+    },
+  },
+};
+
+contextBridge.exposeInMainWorld('tideseeker', bridge);

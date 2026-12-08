@@ -1,0 +1,76 @@
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import openapiTS, { astToString } from 'openapi-typescript';
+
+const scriptDir = dirname(fileURLToPath(import.meta.url));
+const repoRoot = resolve(scriptDir, '../../..');
+const serviceDir = resolve(repoRoot, 'services/quant-engine');
+const outputPath = resolve(repoRoot, 'apps/desktop/src/shared/api-types.ts');
+const localCommand = process.platform === 'win32' ? 'quant-engine.exe' : 'quant-engine';
+const localBinary = resolve(
+  serviceDir,
+  '.venv',
+  process.platform === 'win32' ? 'Scripts' : 'bin',
+  localCommand,
+);
+
+function exportOpenApi() {
+  const command = existsSync(localBinary) ? localBinary : 'uv';
+  const args = existsSync(localBinary)
+    ? ['export-openapi']
+    : ['run', '--no-sync', '--quiet', '--directory', serviceDir, 'quant-engine', 'export-openapi'];
+  const result = spawnSync(command, args, {
+    cwd: serviceDir,
+    encoding: 'utf8',
+    maxBuffer: 32 * 1024 * 1024,
+    windowsHide: true,
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(result.stderr || `quant-engine export-openapi exited with ${result.status}`);
+  }
+  return JSON.parse(result.stdout);
+}
+
+function assertConcreteResponses(document) {
+  const expectedOperations = [
+    'getSystemHealth', 'getSystemStatus', 'getJob', 'cancelJob', 'getDataCoverage',
+    'startDataSync', 'getLatestRegime', 'runScreening', 'listScreeningSnapshots',
+    'getScreeningSnapshot', 'listStrategies', 'startBacktest', 'listBacktests',
+    'getBacktestDetail', 'getBacktestNav', 'getBacktestQuantiles', 'listBacktestTrades',
+  ];
+  const found = new Set();
+  for (const pathItem of Object.values(document.paths ?? {})) {
+    for (const operation of Object.values(pathItem ?? {})) {
+      if (!operation || typeof operation !== 'object' || !('operationId' in operation)) continue;
+      found.add(operation.operationId);
+      const responses = operation.responses ?? {};
+      const success = responses['200'] ?? responses['202'];
+      const schema = success?.content?.['application/json']?.schema;
+      if (!schema || typeof schema !== 'object' || !('$ref' in schema)) {
+        throw new Error(`${operation.operationId} has no concrete success response schema`);
+      }
+      const schemaName = schema.$ref.split('/').at(-1);
+      if (!schemaName || !document.components?.schemas?.[schemaName]?.properties) {
+        throw new Error(`${operation.operationId} response schema has no concrete fields`);
+      }
+    }
+  }
+  const missing = expectedOperations.filter((operationId) => !found.has(operationId));
+  if (missing.length > 0) throw new Error(`OpenAPI is missing operations: ${missing.join(', ')}`);
+  if (found.size !== expectedOperations.length) {
+    throw new Error(`Expected ${expectedOperations.length} operations, received ${found.size}`);
+  }
+}
+
+const document = exportOpenApi();
+assertConcreteResponses(document);
+const generated = astToString(await openapiTS(document));
+if (generated.includes('Record<string, unknown>')) {
+  throw new Error('Generated OpenAPI response types contain an untyped Record<string, unknown>');
+}
+mkdirSync(dirname(outputPath), { recursive: true });
+writeFileSync(outputPath, generated, 'utf8');
+console.log(`Generated 17 concrete API operation types at ${outputPath}`);

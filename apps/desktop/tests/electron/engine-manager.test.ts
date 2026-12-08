@@ -1,0 +1,169 @@
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApiProxy } from '../../electron/api-proxy';
+import { attachQuitHandlers, EngineManager } from '../../electron/engine-manager';
+import type { QuitApp } from '../../electron/engine-manager';
+
+class FakeChild extends EventEmitter {
+  public readonly stdin = new PassThrough();
+  public readonly stdout = new PassThrough();
+  public readonly stderr = new PassThrough();
+  public readonly pid = 321;
+  public readonly kill = vi.fn(() => true);
+}
+
+function createManager(overrides: Partial<ConstructorParameters<typeof EngineManager>[0]> = {}) {
+  const child = new FakeChild();
+  const killTree = vi.fn(async () => undefined);
+  const spawnProcess = vi.fn(() => child as unknown as ChildProcessWithoutNullStreams);
+  const manager = new EngineManager({
+    repoRoot: 'C:/test/repository',
+    spawnProcess,
+    killTree,
+    ...overrides,
+  });
+  return { child, killTree, manager, spawnProcess };
+}
+
+function sendReady(child: FakeChild, pid = 654): void {
+  child.stdout.write('engine startup log, not JSON\n');
+  child.stdout.write(`prefix {"event":"ENGINE_READY","host":"127.0.0.1","port":43123,"session_token":"private-session-token","pid":${pid}}\n`);
+}
+
+function makeApp() {
+  const listeners = new Map<string, (event?: { preventDefault(): void }) => void>();
+  return {
+    app: {
+      on: (event: string, listener: (event?: { preventDefault(): void }) => void) => listeners.set(event, listener),
+      quit: vi.fn(),
+    } as unknown as QuitApp,
+    emit: (event: string, payload?: { preventDefault(): void }) => listeners.get(event)?.(payload),
+  };
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('EngineManager', () => {
+  it('parses ENGINE_READY after noisy lines and continuously drains both pipes', async () => {
+    const { child, manager, spawnProcess } = createManager({ platform: 'win32' });
+    const starting = manager.start();
+    expect(spawnProcess).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.any(Array),
+      expect.objectContaining({ stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, shell: false }),
+    );
+    child.stderr.write(`${'x'.repeat(70_000)}\n`);
+    sendReady(child);
+    await expect(starting).resolves.toEqual({ status: 'READY', message: null });
+    child.stdout.write(`${'later output '.repeat(8_000)}\n`);
+    child.stderr.write(`${'later error '.repeat(8_000)}\n`);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(child.stdout.readableLength).toBe(0);
+    expect(child.stderr.readableLength).toBe(0);
+    expect(manager.getConnection()).toEqual({
+      host: '127.0.0.1',
+      port: 43123,
+      sessionToken: 'private-session-token',
+    });
+  });
+
+  it('fails startup after the 15 second hard timeout', async () => {
+    vi.useFakeTimers();
+    const { child, manager } = createManager();
+    const starting = manager.start();
+    let settled = false;
+    void starting.then(() => { settled = true; });
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(starting).resolves.toMatchObject({ status: 'FAILED' });
+    expect(manager.getConnection()).toBeNull();
+    expect(child.kill).toHaveBeenCalledWith('SIGKILL');
+  });
+
+  it('clears credentials on unexpected exit and broadcasts only public lifecycle state', async () => {
+    const { child, manager } = createManager();
+    const starting = manager.start();
+    sendReady(child);
+    await starting;
+    const changes: unknown[] = [];
+    const unsubscribe = manager.onLifecycleChange((state) => changes.push(state));
+    child.emit('exit', 1, null);
+    expect(manager.getConnection()).toBeNull();
+    expect(manager.getLifecycleState().status).toBe('FAILED');
+    expect(JSON.stringify(changes)).not.toContain('private-session-token');
+    expect(JSON.stringify(manager.getLifecycleState())).not.toContain('43123');
+    unsubscribe();
+  });
+
+  it('closes stdin and lets the before-quit handler finish on graceful exit', async () => {
+    vi.useFakeTimers();
+    const { child, manager } = createManager();
+    const starting = manager.start();
+    sendReady(child);
+    await starting;
+    const { app, emit } = makeApp();
+    const exit = vi.fn();
+    attachQuitHandlers(app, manager, exit);
+    const preventDefault = vi.fn();
+    emit('before-quit', { preventDefault });
+    expect(preventDefault).toHaveBeenCalledOnce();
+    const preventRepeatedQuit = vi.fn();
+    emit('before-quit', { preventDefault: preventRepeatedQuit });
+    expect(preventRepeatedQuit).toHaveBeenCalledOnce();
+    expect(child.stdin.writableEnded).toBe(true);
+    await vi.advanceTimersByTimeAsync(1_999);
+    child.emit('exit', 0, null);
+    await vi.runAllTimersAsync();
+    expect(manager.getLifecycleState().status).toBe('STOPPED');
+    expect(exit).toHaveBeenCalledWith(0);
+  });
+
+  it('force kills both process trees after the two second shutdown deadline', async () => {
+    vi.useFakeTimers();
+    const { child, killTree, manager } = createManager({ platform: 'win32' });
+    const starting = manager.start();
+    sendReady(child, 987);
+    await starting;
+    const { app, emit } = makeApp();
+    const exit = vi.fn();
+    attachQuitHandlers(app, manager, exit);
+    emit('before-quit', { preventDefault: vi.fn() });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(killTree).toHaveBeenCalledWith(321);
+    expect(killTree).toHaveBeenCalledWith(987);
+    expect(child.kill).toHaveBeenCalledWith('SIGKILL');
+    expect(exit).toHaveBeenCalledWith(0);
+  });
+
+  it('keeps the API token in main-process requests and passes error envelopes without exposing credentials', async () => {
+    const { child, manager } = createManager();
+    const starting = manager.start();
+    sendReady(child);
+    await starting;
+    const calls: Array<{ input: string; init?: RequestInit }> = [];
+    const fetcher = vi.fn(async (input: string, init?: RequestInit) => {
+      calls.push(init ? { input, init } : { input });
+      return { ok: true, json: async () => ({ status: 'ok' }) } as Response;
+    });
+    const proxy = createApiProxy(manager, fetcher);
+    const result = await proxy.getSystemHealth();
+    expect(result).toEqual({ data: { status: 'ok' } });
+    expect(JSON.stringify(result)).not.toContain('private-session-token');
+    expect(calls[0]?.input).toBe('http://127.0.0.1:43123/api/v1/system/health');
+    expect(calls[0]?.init?.redirect).toBe('error');
+    expect(calls[0]?.init?.signal).toBeDefined();
+    expect((calls[0]?.init?.headers as Record<string, string>)['X-Session-Token']).toBe('private-session-token');
+
+    const errorEnvelope = { error: { code: 'CONFLICT', message: '已有任务', details: null } };
+    const errorProxy = createApiProxy(manager, async () => ({
+      ok: false,
+      json: async () => errorEnvelope,
+    } as Response));
+    await expect(errorProxy.getDataCoverage()).resolves.toEqual(errorEnvelope);
+  });
+});

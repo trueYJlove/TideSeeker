@@ -16,6 +16,8 @@ dist/
 node_modules/
 .tmp/
 *.tmp
+apps/desktop/out/
+apps/desktop/coverage/
 
 # 本地工作区和生成数据
 /.a-share-quant-workbench/
