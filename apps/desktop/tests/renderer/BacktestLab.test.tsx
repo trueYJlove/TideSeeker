@@ -70,7 +70,17 @@ function defaultApi() {
     listStrategies: vi.fn(async () => ({ data: { items: [{ id: 'a_share_regime_v1', version: '1', is_builtin: true, is_active: true, content_hash: 'abc' }], total: 1 } })),
     listBacktests: vi.fn(async () => ({ data: { items: [{ run_id: 'run-001', strategy_id: 'a_share_regime_v1', strategy_version: '1', start_date: '2025-01-01', end_date: '2025-03-31', total_return: 0.12, total_turnover: 1.4, trade_count: 32, pit_mode: null, has_delisted_data: null, created_at: '2025-04-01T08:30:00Z' }], total: 1, limit: 10, offset: 0 } })),
     getBacktestDetail: vi.fn(async () => ({ data: detail })),
-    getBacktestNav: vi.fn(async () => ({ data: { run_id: 'run-001', total: 2, benchmark: '000300.SH' as const, items: [navItem('2025-01-02', 'BULL_LARGE', 1, null), navItem('2025-01-03', 'BULL_LARGE', 1.01, null)] } })),
+    getBacktestNav: vi.fn(async (_runId: string, query?: { benchmark?: '000300.SH' | '000985.CSI' }) => {
+      const benchmark = query?.benchmark ?? '000300.SH';
+      const benchmarkNav = benchmark === '000985.CSI' ? [0.98, 1.02] : [0.99, 1.01];
+      return { data: {
+        run_id: 'run-001', total: 2, benchmark,
+        items: [
+          navItem('2025-01-02', 'BULL_LARGE', 1, benchmarkNav[0] ?? null),
+          navItem('2025-01-03', 'BULL_LARGE', 1.01, benchmarkNav[1] ?? null),
+        ],
+      } };
+    }),
     getBacktestQuantiles: vi.fn(async (_runId: string, query?: { scope?: string }) => ({ data: { total: 2, items: query?.scope === 'REGIME' ? [quantile('REGIME', 'BULL_LARGE'), quantile('REGIME', 'OSC_SMALL', 2)] : [quantile('ALL', 'ALL')] } })),
     listBacktestTrades: vi.fn(async () => ({ data: { items: [trade], total: 1, limit: 10, offset: 0 } })),
     startBacktest: vi.fn(),
@@ -162,6 +172,15 @@ describe('BacktestLab chart diagnostics', () => {
 });
 
 describe('BacktestLab workflow', () => {
+  it('shows the normal empty state when there are no saved runs', async () => {
+    const api = defaultApi();
+    api.listBacktests.mockResolvedValue({ data: { items: [], total: 0, limit: 10, offset: 0 } });
+    renderPage(api);
+
+    expect(await screen.findByText('选择一条回测运行')).toBeTruthy();
+    expect(screen.queryByText('本地回测产物目录已缺失')).toBeNull();
+  });
+
   it('initializes ECharts after the nav chart appears following its loading state', async () => {
     const api = defaultApi();
     let resolveNav: ((value: Awaited<ReturnType<typeof api.getBacktestNav>>) => void) | null = null;
@@ -185,6 +204,32 @@ describe('BacktestLab workflow', () => {
       expect(options.some((option) => option.series?.[0]?.data?.[0] === 1
         && option.series?.[0]?.data?.[1] === 1.01)).toBe(true);
     });
+  });
+
+  it('renders the selected run chart and switches the benchmark legend to 中证全指', async () => {
+    const api = defaultApi();
+    renderPage(api);
+
+    await waitFor(() => expect(api.getBacktestDetail).toHaveBeenCalledWith('run-001'));
+    await waitFor(() => expect(chartMocks.init).toHaveBeenCalled());
+    await waitFor(() => expect(chartMocks.chart.setOption).toHaveBeenCalled());
+    await waitFor(() => {
+      const options = chartMocks.chart.setOption.mock.calls.map(([option]) => option as { series?: Array<{ data?: unknown[] }> });
+      expect(options.some((option) => option.series?.[0]?.data?.[0] === 1
+        && option.series?.[0]?.data?.[1] === 1.01)).toBe(true);
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '中证全指' }));
+    await waitFor(() => expect(api.getBacktestNav).toHaveBeenCalledWith('run-001', {
+      benchmark: '000985.CSI', downsample: 1000,
+    }));
+    await waitFor(() => {
+      const options = chartMocks.chart.setOption.mock.calls.map(([option]) => option as { series?: Array<{ data?: unknown[] }> });
+      expect(options.some((option) => option.series?.[1]?.data?.[0] === 0.98
+        && option.series?.[1]?.data?.[1] === 1.02)).toBe(true);
+    });
+    expect(screen.getAllByText('中证全指').length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByText(/中证\s*1000/)).toBeNull();
   });
 
   it('shows API diagnostics and trade names from the real response shape', async () => {

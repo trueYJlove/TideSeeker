@@ -96,6 +96,19 @@ describe('EngineManager', () => {
     expect(child.kill).toHaveBeenCalledWith('SIGKILL');
   });
 
+  it('clears a failed pre-handshake child so shutdown completes without waiting for its deadline', async () => {
+    vi.useFakeTimers();
+    const { child, manager } = createManager();
+    const starting = manager.start();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    child.emit('error', Object.assign(new Error('spawn failed'), { code: 'ENOENT' }));
+
+    await expect(starting).resolves.toMatchObject({ status: 'FAILED' });
+    await expect(manager.shutdown()).resolves.toBeUndefined();
+    expect(manager.getLifecycleState().status).toBe('STOPPED');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('clears credentials on unexpected exit and broadcasts only public lifecycle state', async () => {
     const { child, manager } = createManager();
     const starting = manager.start();
@@ -109,6 +122,25 @@ describe('EngineManager', () => {
     expect(JSON.stringify(changes)).not.toContain('private-session-token');
     expect(JSON.stringify(manager.getLifecycleState())).not.toContain('43123');
     unsubscribe();
+  });
+
+  it('logs the exit code, signal, and stderr tail on an unexpected child exit', async () => {
+    const { child, manager } = createManager();
+    const starting = manager.start();
+    sendReady(child);
+    await starting;
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const stderrTail = 'engine traceback: PermissionError';
+    child.stderr.write(stderrTail);
+
+    child.emit('exit', 17, 'SIGTERM');
+
+    expect(errorLog).toHaveBeenCalledWith('[TideSeeker] Engine process exited unexpectedly', {
+      code: 17,
+      signal: 'SIGTERM',
+      stderrTail,
+    });
+    expect(manager.getLifecycleState().status).toBe('FAILED');
   });
 
   it('closes stdin and lets the before-quit handler finish on graceful exit', async () => {
