@@ -268,7 +268,7 @@ class BacktestDetailResponse(ResponseModel):
 
 class BacktestNavPoint(ResponseModel):
     trade_date: date
-    signal_date: date
+    signal_date: date | None
     signal_regime: str | None
     cash: float
     market_value: float

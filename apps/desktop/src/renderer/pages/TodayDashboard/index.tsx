@@ -1,0 +1,322 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Activity, AlertTriangle, ArrowUpRight, BarChart3, CalendarDays, CheckCircle2, CircleHelp, FileClock, Layers3, Search, ShieldCheck, Sparkles, X } from 'lucide-react';
+import type { EChartsOption } from 'echarts';
+import type { components } from '../../../shared/api-types';
+import type { ApiError } from '../../../shared/ipc-contract';
+import { changeTone, formatDateRange, formatNullableNumber, formatPercent } from '../../../shared/formatters';
+import { RegimeBadge, regimeLabel } from '../../components/RegimeBadge';
+import { ErrorBanner } from '../../components/ErrorBanner';
+import { ApiRequestError, requireApiData } from '../../lib/api-client';
+import { useECharts } from '../../lib/useECharts';
+
+type RegimeRecord = components['schemas']['RegimeRecord'];
+type Strategy = components['schemas']['StrategyMetadata'];
+type SnapshotSummary = components['schemas']['ScreeningSnapshotSummary'];
+type Snapshot = components['schemas']['ScreeningSnapshotResponse'];
+type Candidate = components['schemas']['ScreeningSnapshotCandidate'];
+type ManualRegime = NonNullable<components['schemas']['ScreeningRunRequest']['manual_override']>;
+type ScreeningStatus = 'idle' | 'ok' | 'no_regime' | 'cash_only';
+
+const MANUAL_REGIMES: Array<{ value: ManualRegime; label: string }> = [
+  { value: 'BULL_LARGE', label: '大盘趋势' },
+  { value: 'BULL_SMALL', label: '小盘趋势' },
+  { value: 'OSC_LARGE', label: '大盘震荡' },
+  { value: 'OSC_SMALL', label: '小盘震荡' },
+  { value: 'BEAR_RISK_OFF', label: '风险防御' },
+];
+
+const OBSERVATIONS: Array<{ key: keyof RegimeRecord; label: string; format: 'percent' | 'ratio' }> = [
+  { key: 'breadth_ma20', label: '个股站上 20 日均线', format: 'percent' },
+  { key: 'comp_idx_dev', label: '综合指数偏离', format: 'percent' },
+  { key: 'comp_ma20_slope', label: '综合指数均线斜率', format: 'percent' },
+  { key: 'style_spread_20d', label: '大小盘风格差', format: 'percent' },
+  { key: 'mkt_amt_ratio', label: '市场成交额比', format: 'ratio' },
+  { key: 'panic_drop_ratio', label: '急跌个股占比', format: 'percent' },
+];
+
+const EMPTY_STRATEGIES: Strategy[] = [];
+const EMPTY_SNAPSHOTS: SnapshotSummary[] = [];
+
+function finiteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function pctChange(value: number | null): string {
+  if (value === null) return '—';
+  const prefix = value > 0 ? '+' : '';
+  return `${prefix}${formatNullableNumber(value, 2)}%`;
+}
+
+function MetricTile({ label, value, note, tone }: { label: string; value: string; note?: string; tone?: string }) {
+  return <div className="rounded-xl border border-line bg-white/80 px-4 py-3"><div className="text-[10px] font-medium text-muted">{label}</div><div className={`mt-1.5 text-lg font-semibold tracking-tight ${tone ?? 'text-ink'}`}>{value}</div>{note && <div className="mt-0.5 text-[10px] text-muted">{note}</div>}</div>;
+}
+
+function StateObservationCard({ regime }: { regime: RegimeRecord | null }) {
+  if (!regime) {
+    return <section className="flex min-h-[210px] flex-wrap items-center justify-between gap-6 rounded-2xl border border-dashed border-line bg-white p-6" aria-label="市场状态暂无数据"><div className="flex items-start gap-4"><div className="flex size-12 shrink-0 items-center justify-center rounded-2xl bg-tide-soft text-tide"><CalendarDays size={22} aria-hidden="true" /></div><div><div className="flex items-center gap-2"><h2 className="text-base font-semibold">暂无已确认的市场状态</h2><span className="rounded-full bg-amber-50 px-2 py-1 text-[10px] font-semibold text-warning">等待行情数据</span></div><p className="mt-2 max-w-xl text-sm leading-6 text-muted">请通过顶部栏的“增量同步”补齐本地行情与交易日历，再返回查看最新状态。也可以在生成候选清单时选择人工覆写视角。</p></div></div><div className="rounded-xl bg-slate-50 px-4 py-3 text-xs text-muted"><div className="font-semibold text-ink">状态数据来源</div><div className="mt-1">本地确认态行情，不使用演示数据</div></div></section>;
+  }
+
+  return (
+    <section className="overflow-hidden rounded-2xl border border-line bg-white shadow-[0_8px_28px_rgba(29,45,50,0.035)]" aria-labelledby="regime-card-title">
+      <div className="flex flex-wrap items-center justify-between gap-5 border-b border-line bg-gradient-to-r from-white via-white to-tide-soft/50 px-6 py-5">
+        <div><div className="mb-2 flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.15em] text-tide"><Activity size={13} aria-hidden="true" />当前市场状态</div><h2 className="sr-only" id="regime-card-title">当前市场状态观测</h2><div className="flex flex-wrap items-center gap-3"><RegimeBadge regime={regime.confirmed_regime} size="lg" /><span className="text-xs text-muted">交易日 {regime.trade_date}</span></div></div>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="rounded-full border border-line bg-white px-3 py-2 text-xs text-muted">原始判断 <strong className="ml-1 font-semibold text-ink">{regimeLabel(regime.raw_regime)}</strong></span>
+          <span className="rounded-full border border-line bg-white px-3 py-2 text-xs text-muted">持续 <strong className="ml-1 font-semibold text-ink">{formatNullableNumber(regime.days_in_regime, 0)} 日</strong></span>
+          <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-2 text-xs font-semibold ${regime.is_circuit_breaker ? 'bg-rose-50 text-rise' : 'bg-emerald-50 text-fall'}`}><ShieldCheck size={14} aria-hidden="true" />{regime.is_circuit_breaker ? '熔断保护' : '未触发熔断'}</span>
+          <span className={`rounded-full px-3 py-2 text-xs font-medium ${regime.cooldown_remaining > 0 ? 'bg-amber-50 text-warning' : 'bg-slate-100 text-muted'}`}>冷却倒计时 {formatNullableNumber(regime.cooldown_remaining, 0)} 日</span>
+        </div>
+      </div>
+      <div className="grid grid-cols-2 gap-px bg-line sm:grid-cols-3 xl:grid-cols-6">
+        {OBSERVATIONS.map((item) => {
+          const raw = regime[item.key];
+          const numeric = finiteNumber(raw);
+          const formatted = item.format === 'percent'
+            ? formatPercent(numeric)
+            : numeric === null ? '—' : `${formatNullableNumber(numeric, 2)}×`;
+          return <MetricTile label={item.label} value={formatted} tone={item.key === 'panic_drop_ratio' ? 'text-warning' : 'text-ink'} key={item.key} />;
+        })}
+      </div>
+    </section>
+  );
+}
+
+function ContributionDrawer({ candidate, onClose }: { candidate: Candidate; onClose: () => void }) {
+  const dialogRef = useRef<HTMLElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const entries = useMemo(() => Object.entries(candidate.factor_breakdown).sort((left, right) => (finiteNumber(right[1].contribution) ?? 0) - (finiteNumber(left[1].contribution) ?? 0)), [candidate.factor_breakdown]);
+  const contributions = entries.map(([, item]) => finiteNumber(item.contribution));
+  const finiteContributions = contributions.filter((value): value is number => value !== null);
+  const minValue = finiteContributions.length ? Math.min(0, ...finiteContributions) : -1;
+  const maxValue = finiteContributions.length ? Math.max(0, ...finiteContributions) : 1;
+  const padding = maxValue === minValue ? 1 : (maxValue - minValue) * 0.12;
+  const chartOption = useMemo<EChartsOption>(() => ({
+    animation: false,
+    grid: { left: 142, right: 22, top: 18, bottom: 22 },
+    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, formatter: (input: unknown) => {
+      const params = Array.isArray(input) ? input as Array<{ axisValue?: unknown; data?: unknown }> : [];
+      const first = params[0];
+      const amount = finiteNumber(first?.data);
+      return `${String(first?.axisValue ?? '')}<br/>加权贡献：${formatNullableNumber(amount, 3)}`;
+    } },
+    xAxis: { type: 'value', min: minValue - padding, max: maxValue + padding, axisLabel: { color: '#66777c' }, splitLine: { lineStyle: { color: '#edf1ef' } } },
+    yAxis: { type: 'category', data: entries.map(([factor]) => factor), inverse: true, axisLabel: { color: '#405257', width: 128, overflow: 'truncate' }, axisLine: { lineStyle: { color: '#dce5e1' } } },
+    series: [{
+      name: '加权贡献', type: 'bar', barMaxWidth: 24,
+      data: entries.map(([, item]) => {
+        const contribution = finiteNumber(item.contribution);
+        return { value: contribution, itemStyle: { color: contribution === null ? '#aebbb8' : contribution >= 0 ? '#c2414b' : '#16815d', borderRadius: [0, 4, 4, 0] } };
+      }),
+      markLine: { silent: true, symbol: 'none', lineStyle: { color: '#aebbb8', type: 'dashed' }, data: [{ xAxis: 0 }] },
+    }],
+  }), [entries, maxValue, minValue, padding]);
+  const chartRef = useECharts(chartOption);
+
+  useEffect(() => {
+    closeButtonRef.current?.focus();
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        onClose();
+        return;
+      }
+      if (event.key !== 'Tab' || !dialogRef.current) return;
+      const controls = [...dialogRef.current.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      )];
+      if (controls.length === 0) {
+        event.preventDefault();
+        return;
+      }
+      const first = controls[0];
+      const last = controls[controls.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last?.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first?.focus();
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [onClose]);
+
+  return (
+    <div className="fixed inset-0 z-40 flex justify-end" role="presentation">
+      <button className="absolute inset-0 cursor-default bg-ink/35 backdrop-blur-[1px]" type="button" aria-label="关闭因子归因抽屉" onClick={onClose} />
+      <aside ref={dialogRef} className="relative flex h-full w-full max-w-[560px] flex-col overflow-y-auto border-l border-line bg-white shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="attribution-title">
+        <div className="sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-line bg-white/95 px-6 py-5 backdrop-blur"><div><div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.15em] text-tide"><Sparkles size={13} aria-hidden="true" />模型白盒归因</div><h2 className="mt-1 text-lg font-semibold" id="attribution-title">{candidate.name ?? '未命名证券'} <span className="ml-1 text-sm font-normal text-muted">{candidate.ts_code}</span></h2><p className="mt-1 text-xs text-muted">排名 #{formatNullableNumber(candidate.rank_no, 0)} · 总分 {formatNullableNumber(candidate.total_score, 3)}</p></div><button ref={closeButtonRef} className="icon-button" type="button" aria-label="关闭因子归因抽屉" onClick={onClose}><X size={17} aria-hidden="true" /></button></div>
+        <div className="p-6"><div className="mb-3 flex items-center gap-2"><BarChart3 size={16} className="text-tide" aria-hidden="true" /><h3 className="text-sm font-semibold">各因子加权贡献</h3></div>{entries.length === 0 ? <div className="flex h-56 items-center justify-center rounded-xl bg-slate-50 text-sm text-muted">该候选没有因子归因记录</div> : <div className="h-[330px] w-full" ref={chartRef} role="img" aria-label={`${candidate.name ?? candidate.ts_code} 因子加权贡献图`} />}
+          <div className="mt-5 flex items-center gap-2"><Layers3 size={15} className="text-tide" aria-hidden="true" /><h3 className="text-sm font-semibold">原始值、截面百分位与贡献</h3></div>
+          <div className="mt-3 overflow-x-auto rounded-xl border border-line"><table className="w-full text-left text-xs"><thead className="bg-slate-50 text-[10px] text-muted"><tr><th className="px-3 py-2.5">因子</th><th className="px-3 py-2.5">原始值</th><th className="px-3 py-2.5">截面百分位</th><th className="px-3 py-2.5">加权贡献</th></tr></thead><tbody>{entries.map(([factor, attribution]) => <tr className="border-t border-line/70" key={factor}><td className="px-3 py-2.5 font-medium text-ink">{factor}</td><td className="px-3 py-2.5">{formatNullableNumber(finiteNumber(attribution.raw), 4)}</td><td className="px-3 py-2.5">{attribution.percentile === null || attribution.percentile === undefined ? '—' : `${formatNullableNumber(finiteNumber(attribution.percentile), 1)}%`}</td><td className={`px-3 py-2.5 ${changeTone(finiteNumber(attribution.contribution))}`}>{formatNullableNumber(finiteNumber(attribution.contribution), 3)}</td></tr>)}</tbody></table></div>
+          <div className="mt-4 flex items-center gap-2 rounded-xl bg-slate-50 px-3 py-2.5 text-[10px] leading-5 text-muted"><CircleHelp size={14} className="shrink-0" aria-hidden="true" />百分位与贡献均来自该交易日截面评分，不跨日期填充。</div>
+        </div>
+      </aside>
+    </div>
+  );
+}
+
+function CandidateRow({ candidate, onSelect }: { candidate: Candidate; onSelect: (row: HTMLTableRowElement) => void }) {
+  const overview = Object.entries(candidate.factor_breakdown).slice(0, 3);
+  return <tr className="cursor-pointer border-t border-line/70 transition-colors hover:bg-tide-soft/35 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-tide" onClick={(event) => onSelect(event.currentTarget)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onSelect(event.currentTarget); } }} tabIndex={0} aria-haspopup="dialog" aria-label={`查看 ${candidate.name ?? candidate.ts_code} 的因子归因`}>
+    <td className="px-4 py-3"><span className="inline-flex size-7 items-center justify-center rounded-lg bg-slate-100 text-xs font-semibold text-ink">{candidate.rank_no}</span></td>
+    <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-muted">{candidate.ts_code}</td>
+    <td className="whitespace-nowrap px-4 py-3 font-semibold text-ink">{candidate.name ?? '—'}</td>
+    <td className="whitespace-nowrap px-4 py-3 text-xs text-muted">{candidate.industry_l1 ?? '—'}</td>
+    <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">{formatNullableNumber(candidate.close, 2)}</td>
+    <td className={`whitespace-nowrap px-4 py-3 text-right tabular-nums ${changeTone(candidate.pct_chg)}`}>{pctChange(candidate.pct_chg)}</td>
+    <td className="whitespace-nowrap px-4 py-3 text-right font-semibold tabular-nums">{formatNullableNumber(candidate.total_score, 3)}</td>
+    <td className="min-w-[190px] px-4 py-3"><div className="flex flex-wrap gap-1">{overview.length === 0 ? <span className="text-muted">—</span> : overview.map(([factor, attribution]) => <span className="rounded-md bg-slate-100 px-1.5 py-1 text-[9px] text-muted" key={factor}>{factor} <strong className={changeTone(finiteNumber(attribution.contribution))}>{formatNullableNumber(finiteNumber(attribution.contribution), 2)}</strong></span>)}</div></td>
+    <td className="px-4 py-3 text-tide"><ArrowUpRight size={16} aria-hidden="true" /></td>
+  </tr>;
+}
+
+function BoundaryCard({ status, onChooseOverride }: { status: 'no_regime' | 'cash_only'; onChooseOverride: () => void }) {
+  if (status === 'cash_only') {
+    return <div className="flex items-start gap-4 rounded-2xl border border-emerald-200 bg-emerald-50/80 p-5" role="status"><div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-white text-fall"><ShieldCheck size={20} aria-hidden="true" /></div><div><h2 className="text-sm font-semibold text-emerald-950">防御空仓：模型建议观望</h2><p className="mt-1 text-xs leading-5 text-emerald-900">当前视角进入 BEAR_RISK_OFF / 空仓防御分支。模型不会生成可买入候选，建议等待风险状态解除。</p></div></div>;
+  }
+  return <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-amber-200 bg-amber-50/80 p-5" role="status"><div className="flex items-start gap-3"><AlertTriangle className="mt-0.5 shrink-0 text-warning" size={19} aria-hidden="true" /><div><h2 className="text-sm font-semibold text-amber-950">当前日期没有有效市场状态</h2><p className="mt-1 text-xs leading-5 text-amber-900">检查该日的行情与状态数据是否已同步，或使用人工覆写视角继续生成候选。</p></div></div><button className="button-secondary !min-h-9 !border-amber-300 !text-amber-950" type="button" onClick={onChooseOverride}>选择人工覆写视角</button></div>;
+}
+
+export function TodayDashboardPage() {
+  const queryClient = useQueryClient();
+  const [strategyId, setStrategyId] = useState('a_share_regime_v1');
+  const [tradeDate, setTradeDate] = useState('');
+  const [manualOverride, setManualOverride] = useState<ManualRegime | ''>('');
+  const [selectedSnapshotId, setSelectedSnapshotId] = useState<number | null>(null);
+  const [screeningStatus, setScreeningStatus] = useState<ScreeningStatus>('idle');
+  const [screeningError, setScreeningError] = useState<ApiError | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [selectedCandidate, setSelectedCandidate] = useState<Candidate | null>(null);
+  const candidateTriggerRef = useRef<HTMLTableRowElement | null>(null);
+  const didPrefillDate = useRef(false);
+
+  const system = useQuery({ queryKey: ['system-status'], queryFn: () => requireApiData(window.tideseeker.api.getSystemStatus()), retry: false });
+  const regimeQuery = useQuery({ queryKey: ['latest-regime'], queryFn: () => requireApiData(window.tideseeker.api.getLatestRegime()), retry: false });
+  const strategiesQuery = useQuery({ queryKey: ['strategies'], queryFn: () => requireApiData(window.tideseeker.api.listStrategies()), retry: false });
+  const strategies = strategiesQuery.data?.items ?? EMPTY_STRATEGIES;
+  const snapshotsQuery = useQuery({
+    queryKey: ['screening-snapshots', strategyId],
+    queryFn: () => requireApiData(window.tideseeker.api.listScreeningSnapshots({ strategy_id: strategyId, limit: 50, offset: 0 })),
+    retry: false,
+  });
+  const snapshots = snapshotsQuery.data?.items ?? EMPTY_SNAPSHOTS;
+  const snapshotQuery = useQuery({
+    queryKey: ['screening-snapshot', selectedSnapshotId],
+    queryFn: () => requireApiData(window.tideseeker.api.getScreeningSnapshot(selectedSnapshotId ?? 0)),
+    enabled: selectedSnapshotId !== null,
+    retry: false,
+  });
+  const snapshot: Snapshot | undefined = snapshotQuery.data;
+  const regime = regimeQuery.data?.regime ?? null;
+  const error = screeningError
+    ?? (regimeQuery.error instanceof ApiRequestError ? regimeQuery.error.apiError : null)
+    ?? (strategiesQuery.error instanceof ApiRequestError ? strategiesQuery.error.apiError : null)
+    ?? (snapshotsQuery.error instanceof ApiRequestError ? snapshotsQuery.error.apiError : null)
+    ?? (snapshotQuery.error instanceof ApiRequestError ? snapshotQuery.error.apiError : null);
+
+  useEffect(() => {
+    if (didPrefillDate.current || !system.data?.market_date_bounds?.end) return;
+    didPrefillDate.current = true;
+    setTradeDate((current) => current || system.data?.market_date_bounds?.end || '');
+  }, [system.data?.market_date_bounds?.end]);
+
+  useEffect(() => {
+    if (!selectedCandidate) candidateTriggerRef.current?.focus();
+  }, [selectedCandidate]);
+
+  const updateStrategy = (value: string) => {
+    setStrategyId(value);
+    setSelectedSnapshotId(null);
+    setScreeningStatus('idle');
+    setSelectedCandidate(null);
+  };
+
+  const runScreening = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (submitting || !tradeDate) return;
+    setSubmitting(true);
+    setScreeningError(null);
+    try {
+      const response = await requireApiData(window.tideseeker.api.runScreening({
+        strategy_id: strategyId,
+        trade_date: tradeDate,
+        ...(manualOverride ? { manual_override: manualOverride } : {}),
+      }));
+      setScreeningStatus(response.status);
+      setSelectedCandidate(null);
+      if (response.status === 'ok' && response.snapshot_id !== null) {
+        setSelectedSnapshotId(response.snapshot_id);
+        await queryClient.invalidateQueries({ queryKey: ['screening-snapshots', strategyId] });
+      } else {
+        // The flat run response is used for control flow only; rows always come from a persisted snapshot.
+        setSelectedSnapshotId(null);
+      }
+    } catch (cause) {
+      setScreeningError(cause instanceof ApiRequestError ? cause.apiError : {
+        code: 'INTERNAL_ERROR', message: cause instanceof Error ? cause.message : '生成候选清单失败。', details: null,
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const selectSnapshot = (value: string) => {
+    if (!value) {
+      setSelectedSnapshotId(null);
+      setScreeningStatus('idle');
+      return;
+    }
+    const id = Number(value);
+    if (!Number.isSafeInteger(id)) return;
+    setSelectedSnapshotId(id);
+    const item = snapshots.find((entry) => entry.id === id);
+    setScreeningStatus(item?.effective_regime === 'BEAR_RISK_OFF' ? 'cash_only' : 'ok');
+    setSelectedCandidate(null);
+  };
+
+  const chooseManualOverride = () => {
+    setManualOverride('BULL_LARGE');
+    document.getElementById('screening-controls')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
+
+  const manualLabel = manualOverride ? MANUAL_REGIMES.find((item) => item.value === manualOverride)?.label : null;
+  const emptyRegime = !regime && !regimeQuery.isLoading && !regimeQuery.error;
+
+  return (
+    <div className="mx-auto max-w-[1680px]">
+      <div className="mb-6 flex flex-wrap items-end justify-between gap-4"><div><div className="mb-2 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.16em] text-tide"><Activity size={14} aria-hidden="true" />每日决策工作台</div><h1 className="page-title">今日决策看板</h1><p className="mt-2 max-w-3xl text-sm leading-6 text-muted">检查确认市场状态，生成可追溯的候选快照并查看每个因子的原始值与加权贡献。</p></div><div className="rounded-xl border border-line bg-white px-4 py-3 text-xs text-muted"><div className="font-semibold text-ink">本地行情范围</div><div className="mt-1">{formatDateRange(system.data?.market_date_bounds)}</div></div></div>
+
+      {error && <div className="mb-4"><ErrorBanner error={error} onDismiss={() => setScreeningError(null)} /></div>}
+      {regimeQuery.isLoading ? <div className="mb-5 flex min-h-[210px] items-center justify-center rounded-2xl border border-line bg-white text-sm text-muted">读取最新市场状态…</div> : regimeQuery.error || !regime ? null : <div className="mb-5"><StateObservationCard regime={regime} /></div>}
+
+      <section className="mb-5 rounded-2xl border border-line bg-white p-5 shadow-[0_8px_28px_rgba(29,45,50,0.035)]" id="screening-controls" aria-labelledby="screening-title">
+        <div className="flex flex-wrap items-start justify-between gap-3"><div><div className="flex items-center gap-2"><Search size={16} className="text-tide" aria-hidden="true" /><h2 className="text-sm font-semibold" id="screening-title">选股控制</h2></div><p className="mt-1 text-[11px] text-muted">每次运行创建本地快照，历史结果可随时切换查看</p></div>{manualLabel && <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-3 py-1.5 text-[11px] font-semibold text-amber-950"><AlertTriangle size={13} aria-hidden="true" />人工覆写视角 · {manualLabel}</span>}</div>
+        <form className="mt-4 grid grid-cols-1 items-end gap-3 md:grid-cols-[minmax(190px,1.2fr)_minmax(150px,.8fr)_minmax(190px,1fr)_auto]" onSubmit={(event) => void runScreening(event)}>
+          <label className="field-label">策略<select className="field-input" value={strategyId} onChange={(event) => updateStrategy(event.target.value)} disabled={strategies.length === 0}>{strategies.length === 0 && <option value="a_share_regime_v1" disabled>读取策略列表…</option>}{strategies.map((item) => <option value={item.id} key={item.id}>{item.id}{item.is_builtin ? ' · 内置' : ''} · {item.version}</option>)}</select></label>
+          <label className="field-label">目标交易日<input className="field-input" type="date" value={tradeDate} max={system.data?.market_date_bounds?.end ?? undefined} min={system.data?.market_date_bounds?.start ?? undefined} onChange={(event) => setTradeDate(event.target.value)} /></label>
+          <label className="field-label">市场视角<select className="field-input" value={manualOverride} onChange={(event) => setManualOverride(event.target.value as ManualRegime | '')}><option value="">跟随自动状态</option>{MANUAL_REGIMES.map((item) => <option value={item.value} key={item.value}>人工覆写 · {item.label}</option>)}</select></label>
+          <button className="button-primary min-w-[180px]" type="submit" disabled={!tradeDate || submitting || strategies.length === 0}><Sparkles size={15} aria-hidden="true" />{submitting ? '正在生成…' : '生成候选清单'}</button>
+        </form>
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4"><label className="flex min-w-[280px] flex-1 flex-col gap-2 text-xs font-semibold text-ink">历史快照<select aria-label="历史快照" className="field-input !min-h-10" value={selectedSnapshotId === null ? '' : String(selectedSnapshotId)} onChange={(event) => selectSnapshot(event.target.value)}><option value="">选择历史快照…</option>{snapshots.map((item) => <option value={item.id} key={item.id}>{item.trade_date} · {item.strategy_id} · {regimeLabel(item.effective_regime)}{item.is_manual_override ? ' · 人工覆写' : ''}</option>)}</select></label><div className="flex items-center gap-2 text-[10px] text-muted"><FileClock size={14} aria-hidden="true" />{snapshotsQuery.isLoading ? '正在读取历史快照…' : `当前策略有 ${formatNullableNumber(snapshotsQuery.data?.total, 0)} 条历史记录`}</div></div>
+      </section>
+
+      {emptyRegime && <div className="mb-5"><StateObservationCard regime={null} /></div>}
+      {screeningStatus === 'no_regime' && <div className="mb-5"><BoundaryCard status="no_regime" onChooseOverride={chooseManualOverride} /></div>}
+      {screeningStatus === 'cash_only' && <div className="mb-5"><BoundaryCard status="cash_only" onChooseOverride={chooseManualOverride} /></div>}
+      {screeningStatus === 'ok' && selectedSnapshotId !== null && snapshotQuery.isLoading && <div className="mb-5 flex min-h-24 items-center justify-center rounded-2xl border border-line bg-white text-sm text-muted">已保存快照，正在读取候选与归因…</div>}
+      {screeningStatus === 'ok' && selectedSnapshotId !== null && snapshot && (
+        <section className="overflow-hidden rounded-2xl border border-line bg-white shadow-[0_8px_28px_rgba(29,45,50,0.035)]" aria-labelledby="candidate-title">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-4"><div><div className="flex items-center gap-2"><CheckCircle2 size={16} className="text-fall" aria-hidden="true" /><h2 className="text-sm font-semibold" id="candidate-title">候选清单</h2><span className="rounded-full bg-tide-soft px-2 py-1 text-[10px] font-semibold text-tide">{snapshot.trade_date}</span>{snapshot.is_manual_override && <span className="rounded-full bg-amber-50 px-2 py-1 text-[10px] font-semibold text-warning">人工覆写视角</span>}</div><p className="mt-1 text-[11px] text-muted">{regimeLabel(snapshot.effective_regime)} · {formatNullableNumber(snapshot.candidates.length, 0)} 只候选 · 快照 #{snapshot.id}</p></div><span className="inline-flex items-center gap-1.5 text-[10px] text-muted"><Layers3 size={14} />点击任一行查看因子贡献拆解</span></div>
+          {snapshot.candidates.length === 0 ? <div className="flex min-h-[220px] flex-col items-center justify-center px-6 text-center"><div className="flex size-11 items-center justify-center rounded-xl bg-slate-100 text-muted"><Layers3 size={20} /></div><h3 className="mt-3 text-sm font-semibold">当前策略没有排名候选</h3><p className="mt-1 max-w-lg text-xs leading-5 text-muted">该快照保留了当日市场状态和策略决策。请检查因子覆盖情况、股票池数据，或选择其他交易日与市场视角。</p></div> : <div className="max-h-[620px] overflow-auto"><table className="min-w-[1100px] w-full text-left text-xs"><thead className="sticky top-0 z-[1] bg-slate-50 text-[10px] uppercase tracking-wide text-muted"><tr><th className="px-4 py-3">排名</th><th className="px-4 py-3">证券代码</th><th className="px-4 py-3">名称</th><th className="px-4 py-3">行业</th><th className="px-4 py-3 text-right">收盘价</th><th className="px-4 py-3 text-right">涨跌幅</th><th className="px-4 py-3 text-right">综合评分</th><th className="px-4 py-3">因子贡献概览</th><th className="w-10 px-4 py-3" aria-label="详情" /></tr></thead><tbody>{snapshot.candidates.map((candidate) => <CandidateRow candidate={candidate} onSelect={(row) => { candidateTriggerRef.current = row; setSelectedCandidate(candidate); }} key={`${candidate.ts_code}-${candidate.rank_no}`} />)}</tbody></table></div>}
+        </section>
+      )}
+      {screeningStatus === 'ok' && selectedSnapshotId !== null && snapshotQuery.error && <div className="mb-5"><ErrorBanner error={snapshotQuery.error instanceof ApiRequestError ? snapshotQuery.error.apiError : null} /></div>}
+      {screeningStatus === 'ok' && selectedSnapshotId === null && <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950" role="status">引擎返回了有效状态，但没有快照编号，因此不会从扁平响应渲染候选行。</div>}
+      {screeningStatus === 'idle' && !emptyRegime && <div className="flex min-h-56 flex-col items-center justify-center rounded-2xl border border-dashed border-line bg-white px-6 text-center"><div className="flex size-12 items-center justify-center rounded-2xl bg-tide-soft text-tide"><BarChart3 size={21} aria-hidden="true" /></div><h2 className="mt-3 text-sm font-semibold">生成候选快照以开始分析</h2><p className="mt-1 max-w-md text-xs leading-5 text-muted">运行结果会从本地快照接口重新读取，确保列表、中文名称和白盒归因来自同一份已保存数据。</p></div>}
+
+      {selectedCandidate && <ContributionDrawer candidate={selectedCandidate} onClose={() => setSelectedCandidate(null)} />}
+    </div>
+  );
+}

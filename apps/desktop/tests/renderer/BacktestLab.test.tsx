@@ -95,6 +95,15 @@ afterEach(() => {
 });
 
 describe('BacktestLab chart diagnostics', () => {
+  it('shows a neutral label for the first nav point without a signal date or regime', () => {
+    const point = { ...navItem('2025-01-02', null, 1, null), signal_date: null };
+    const option = buildNavChartOption([point]);
+    const tooltip = option.tooltip as { formatter?: (input: unknown) => string };
+    const text = tooltip.formatter?.([{ axisValue: '2025-01-02', seriesName: '策略净值', data: 1 }]);
+    expect(text).toContain('信号日：—');
+    expect(text).toContain('生效信号状态：暂无状态');
+  });
+
   it('creates continuous regime markArea bands from the sampled sequence', () => {
     const sampled = [
       navItem('2025-01-02', 'BULL_LARGE', 1, 1),

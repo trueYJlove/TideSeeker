@@ -323,11 +323,8 @@ export interface components {
              * Format: date
              */
             trade_date: string;
-            /**
-             * Signal Date
-             * Format: date
-             */
-            signal_date: string;
+            /** Signal Date */
+            signal_date: string | null;
             /** Signal Regime */
             signal_regime: string | null;
             /** Cash */

@@ -106,7 +106,7 @@ export function buildNavChartOption(items: NavPoint[]): EChartsOption {
         const regime = point.signal_regime ?? '暂无状态';
         return [
           `执行日：${point.trade_date}`,
-          `信号日：${point.signal_date}`,
+          `信号日：${point.signal_date ?? '—'}`,
           `生效信号状态：${regime}（该状态来自信号日收盘）`,
           ...seriesLines,
         ].join('<br/>');
