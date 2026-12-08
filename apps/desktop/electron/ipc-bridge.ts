@@ -8,6 +8,10 @@ const API_METHODS: ReadonlyArray<keyof ApiMethods> = [
   'startDataSync', 'getLatestRegime', 'runScreening', 'listScreeningSnapshots',
   'getScreeningSnapshot', 'listStrategies', 'startBacktest', 'listBacktests',
   'getBacktestDetail', 'getBacktestNav', 'getBacktestQuantiles', 'listBacktestTrades',
+    'listDataSyncRuns', 'getDataSyncRun', 'listJournalTrades', 'createJournalTrade',
+    'updateJournalTrade', 'deleteJournalTrade', 'updateScreeningCandidate',
+    'getStockBars', 'getStockAttribution', 'getStrategyDetail', 'validateStrategy',
+    'createStrategy', 'updateStrategy',
 ];
 
 function assertTrustedSender(event: IpcMainInvokeEvent, window: BrowserWindow | null): void {

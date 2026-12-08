@@ -133,6 +133,8 @@ class StrategyConfig(_StrictModel):
 
     @model_validator(mode="after")
     def check_routes(self) -> Self:
+        if self.id == "validate":
+            raise ValueError("The strategy ID 'validate' is reserved")
         if set(self.routes) != {str(regime) for regime in MarketRegime}:
             raise ValueError("Routes must cover exactly the five market regimes")
         unknown = set(self.routes.values()) - self.sub_strategies.keys()

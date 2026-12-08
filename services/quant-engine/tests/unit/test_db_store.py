@@ -58,11 +58,11 @@ def test_database_wal_and_rollback(workspace: Path) -> None:
         assert connection.execute("SELECT id FROM review").fetchall() == [(1,)]
 
 
-def test_database_migration_creates_v2_tables(workspace: Path) -> None:
+def test_database_migration_creates_v3_tables(workspace: Path) -> None:
     path = workspace / "workspace.db"
     initialize_database(path)
     with transaction(path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (2,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (3,)
         names = connection.execute("SELECT name FROM sqlite_schema WHERE type='table'")
         assert {name for (name,) in names} == {
             "data_sync_runs",
@@ -74,6 +74,31 @@ def test_database_migration_creates_v2_tables(workspace: Path) -> None:
             "backtest_runs",
             "background_jobs",
         }
+        journal_columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(trade_journal)")
+        }
+        assert {"snapshot_id", "note", "created_at", "updated_at"} <= journal_columns
+        strategy_columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(strategies)")
+        }
+        assert "updated_at" in strategy_columns
+        index_names = {
+            row[1] for row in connection.execute("PRAGMA index_list(trade_journal)")
+        }
+        assert {
+            "idx_trade_journal_entry_date",
+            "idx_trade_journal_ts_code",
+            "idx_trade_journal_snapshot_id",
+        } <= index_names
+        snapshot_fk = connection.execute(
+            "PRAGMA foreign_key_list(trade_journal)"
+        ).fetchall()
+        assert any(
+            row[2] == "daily_screening_snapshots"
+            and row[3] == "snapshot_id"
+            and row[6].upper() == "SET NULL"
+            for row in snapshot_fk
+        )
         with pytest.raises(sqlite3.IntegrityError):
             connection.execute(
                 """INSERT INTO sync_checkpoints
@@ -122,7 +147,7 @@ def test_concurrent_workspace_and_database_initialization(workspace: Path) -> No
             task.result(timeout=15)
 
     with transaction(path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (2,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (3,)
 
 
 def test_writer_waits_for_all_readers() -> None:

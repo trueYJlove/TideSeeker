@@ -6,7 +6,7 @@ type JsonResponse<Op, Code extends number> = Op extends { responses: infer Respo
     ? Responses[Code] extends { content: { 'application/json': infer Body } } ? Body : never
     : never
   : never;
-type SuccessResponse<Op> = JsonResponse<Op, 200> | JsonResponse<Op, 202>;
+type SuccessResponse<Op> = JsonResponse<Op, 200> | JsonResponse<Op, 201> | JsonResponse<Op, 202>;
 type QueryParams<Op> = Op extends { parameters: { query?: infer Query } }
   ? NonNullable<Query>
   : Record<string, never>;
@@ -56,6 +56,19 @@ export interface ApiMethods {
     runId: PathParams<Operation<'/api/v1/backtests/{run_id}/trades', 'get'>>['run_id'],
     query?: QueryParams<Operation<'/api/v1/backtests/{run_id}/trades', 'get'>>,
   ): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/backtests/{run_id}/trades', 'get'>>>>;
+  listDataSyncRuns(query?: QueryParams<Operation<'/api/v1/data/sync-runs', 'get'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/data/sync-runs', 'get'>>>>;
+  getDataSyncRun(runId: PathParams<Operation<'/api/v1/data/sync-runs/{run_id}', 'get'>>['run_id']): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/data/sync-runs/{run_id}', 'get'>>>>;
+  listJournalTrades(query?: QueryParams<Operation<'/api/v1/journal/trades', 'get'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/journal/trades', 'get'>>>>;
+  createJournalTrade(body: JsonRequest<Operation<'/api/v1/journal/trades', 'post'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/journal/trades', 'post'>>>>;
+  updateJournalTrade(tradeId: PathParams<Operation<'/api/v1/journal/trades/{trade_id}', 'patch'>>['trade_id'], body: JsonRequest<Operation<'/api/v1/journal/trades/{trade_id}', 'patch'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/journal/trades/{trade_id}', 'patch'>>>>;
+  deleteJournalTrade(tradeId: PathParams<Operation<'/api/v1/journal/trades/{trade_id}', 'delete'>>['trade_id']): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/journal/trades/{trade_id}', 'delete'>>>>;
+  updateScreeningCandidate(snapshotId: PathParams<Operation<'/api/v1/screening/snapshots/{snapshot_id}/candidates/{ts_code}', 'patch'>>['snapshot_id'], tsCode: PathParams<Operation<'/api/v1/screening/snapshots/{snapshot_id}/candidates/{ts_code}', 'patch'>>['ts_code'], body: JsonRequest<Operation<'/api/v1/screening/snapshots/{snapshot_id}/candidates/{ts_code}', 'patch'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/screening/snapshots/{snapshot_id}/candidates/{ts_code}', 'patch'>>>>;
+  getStockBars(tsCode: PathParams<Operation<'/api/v1/stocks/{ts_code}/bars', 'get'>>['ts_code'], query?: QueryParams<Operation<'/api/v1/stocks/{ts_code}/bars', 'get'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/stocks/{ts_code}/bars', 'get'>>>>;
+  getStockAttribution(tsCode: PathParams<Operation<'/api/v1/stocks/{ts_code}/attribution', 'get'>>['ts_code'], query?: QueryParams<Operation<'/api/v1/stocks/{ts_code}/attribution', 'get'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/stocks/{ts_code}/attribution', 'get'>>>>;
+  getStrategyDetail(strategyId: PathParams<Operation<'/api/v1/strategies/{strategy_id}', 'get'>>['strategy_id']): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/strategies/{strategy_id}', 'get'>>>>;
+  validateStrategy(body: JsonRequest<Operation<'/api/v1/strategies/validate', 'post'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/strategies/validate', 'post'>>>>;
+  createStrategy(body: JsonRequest<Operation<'/api/v1/strategies', 'post'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/strategies', 'post'>>>>;
+  updateStrategy(strategyId: PathParams<Operation<'/api/v1/strategies/{strategy_id}', 'put'>>['strategy_id'], body: JsonRequest<Operation<'/api/v1/strategies/{strategy_id}', 'put'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/strategies/{strategy_id}', 'put'>>>>;
 }
 
 export interface DesktopBridge {

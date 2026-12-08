@@ -36,6 +36,10 @@ class ManualTrade:
     regime_at_entry: str | None = None
     realized_return_pct: float | None = None
     benchmark_topk_return_pct: float | None = None
+    snapshot_id: int | None = None
+    note: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
 
 
 class WorkspaceRepository:
@@ -58,6 +62,76 @@ class WorkspaceRepository:
             return {
                 **dict(row),
                 "checkpoints": {status: count for status, count in counts},
+            }
+
+    def list_sync_runs(
+        self, limit: int, offset: int, status: str | None = None
+    ) -> dict[str, object]:
+        where = " WHERE status=?" if status is not None else ""
+        parameters: list[object] = [status] if status is not None else []
+        with transaction(self._path) as db:
+            db.row_factory = sqlite3.Row
+            total = int(
+                db.execute(
+                    f"SELECT COUNT(*) FROM data_sync_runs{where}", parameters
+                ).fetchone()[0]
+            )
+            rows = db.execute(
+                f"""SELECT * FROM data_sync_runs{where}
+                ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?""",
+                [*parameters, limit, offset],
+            )
+            items: list[dict[str, object]] = []
+            for row in rows:
+                item = dict(row)
+                counts = {
+                    str(state): int(count)
+                    for state, count in db.execute(
+                        """SELECT status, COUNT(*) FROM sync_checkpoints
+                        WHERE run_id=? GROUP BY status""",
+                        (item["id"],),
+                    )
+                }
+                total_checkpoints = sum(counts.values())
+                items.append(
+                    {
+                        **item,
+                        "has_delisted": bool(item["has_delisted"])
+                        if item["has_delisted"] is not None
+                        else None,
+                        "checkpoints": {
+                            "total": total_checkpoints,
+                            "done": counts.get("DONE", 0),
+                            "failed": counts.get("FAILED", 0),
+                            "pending": counts.get("PENDING", 0),
+                        },
+                    }
+                )
+        return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+    def sync_run_detail(self, run_id: str) -> dict[str, object] | None:
+        with transaction(self._path) as db:
+            db.row_factory = sqlite3.Row
+            row = db.execute(
+                "SELECT * FROM data_sync_runs WHERE id=?", (run_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            checkpoints = [
+                dict(checkpoint)
+                for checkpoint in db.execute(
+                    """SELECT sync_scope, partition_key, status, rows_fetched,
+                    retry_count, error_message FROM sync_checkpoints WHERE run_id=?
+                    ORDER BY sync_scope, partition_key""",
+                    (run_id,),
+                )
+            ]
+            return {
+                **dict(row),
+                "has_delisted": bool(row["has_delisted"])
+                if row["has_delisted"] is not None
+                else None,
+                "checkpoints": checkpoints,
             }
 
     def strategy(self, strategy_id: str) -> dict[str, object] | None:
@@ -84,20 +158,30 @@ class WorkspaceRepository:
                 strategy_id, version = document.get("id"), document.get("version")
                 if not isinstance(strategy_id, str) or not isinstance(version, str):
                     continue
+                if not is_builtin and strategies.get(strategy_id, {}).get("is_builtin"):
+                    continue
                 strategies[strategy_id] = {
                     "id": strategy_id,
                     "version": version,
                     "is_builtin": is_builtin,
                     "is_active": True,
                     "content_hash": sha256(content.encode("utf-8")).hexdigest(),
+                    "updated_at": None,
                 }
         with transaction(self._path) as db:
             db.row_factory = sqlite3.Row
             for row in db.execute(
-                """SELECT id, version, content_hash, is_builtin, is_active
+                """SELECT id, version, content_hash, is_builtin, is_active, updated_at
                 FROM strategies"""
             ):
                 stored = dict(row)
+                current = strategies.get(str(stored["id"]))
+                if (
+                    current is not None
+                    and current.get("is_builtin")
+                    and not bool(stored["is_builtin"])
+                ):
+                    continue
                 strategies[str(stored["id"])] = {
                     **stored,
                     "is_builtin": bool(stored["is_builtin"]),
@@ -176,6 +260,120 @@ class WorkspaceRepository:
                     for row in candidates
                 ],
             }
+
+    def update_screening_candidate(
+        self, snapshot_id: int, ts_code: str, values: Mapping[str, object]
+    ) -> dict[str, object] | None:
+        columns = {"user_action", "user_note"}
+        if not values or set(values) - columns:
+            raise ValueError("Only candidate review fields can be updated")
+        assignments = ", ".join(f"{column}=?" for column in values)
+        with transaction(self._path, immediate=True) as db:
+            cursor = db.execute(
+                f"UPDATE screening_candidates SET {assignments} "
+                "WHERE snapshot_id=? AND ts_code=?",
+                [*values.values(), snapshot_id, ts_code],
+            )
+            if cursor.rowcount == 0:
+                return None
+            db.row_factory = sqlite3.Row
+            row = db.execute(
+                """SELECT snapshot_id, ts_code, rank_no, total_score,
+                factor_breakdown_json, risk_tags_json, user_action, user_note
+                FROM screening_candidates WHERE snapshot_id=? AND ts_code=?""",
+                (snapshot_id, ts_code),
+            ).fetchone()
+            assert row is not None
+            return {
+                "snapshot_id": row["snapshot_id"],
+                "ts_code": row["ts_code"],
+                "rank_no": row["rank_no"],
+                "total_score": row["total_score"],
+                "factor_breakdown": json.loads(row["factor_breakdown_json"]),
+                "risk_tags": json.loads(row["risk_tags_json"]),
+                "user_action": row["user_action"],
+                "user_note": row["user_note"],
+            }
+
+    def snapshot_candidate_codes(self, snapshot_id: int) -> list[str]:
+        with transaction(self._path) as db:
+            return [
+                str(row[0])
+                for row in db.execute(
+                    """SELECT ts_code FROM screening_candidates WHERE snapshot_id=?
+                    ORDER BY rank_no, ts_code""",
+                    (snapshot_id,),
+                )
+            ]
+
+    def stock_snapshot_attribution(
+        self,
+        ts_code: str,
+        *,
+        snapshot_id: int | None = None,
+        strategy_id: str | None = None,
+        trade_date: date | None = None,
+    ) -> dict[str, object] | None:
+        clauses = ["c.ts_code=?"]
+        parameters: list[object] = [ts_code]
+        if snapshot_id is not None:
+            clauses.append("s.id=?")
+            parameters.append(snapshot_id)
+        else:
+            if strategy_id is not None:
+                clauses.append("s.strategy_id=?")
+                parameters.append(strategy_id)
+            if trade_date is not None:
+                clauses.append("s.trade_date=?")
+                parameters.append(trade_date.isoformat())
+        if snapshot_id is not None or (
+            strategy_id is not None and trade_date is not None
+        ):
+            order = "s.is_manual_override ASC, s.id DESC"
+        else:
+            order = "s.trade_date DESC, s.is_manual_override ASC, s.id DESC"
+        with transaction(self._path) as db:
+            db.row_factory = sqlite3.Row
+            row = db.execute(
+                f"""SELECT s.id AS snapshot_id, s.trade_date, s.strategy_id,
+                s.effective_regime, s.is_manual_override, c.rank_no, c.total_score,
+                c.factor_breakdown_json, c.risk_tags_json, c.user_action, c.user_note
+                FROM daily_screening_snapshots s
+                JOIN screening_candidates c ON c.snapshot_id=s.id
+                WHERE {" AND ".join(clauses)} ORDER BY {order} LIMIT 1""",
+                parameters,
+            ).fetchone()
+            return dict(row) if row is not None else None
+
+    def recent_stock_appearances(
+        self, ts_code: str, limit: int = 10
+    ) -> list[dict[str, object]]:
+        with transaction(self._path) as db:
+            db.row_factory = sqlite3.Row
+            return [
+                dict(row)
+                for row in db.execute(
+                    """SELECT s.id AS snapshot_id, s.trade_date, s.strategy_id,
+                    s.effective_regime AS regime, c.rank_no, c.total_score
+                    FROM daily_screening_snapshots s
+                    JOIN screening_candidates c ON c.snapshot_id=s.id
+                    WHERE c.ts_code=?
+                    ORDER BY s.trade_date DESC, s.id DESC LIMIT ?""",
+                    (ts_code, limit),
+                )
+            ]
+
+    def related_stock_trades(self, ts_code: str) -> list[dict[str, object]]:
+        with transaction(self._path) as db:
+            db.row_factory = sqlite3.Row
+            return [
+                dict(row)
+                for row in db.execute(
+                    """SELECT * FROM trade_journal WHERE ts_code=?
+                    ORDER BY entry_date DESC, id DESC""",
+                    (ts_code,),
+                )
+            ]
 
     def list_backtest_runs(
         self, strategy_id: str | None, limit: int, offset: int
@@ -346,6 +544,7 @@ class WorkspaceRepository:
         if decision is None:
             return None
         digest = sha256(yaml_content.encode("utf-8")).hexdigest()
+        updated_at = _utc_now()
         candidates = []
         for row in screen.candidates.iter_rows(named=True):
             attribution = {
@@ -367,11 +566,20 @@ class WorkspaceRepository:
         with transaction(self._path, immediate=True) as db:
             db.execute(
                 """INSERT INTO strategies
-                (id, version, yaml_content, content_hash, is_builtin, is_active)
-                VALUES (?, ?, ?, ?, ?, 1) ON CONFLICT(id) DO UPDATE SET
+                (id, version, yaml_content, content_hash, is_builtin, is_active,
+                 updated_at)
+                VALUES (?, ?, ?, ?, ?, 1, ?) ON CONFLICT(id) DO UPDATE SET
                 version=excluded.version, yaml_content=excluded.yaml_content,
-                content_hash=excluded.content_hash, is_builtin=excluded.is_builtin""",
-                (strategy.id, strategy.version, yaml_content, digest, is_builtin),
+                content_hash=excluded.content_hash, is_builtin=excluded.is_builtin,
+                updated_at=excluded.updated_at""",
+                (
+                    strategy.id,
+                    strategy.version,
+                    yaml_content,
+                    digest,
+                    is_builtin,
+                    updated_at,
+                ),
             )
             row = db.execute(
                 """INSERT INTO daily_screening_snapshots
@@ -419,13 +627,14 @@ class WorkspaceRepository:
             return snapshot_id
 
     def record_trade(self, trade: ManualTrade) -> int:
+        timestamp = _utc_now()
         with transaction(self._path, immediate=True) as db:
             result = db.execute(
                 """INSERT INTO trade_journal
                 (ts_code, entry_date, entry_price, entry_shares, exit_date, exit_price,
                  exit_shares, model_rank_at_entry, regime_at_entry, realized_return_pct,
-                 benchmark_topk_return_pct)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                 benchmark_topk_return_pct, snapshot_id, note, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     trade.ts_code,
                     trade.entry_date.isoformat(),
@@ -440,6 +649,10 @@ class WorkspaceRepository:
                     trade.regime_at_entry,
                     trade.realized_return_pct,
                     trade.benchmark_topk_return_pct,
+                    trade.snapshot_id,
+                    trade.note,
+                    trade.created_at or timestamp,
+                    trade.updated_at or timestamp,
                 ),
             )
             assert result.lastrowid is not None

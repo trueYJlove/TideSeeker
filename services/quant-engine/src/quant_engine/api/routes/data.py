@@ -7,18 +7,22 @@ from pathlib import Path
 from threading import Event
 
 import polars as pl
-from fastapi import APIRouter, Request, status
+from fastapi import APIRouter, Query, Request, status
+from fastapi import Path as PathParam
 
 from quant_engine.api.errors import ApiError, StrictJSONResponse
 from quant_engine.api.jobs import ProgressCallback, ProviderRegistrar
 from quant_engine.api.response_schemas import (
     API_ERROR_RESPONSES,
     DataCoverageResponse,
+    DataSyncRunDetailResponse,
+    DataSyncRunsResponse,
     JobEnvelopeResponse,
 )
 from quant_engine.api.schemas import DataSyncRequest
 from quant_engine.data.base import BaseDataProvider, DateRange
 from quant_engine.data.store import ParquetStore
+from quant_engine.db.repositories import WorkspaceRepository
 from quant_engine.db.sqlite import transaction
 
 router = APIRouter(prefix="/api/v1/data", tags=["data"])
@@ -227,3 +231,38 @@ async def start_data_sync(
         operation,
     )
     return {"job": job}
+
+
+@router.get(
+    "/sync-runs",
+    operation_id="listDataSyncRuns",
+    response_model=DataSyncRunsResponse,
+    response_class=StrictJSONResponse,
+    responses=API_ERROR_RESPONSES,
+)
+async def list_data_sync_runs(
+    request: Request,
+    status_filter: str | None = Query(default=None, alias="status", max_length=32),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, object]:
+    repository: WorkspaceRepository = request.app.state.context.repository
+    return await to_thread(repository.list_sync_runs, limit, offset, status_filter)
+
+
+@router.get(
+    "/sync-runs/{run_id}",
+    operation_id="getDataSyncRun",
+    response_model=DataSyncRunDetailResponse,
+    response_class=StrictJSONResponse,
+    responses=API_ERROR_RESPONSES,
+)
+async def get_data_sync_run(
+    request: Request,
+    run_id: str = PathParam(min_length=1, max_length=64),
+) -> dict[str, object]:
+    repository: WorkspaceRepository = request.app.state.context.repository
+    run = await to_thread(repository.sync_run_detail, run_id)
+    if run is None:
+        raise ApiError(404, "RESOURCE_NOT_FOUND", "Data sync run not found")
+    return run
