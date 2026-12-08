@@ -1,0 +1,538 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Activity, AlertTriangle, ArrowDownUp, BarChart3, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Play, RefreshCw, RotateCw, Search, Settings2, Table2, WalletCards } from 'lucide-react';
+import type { components } from '../../../shared/api-types';
+import type { ApiError } from '../../../shared/ipc-contract';
+import { changeTone, formatDateRange, formatNullableNumber, formatPercent } from '../../../shared/formatters';
+import type { EChartsOption } from 'echarts';
+import { ApiRequestError, requireApiData } from '../../lib/api-client';
+import { jobStore, useJobStore } from '../../lib/job-store';
+import { useECharts } from '../../lib/useECharts';
+import { ErrorBanner } from '../../components/ErrorBanner';
+import { buildNavChartOption, chartHasFiniteNav } from './chart-utils';
+
+type BacktestRequest = components['schemas']['BacktestRequest'];
+type PortfolioSettings = components['schemas']['PortfolioSettingsRequest'];
+type Strategy = components['schemas']['StrategyMetadata'];
+type RunSummary = components['schemas']['BacktestRunSummary'];
+type BacktestDetail = components['schemas']['BacktestDetailResponse'];
+type QuantileRow = components['schemas']['BacktestQuantileRow'];
+type BacktestTrade = components['schemas']['BacktestTrade'];
+type Audit = BacktestDetail['audit'];
+type NumberSetting = 'initial_cash' | 'rebalance_period_days' | 'slippage_bps' | 'commission_rate' | 'stamp_duty_rate' | 'minimum_commission' | 'delist_haircut';
+type BooleanSetting = 'rebalance_on_regime_change' | 'lot_size_100';
+
+const NUMBER_SETTINGS: Array<{ key: NumberSetting; label: string; step?: string }> = [
+  { key: 'initial_cash', label: '初始资金（元）', step: '1000' },
+  { key: 'rebalance_period_days', label: '调仓间隔（日）', step: '1' },
+  { key: 'slippage_bps', label: '滑点（基点）', step: '1' },
+  { key: 'commission_rate', label: '佣金率', step: '0.00001' },
+  { key: 'stamp_duty_rate', label: '印花税率', step: '0.00001' },
+  { key: 'minimum_commission', label: '最低佣金（元）', step: '0.01' },
+  { key: 'delist_haircut', label: '退市折价', step: '0.01' },
+];
+const BOOLEAN_SETTINGS: Array<{ key: BooleanSetting; label: string }> = [
+  { key: 'rebalance_on_regime_change', label: '状态切换时调仓' },
+  { key: 'lot_size_100', label: '按 100 股整手买入' },
+];
+const PAGE_SIZE = 10;
+const EMPTY_QUANTILES: QuantileRow[] = [];
+const EMPTY_RUNS: RunSummary[] = [];
+const EMPTY_NAV: components['schemas']['BacktestNavPoint'][] = [];
+
+function auditNumber(audit: Audit | undefined, key: string): number | null {
+  const value = audit?.[key];
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function errorFrom(value: unknown) {
+  return value instanceof ApiRequestError ? value.apiError : null;
+}
+
+function artifactMissing(value: unknown): boolean {
+  return errorFrom(value)?.code === 'ARTIFACT_MISSING';
+}
+
+function runIdFromResult(value: unknown): string | null {
+  if (!value || typeof value !== 'object' || !('run_id' in value)) return null;
+  const runId = (value as { run_id?: unknown }).run_id;
+  return typeof runId === 'string' && runId.length > 0 ? runId : null;
+}
+
+function strategyLabel(strategyId: string | null, strategies: Strategy[]): string {
+  if (!strategyId) return '未知策略';
+  const strategy = strategies.find((item) => item.id === strategyId);
+  return strategy ? `${strategy.id} · ${strategy.version}` : strategyId;
+}
+
+function displayDateTime(value: string | null): string {
+  if (!value) return '—';
+  const parsed = new Date(value);
+  if (!Number.isFinite(parsed.getTime())) return value;
+  return new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' }).format(parsed);
+}
+
+function fractionCoverage(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function SettingsFields({
+  numbers,
+  booleans,
+  setNumber,
+  setBoolean,
+}: {
+  numbers: Record<NumberSetting, string>;
+  booleans: Record<BooleanSetting, '' | 'true' | 'false'>;
+  setNumber: (key: NumberSetting, value: string) => void;
+  setBoolean: (key: BooleanSetting, value: '' | 'true' | 'false') => void;
+}) {
+  return (
+    <div className="mt-4 grid grid-cols-2 gap-3 border-t border-line pt-4">
+      {NUMBER_SETTINGS.map((item) => (
+        <label className="field-label" key={item.key}>
+          {item.label}
+          <input className="field-input" type="number" step={item.step ?? 'any'} value={numbers[item.key]} onChange={(event) => setNumber(item.key, event.target.value)} />
+        </label>
+      ))}
+      {BOOLEAN_SETTINGS.map((item) => (
+        <label className="field-label" key={item.key}>
+          {item.label}
+          <select className="field-input" value={booleans[item.key]} onChange={(event) => setBoolean(item.key, event.target.value as '' | 'true' | 'false')}>
+            <option value="">使用引擎默认值</option>
+            <option value="true">开启</option>
+            <option value="false">关闭</option>
+          </select>
+        </label>
+      ))}
+    </div>
+  );
+}
+
+function MetricCard({ label, value, tone, note }: { label: string; value: string; tone?: string; note?: string }) {
+  return (
+    <div className="min-w-0 rounded-xl border border-line bg-white px-4 py-3.5">
+      <div className="text-[11px] font-medium text-muted">{label}</div>
+      <div className={`mt-2 truncate text-xl font-semibold tracking-tight ${tone ?? 'text-ink'}`}>{value}</div>
+      {note && <div className="mt-1 text-[10px] text-muted">{note}</div>}
+    </div>
+  );
+}
+
+function LoadingPanel({ label }: { label: string }) {
+  return <div className="flex min-h-32 items-center justify-center rounded-xl border border-dashed border-line bg-white text-sm text-muted">{label}</div>;
+}
+
+function CoverageTable({ audit }: { audit: Audit }) {
+  const coverage = audit.factor_coverage_summary;
+  if (!coverage || typeof coverage !== 'object' || Array.isArray(coverage)) {
+    return <p className="mt-3 text-xs text-muted">当前产物未提供因子覆盖率明细。</p>;
+  }
+  const entries = Object.entries(coverage as Record<string, unknown>);
+  if (entries.length === 0) return <p className="mt-3 text-xs text-muted">当前策略没有覆盖率记录。</p>;
+  return (
+    <div className="mt-3 overflow-x-auto">
+      <table className="w-full text-left text-xs">
+        <thead className="text-[10px] uppercase tracking-wide text-muted"><tr><th className="pb-2">因子</th><th className="pb-2">平均覆盖率</th><th className="pb-2">最低覆盖率</th><th className="pb-2">样本日</th></tr></thead>
+        <tbody>
+          {entries.map(([factor, raw]) => {
+            const item = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+            return <tr className="border-t border-line/70" key={factor}>
+              <td className="py-2 font-medium text-ink">{factor}</td>
+              <td className="py-2">{formatPercent(fractionCoverage(item.average))}</td>
+              <td className="py-2">{formatPercent(fractionCoverage(item.minimum))}</td>
+              <td className="py-2">{formatNullableNumber(typeof item.sample_days === 'number' ? item.sample_days : null, 0)}</td>
+            </tr>;
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function QuantilePanel({ runId, onArtifactMissing }: { runId: string; onArtifactMissing: () => void }) {
+  const [universe, setUniverse] = useState<'tradable' | 'theoretical'>('tradable');
+  const [scope, setScope] = useState<'ALL' | 'REGIME' | 'YEAR'>('ALL');
+  const [segment, setSegment] = useState('');
+  const [horizon, setHorizon] = useState<3 | 5 | 10 | 20>(5);
+  const query = useQuery({
+    queryKey: ['backtest', runId, 'quantiles', universe, scope, horizon],
+    queryFn: () => requireApiData(window.tideseeker.api.getBacktestQuantiles(runId, { universe, scope, horizon })),
+    retry: false,
+  });
+  useEffect(() => {
+    if (artifactMissing(query.error)) onArtifactMissing();
+  }, [onArtifactMissing, query.error]);
+  const items = query.data?.items ?? EMPTY_QUANTILES;
+  const segments = useMemo(() => [...new Set(items.map((item) => item.segment).filter(Boolean))].sort((left, right) => left.localeCompare(right, 'zh-CN')), [items]);
+  const filtered = useMemo(() => items.filter((item) => !segment || item.segment === segment), [items, segment]);
+  const ordered = [...filtered].sort((left, right) => left.quantile - right.quantile);
+  const summary = ordered.find((item) => item.rank_ic !== null && item.rank_ic !== undefined) ?? ordered[0];
+  const chartOption = useMemo<EChartsOption>(() => ({
+    animation: false,
+    grid: { left: 58, right: 20, top: 20, bottom: 34 },
+    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, formatter: (input: unknown) => {
+      const params = Array.isArray(input) ? input as Array<{ axisValue?: unknown; data?: unknown }> : [];
+      const first = params[0];
+      const raw = typeof first?.data === 'number' && Number.isFinite(first.data) ? first.data : null;
+      return `${String(first?.axisValue ?? '')}<br/>超额收益：${formatPercent(raw)}`;
+    } },
+    xAxis: { type: 'category', data: ordered.map((row) => `Q${row.quantile}`), axisLine: { lineStyle: { color: '#dce5e1' } }, axisLabel: { color: '#66777c' } },
+    yAxis: { type: 'value', axisLabel: { color: '#66777c', formatter: (value: number) => `${formatNullableNumber(value * 100, 1)}%` }, splitLine: { lineStyle: { color: '#edf1ef' } } },
+    series: [{
+      name: '超额收益', type: 'bar', barMaxWidth: 42,
+      data: ordered.map((row) => ({
+        value: typeof row.mean_excess_return === 'number' && Number.isFinite(row.mean_excess_return) ? row.mean_excess_return : null,
+        itemStyle: { color: (row.mean_excess_return ?? 0) >= 0 ? '#c2414b' : '#16815d', borderRadius: [4, 4, 0, 0] },
+      })),
+      markLine: { silent: true, symbol: 'none', lineStyle: { color: '#aebbb8', type: 'dashed' }, data: [{ yAxis: 0 }] },
+    }],
+  }), [ordered]);
+  const chartRef = useECharts(chartOption);
+
+  useEffect(() => setSegment(''), [scope]);
+
+  return (
+    <section className="rounded-2xl border border-line bg-white p-5" aria-labelledby="quantile-title">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div><div className="flex items-center gap-2"><BarChart3 size={16} className="text-tide" aria-hidden="true" /><h3 className="text-sm font-semibold" id="quantile-title">分层统计与风格分拆</h3></div><p className="mt-1 text-[11px] text-muted">按回测产物展示截面分组收益与 Rank IC</p></div>
+        <div className="flex flex-wrap gap-2">
+          <select aria-label="分层股票池" className="field-input !min-h-9 !w-auto !py-1 text-xs" value={universe} onChange={(event) => setUniverse(event.target.value as 'tradable' | 'theoretical')}><option value="tradable">可交易股票池</option><option value="theoretical">理论股票池</option></select>
+          <select aria-label="分层范围" className="field-input !min-h-9 !w-auto !py-1 text-xs" value={scope} onChange={(event) => setScope(event.target.value as 'ALL' | 'REGIME' | 'YEAR')}><option value="ALL">全区间</option><option value="REGIME">市场状态</option><option value="YEAR">按年份</option></select>
+          <select aria-label="分层区段" className="field-input !min-h-9 !w-auto !py-1 text-xs" value={segment} onChange={(event) => setSegment(event.target.value)}><option value="">全部区段</option>{segments.map((item) => <option value={item} key={item}>{item}</option>)}</select>
+          <select aria-label="预测周期" className="field-input !min-h-9 !w-auto !py-1 text-xs" value={horizon} onChange={(event) => setHorizon(Number(event.target.value) as 3 | 5 | 10 | 20)}>{[3, 5, 10, 20].map((days) => <option value={days} key={days}>{days} 日</option>)}</select>
+        </div>
+      </div>
+      {query.isLoading ? <LoadingPanel label="读取分层数据…" /> : query.error ? <ErrorBanner error={errorFrom(query.error)} /> : ordered.length === 0 ? <div className="mt-4 rounded-xl bg-slate-50 px-4 py-8 text-center text-sm text-muted">该筛选条件下没有分层记录</div> : (
+        <>
+          <div className="mt-4 grid grid-cols-3 gap-3">
+            <MetricCard label="Rank IC" value={formatNullableNumber(summary?.rank_ic, 4)} tone={changeTone(summary?.rank_ic)} />
+            <MetricCard label="ICIR" value={formatNullableNumber(summary?.icir, 3)} tone={changeTone(summary?.icir)} />
+            <MetricCard label="单调性" value={formatNullableNumber(summary?.monotonicity, 3)} tone={changeTone(summary?.monotonicity)} />
+          </div>
+          <div className="mt-3 h-[190px] w-full" ref={chartRef} role="img" aria-label="分位组超额收益柱状图" />
+          <div className="mt-4 overflow-x-auto rounded-xl border border-line">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 text-[10px] uppercase tracking-wide text-muted"><tr><th className="px-3 py-2.5">分位组</th><th className="px-3 py-2.5">样本数</th><th className="px-3 py-2.5">平均收益</th><th className="px-3 py-2.5">超额收益</th><th className="px-3 py-2.5">胜率</th><th className="px-3 py-2.5">盈亏比</th></tr></thead>
+              <tbody>{ordered.map((row) => <QuantileTableRow key={`${row.universe}-${row.scope}-${row.segment}-${row.horizon}-${row.quantile}`} row={row} />)}</tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+function QuantileTableRow({ row }: { row: QuantileRow }) {
+  return <tr className="border-t border-line/70"><td className="px-3 py-2.5 font-semibold">Q{row.quantile}</td><td className="px-3 py-2.5">{formatNullableNumber(row.observations, 0)}</td><td className={`px-3 py-2.5 ${changeTone(row.mean_return)}`}>{formatPercent(row.mean_return)}</td><td className={`px-3 py-2.5 ${changeTone(row.mean_excess_return)}`}>{formatPercent(row.mean_excess_return)}</td><td className="px-3 py-2.5">{formatPercent(row.win_rate)}</td><td className="px-3 py-2.5">{formatNullableNumber(row.profit_loss_ratio, 2)}</td></tr>;
+}
+
+function TradesPanel({ runId, onArtifactMissing }: { runId: string; onArtifactMissing: () => void }) {
+  const [codeInput, setCodeInput] = useState('');
+  const [code, setCode] = useState('');
+  const [side, setSide] = useState<'' | 'BUY' | 'SELL'>('');
+  const [reason, setReason] = useState('');
+  const [offset, setOffset] = useState(0);
+  const query = useQuery({
+    queryKey: ['backtest', runId, 'trades', code, side, reason, offset],
+    queryFn: () => requireApiData(window.tideseeker.api.listBacktestTrades(runId, {
+      limit: PAGE_SIZE,
+      offset,
+      ...(code ? { ts_code: code } : {}),
+      ...(side ? { side } : {}),
+      ...(reason ? { reason } : {}),
+    })),
+    retry: false,
+  });
+  useEffect(() => {
+    if (artifactMissing(query.error)) onArtifactMissing();
+  }, [onArtifactMissing, query.error]);
+  const result = query.data;
+
+  return (
+    <section className="rounded-2xl border border-line bg-white p-5" aria-labelledby="trades-title">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div><div className="flex items-center gap-2"><Table2 size={16} className="text-tide" aria-hidden="true" /><h3 className="text-sm font-semibold" id="trades-title">成交明细</h3></div><p className="mt-1 text-[11px] text-muted">共 {formatNullableNumber(result?.total, 0)} 笔 · 按成交日倒序</p></div>
+        <form className="flex flex-wrap items-center gap-2" onSubmit={(event) => { event.preventDefault(); setOffset(0); setCode(codeInput.trim()); }}>
+          <label className="sr-only" htmlFor="trade-code">证券代码</label><input className="field-input !min-h-9 !w-32 text-xs" id="trade-code" placeholder="证券代码" value={codeInput} onChange={(event) => setCodeInput(event.target.value)} />
+          <select aria-label="成交方向" className="field-input !min-h-9 !w-auto text-xs" value={side} onChange={(event) => { setOffset(0); setSide(event.target.value as '' | 'BUY' | 'SELL'); }}><option value="">全部方向</option><option value="BUY">买入</option><option value="SELL">卖出</option></select>
+          <input className="field-input !min-h-9 !w-32 text-xs" aria-label="成交原因" placeholder="成交原因" value={reason} onChange={(event) => setReason(event.target.value)} />
+          <button className="button-secondary !min-h-9 !px-3" type="submit" aria-label="筛选成交"><Search size={14} aria-hidden="true" /></button>
+        </form>
+      </div>
+      {query.isLoading ? <LoadingPanel label="读取成交明细…" /> : query.error ? <div className="mt-4"><ErrorBanner error={errorFrom(query.error)} /></div> : (
+        <>
+          <div className="mt-4 max-h-[420px] overflow-auto rounded-xl border border-line">
+            <table className="min-w-[1120px] w-full text-left text-[11px]">
+              <thead className="sticky top-0 bg-slate-50 text-[10px] uppercase tracking-wide text-muted"><tr>{['成交日', '信号日', '代码', '名称', '方向', '原因', '排名', '原始开盘', '成交价格', '成交金额', '佣金', '印花税', '现金变动'].map((label) => <th className="px-3 py-2.5" key={label}>{label}</th>)}</tr></thead>
+              <tbody>{(result?.items ?? []).map((trade) => <TradeTableRow key={`${trade.trade_date}-${trade.ts_code}-${trade.side}-${trade.reason}`} trade={trade} />)}</tbody>
+            </table>
+            {(result?.items.length ?? 0) === 0 && <div className="px-4 py-8 text-center text-sm text-muted">没有符合条件的成交记录</div>}
+          </div>
+          <Pagination total={result?.total ?? 0} offset={offset} onChange={setOffset} />
+        </>
+      )}
+    </section>
+  );
+}
+
+function TradeTableRow({ trade }: { trade: BacktestTrade }) {
+  const numeric = (value: number | null) => formatNullableNumber(value, 2);
+  return <tr className="border-t border-line/70 hover:bg-slate-50/80"><td className="whitespace-nowrap px-3 py-2.5">{trade.trade_date}</td><td className="whitespace-nowrap px-3 py-2.5 text-muted">{trade.signal_date}</td><td className="whitespace-nowrap px-3 py-2.5 font-medium">{trade.ts_code}</td><td className="whitespace-nowrap px-3 py-2.5">{trade.name ?? '—'}</td><td className={`px-3 py-2.5 font-semibold ${trade.side === 'BUY' ? 'text-rise' : 'text-fall'}`}>{trade.side === 'BUY' ? '买入' : '卖出'}</td><td className="whitespace-nowrap px-3 py-2.5">{trade.reason}</td><td className="px-3 py-2.5">{formatNullableNumber(trade.rank_no, 0)}</td><td className="px-3 py-2.5">{numeric(trade.raw_open)}</td><td className="px-3 py-2.5">{numeric(trade.fill_price)}</td><td className="px-3 py-2.5">{numeric(trade.gross_value)}</td><td className="px-3 py-2.5">{numeric(trade.commission)}</td><td className="px-3 py-2.5">{numeric(trade.stamp_duty)}</td><td className={`px-3 py-2.5 ${changeTone(trade.cash_change)}`}>{numeric(trade.cash_change)}</td></tr>;
+}
+
+function Pagination({ total, offset, onChange }: { total: number; offset: number; onChange: (value: number) => void }) {
+  const start = total === 0 ? 0 : offset + 1;
+  const end = Math.min(offset + PAGE_SIZE, total);
+  return <div className="mt-3 flex items-center justify-between text-[11px] text-muted"><span>{formatNullableNumber(start, 0)}–{formatNullableNumber(end, 0)} / {formatNullableNumber(total, 0)}</span><div className="flex gap-1"><button className="icon-button" type="button" aria-label="上一页" disabled={offset <= 0} onClick={() => onChange(Math.max(0, offset - PAGE_SIZE))}><ChevronLeft size={16} /></button><button className="icon-button" type="button" aria-label="下一页" disabled={offset + PAGE_SIZE >= total} onClick={() => onChange(offset + PAGE_SIZE)}><ChevronRight size={16} /></button></div></div>;
+}
+
+export function BacktestLabPage() {
+  const { engine, jobs } = useJobStore();
+  const queryClient = useQueryClient();
+  const ready = engine.status === 'READY';
+  const [strategyId, setStrategyId] = useState('a_share_regime_v1');
+  const [start, setStart] = useState('');
+  const [end, setEnd] = useState('');
+  const [groups, setGroups] = useState<5 | 10>(5);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState<ApiError | null>(null);
+  const [numbers, setNumbers] = useState<Record<NumberSetting, string>>({
+    initial_cash: '', rebalance_period_days: '', slippage_bps: '', commission_rate: '',
+    stamp_duty_rate: '', minimum_commission: '', delist_haircut: '',
+  });
+  const [booleans, setBooleans] = useState<Record<BooleanSetting, '' | 'true' | 'false'>>({ rebalance_on_regime_change: '', lot_size_100: '' });
+  const [historyStrategy, setHistoryStrategy] = useState('');
+  const [historyOffset, setHistoryOffset] = useState(0);
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [trackedBacktestJobId, setTrackedBacktestJobId] = useState<string | null>(null);
+  const [benchmark, setBenchmark] = useState<'000300.SH' | '000985.CSI'>('000300.SH');
+  const didPrefillDates = useRef(false);
+  const activeJob = jobs.find((job) => job.jobId === trackedBacktestJobId) ?? null;
+  const [artifactMissingRunId, setArtifactMissingRunId] = useState<string | null>(null);
+  const onArtifactMissing = useCallback(() => {
+    if (selectedRunId) setArtifactMissingRunId(selectedRunId);
+  }, [selectedRunId]);
+
+  const system = useQuery({ queryKey: ['system-status'], queryFn: () => requireApiData(window.tideseeker.api.getSystemStatus()), enabled: ready, retry: false });
+  const strategies = useQuery({ queryKey: ['strategies'], queryFn: () => requireApiData(window.tideseeker.api.listStrategies()), enabled: ready, retry: false });
+  const strategyItems = strategies.data?.items ?? [];
+
+  useEffect(() => {
+    if (didPrefillDates.current || !system.data?.market_date_bounds) return;
+    didPrefillDates.current = true;
+    setStart((current) => current || system.data?.market_date_bounds?.start || '');
+    setEnd((current) => current || system.data?.market_date_bounds?.end || '');
+  }, [system.data?.market_date_bounds]);
+
+  const history = useQuery({
+    queryKey: ['backtests', historyStrategy, historyOffset],
+    queryFn: () => requireApiData(window.tideseeker.api.listBacktests({ limit: PAGE_SIZE, offset: historyOffset, ...(historyStrategy ? { strategy_id: historyStrategy } : {}) })),
+    enabled: ready,
+    retry: false,
+  });
+  const runs = history.data?.items ?? EMPTY_RUNS;
+  const selectedSummary = runs.find((item) => item.run_id === selectedRunId);
+
+  useEffect(() => {
+    if (!selectedRunId && runs[0]) setSelectedRunId(runs[0].run_id);
+  }, [runs, selectedRunId]);
+
+  useEffect(() => {
+    if (!activeJob || activeJob.status !== 'SUCCEEDED') return;
+    const runId = runIdFromResult(activeJob.result);
+    if (runId) {
+      setSelectedRunId(runId);
+      setTrackedBacktestJobId(null);
+      void queryClient.invalidateQueries({ queryKey: ['backtests'] });
+    }
+  }, [activeJob, queryClient]);
+
+  const detail = useQuery({
+    queryKey: ['backtest', selectedRunId, 'detail'],
+    queryFn: () => requireApiData(window.tideseeker.api.getBacktestDetail(selectedRunId ?? '')),
+    enabled: ready && Boolean(selectedRunId),
+    retry: false,
+  });
+  const nav = useQuery({
+    queryKey: ['backtest', selectedRunId, 'nav', benchmark],
+    queryFn: async () => {
+      const full = await requireApiData(window.tideseeker.api.getBacktestNav(selectedRunId ?? '', { benchmark }));
+      if (full.total <= 1000) return full;
+      return requireApiData(window.tideseeker.api.getBacktestNav(selectedRunId ?? '', { benchmark, downsample: 1000 }));
+    },
+    enabled: ready && Boolean(selectedRunId),
+    retry: false,
+  });
+  const navItems = nav.data?.items ?? EMPTY_NAV;
+  const navOption = useMemo(() => buildNavChartOption(navItems), [navItems]);
+  const navRef = useECharts(navOption);
+
+  const currentArtifactMissing = artifactMissingRunId === selectedRunId || artifactMissing(detail.error) || artifactMissing(nav.error);
+  const detailError = errorFrom(detail.error);
+  const navError = errorFrom(nav.error);
+  const historyError = errorFrom(history.error);
+  const strategyError = errorFrom(strategies.error);
+  const selectedAudit = detail.data?.audit;
+  const totalReturn = auditNumber(selectedAudit, 'total_return');
+  const turnover = auditNumber(selectedAudit, 'total_turnover') ?? selectedSummary?.total_turnover ?? null;
+  const tradeCount = auditNumber(selectedAudit, 'trade_count') ?? selectedSummary?.trade_count ?? null;
+  const commission = auditNumber(selectedAudit, 'total_commission');
+  const stampDuty = auditNumber(selectedAudit, 'total_stamp_duty');
+  const slippage = auditNumber(selectedAudit, 'estimated_slippage_cost');
+  const friction = commission !== null && stampDuty !== null && slippage !== null ? commission + stampDuty + slippage : null;
+  const activeDays = auditNumber(selectedAudit, 'active_signal_days');
+  const emptyDays = auditNumber(selectedAudit, 'empty_signal_days');
+  const blockedEntries = selectedAudit ? Object.entries(selectedAudit).filter((entry): entry is [string, number] => entry[0].startsWith('blocked_') && typeof entry[1] === 'number' && Number.isFinite(entry[1])) : [];
+  const hasDownsample = typeof nav.data?.total === 'number' && nav.data.total > navItems.length;
+  const warnings = detail.data?.diagnostic_warnings ?? [];
+  const chartIsEmpty = !nav.isLoading && navItems.length > 0 && !chartHasFiniteNav(navItems);
+
+  const submitBacktest = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (submitting || !ready) return;
+    setSubmitting(true);
+    setFormError(null);
+    try {
+      const settings: PortfolioSettings = {};
+      for (const item of NUMBER_SETTINGS) {
+        const raw = numbers[item.key].trim();
+        if (raw) {
+          const value = Number(raw);
+          if (!Number.isFinite(value)) throw new Error(`${item.label} 必须是有限数字。`);
+          settings[item.key] = value;
+        }
+      }
+      for (const item of BOOLEAN_SETTINGS) {
+        if (booleans[item.key] !== '') settings[item.key] = booleans[item.key] === 'true';
+      }
+      const body: BacktestRequest = {
+        strategy_id: strategyId,
+        groups,
+        ...(start ? { start } : {}),
+        ...(end ? { end } : {}),
+        ...(Object.keys(settings).length > 0 ? { settings } : {}),
+      };
+      const response = await requireApiData(window.tideseeker.api.startBacktest(body));
+      setTrackedBacktestJobId(response.job.id);
+      jobStore.trackJob(response.job);
+    } catch (error) {
+      setFormError(error instanceof ApiRequestError ? error.apiError : {
+        code: 'INVALID_ARGUMENT', message: error instanceof Error ? error.message : '提交回测失败。', details: null,
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const pageErrors = !currentArtifactMissing ? detailError ?? navError : null;
+
+  return (
+    <div className="mx-auto max-w-[1780px]">
+      <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
+        <div><div className="mb-2 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.16em] text-tide"><Activity size={14} aria-hidden="true" />研究与验证</div><h1 className="page-title">风格回测实验室</h1><p className="mt-2 max-w-3xl text-sm leading-6 text-muted">提交本地历史回测，检查成本摩擦、状态切换和因子分层表现。回测作业由本地量化引擎执行。</p></div>
+        <div className="rounded-xl border border-line bg-white px-4 py-3 text-xs text-muted"><div className="font-semibold text-ink">行情可用区间</div><div className="mt-1">{formatDateRange(system.data?.market_date_bounds)}</div></div>
+      </div>
+
+      <div className="grid min-w-0 grid-cols-[320px_minmax(0,1fr)] items-start gap-5">
+        <aside className="space-y-4">
+          <section className="rounded-2xl border border-line bg-white p-5 shadow-[0_8px_28px_rgba(29,45,50,0.035)]" aria-labelledby="submit-title">
+            <div className="flex items-start justify-between gap-3"><div><div className="flex items-center gap-2"><Play size={16} className="text-tide" aria-hidden="true" /><h2 className="text-sm font-semibold" id="submit-title">新建回测</h2></div><p className="mt-1 text-[11px] text-muted">使用当前本地工作区行情与策略</p></div><span className={`rounded-full px-2.5 py-1 text-[10px] font-semibold ${ready ? 'bg-emerald-50 text-fall' : 'bg-amber-50 text-warning'}`}>{ready ? '引擎就绪' : '引擎未就绪'}</span></div>
+            <form className="mt-4 space-y-3.5" onSubmit={(event) => void submitBacktest(event)}>
+              <label className="field-label">策略
+                <select className="field-input" value={strategyId} onChange={(event) => setStrategyId(event.target.value)} disabled={!ready || strategyItems.length === 0}>
+                  {strategyItems.length === 0 && <option value="a_share_regime_v1">读取策略列表…</option>}
+                  {strategyItems.map((item) => <option value={item.id} key={item.id}>{item.id}{item.is_builtin ? ' · 内置' : ''} · {item.version}</option>)}
+                </select>
+              </label>
+              <div className="grid grid-cols-2 gap-3">
+                <label className="field-label">开始日期<input className="field-input" type="date" value={start} min={system.data?.market_date_bounds?.start ?? undefined} max={system.data?.market_date_bounds?.end ?? undefined} onChange={(event) => setStart(event.target.value)} /></label>
+                <label className="field-label">结束日期<input className="field-input" type="date" value={end} min={system.data?.market_date_bounds?.start ?? undefined} max={system.data?.market_date_bounds?.end ?? undefined} onChange={(event) => setEnd(event.target.value)} /></label>
+              </div>
+              <label className="field-label">分层组数
+                <select className="field-input" value={groups} onChange={(event) => setGroups(Number(event.target.value) as 5 | 10)}><option value={5}>5 组</option><option value={10}>10 组</option></select>
+              </label>
+              <button className="flex w-full items-center justify-between rounded-lg border border-line px-3 py-2.5 text-left text-xs font-semibold text-ink hover:bg-slate-50" type="button" aria-expanded={settingsOpen} onClick={() => setSettingsOpen((value) => !value)}><span className="flex items-center gap-2"><Settings2 size={15} className="text-muted" />组合成本与约束</span><ChevronDown size={15} className={`text-muted transition-transform ${settingsOpen ? 'rotate-180' : ''}`} /></button>
+              {settingsOpen && <SettingsFields numbers={numbers} booleans={booleans} setNumber={(key, value) => setNumbers((current) => ({ ...current, [key]: value }))} setBoolean={(key, value) => setBooleans((current) => ({ ...current, [key]: value }))} />}
+              {formError && <ErrorBanner error={formError} onDismiss={() => setFormError(null)} />}
+              {strategyError && <ErrorBanner error={strategyError} />}
+              <button className="button-primary w-full" type="submit" disabled={!ready || submitting || !strategyId || Boolean(activeJob && !['SUCCEEDED', 'FAILED', 'CANCELLED'].includes(activeJob.status))}><Play size={15} fill="currentColor" aria-hidden="true" />{submitting ? '正在提交…' : activeJob && !['SUCCEEDED', 'FAILED', 'CANCELLED'].includes(activeJob.status) ? '回测任务运行中' : '开始回测'}</button>
+            </form>
+            {activeJob && !['SUCCEEDED', 'FAILED', 'CANCELLED'].includes(activeJob.status) && <div className="mt-4 rounded-xl bg-tide-soft p-3"><div className="flex items-center justify-between gap-2 text-xs font-semibold text-ink"><span>{activeJob.stage ?? '后台回测'}</span><span>{formatNullableNumber(activeJob.progressPct, 0)}%</span></div><p className="mt-1 text-[11px] text-muted">{activeJob.message ?? '回测计算中…'}</p><progress className="job-progress mt-3" max={100} value={activeJob.progressPct ?? 0} /><button className="mt-2 text-[11px] font-semibold text-rose-700 hover:underline" type="button" disabled={activeJob.cancelling} onClick={() => void jobStore.cancelJob(activeJob.jobId)}>{activeJob.cancelling ? '正在取消…' : '取消回测'}</button></div>}
+          </section>
+
+          <section className="rounded-2xl border border-line bg-white p-5" aria-labelledby="history-title">
+            <div className="flex items-center justify-between gap-3"><div><div className="flex items-center gap-2"><RotateCw size={15} className="text-tide" aria-hidden="true" /><h2 className="text-sm font-semibold" id="history-title">历史运行</h2></div><p className="mt-1 text-[11px] text-muted">{formatNullableNumber(history.data?.total, 0)} 条本地记录</p></div><button className="icon-button" type="button" aria-label="刷新历史回测" onClick={() => void history.refetch()}><RefreshCw size={15} /></button></div>
+            <label className="field-label mt-4">策略筛选
+              <select className="field-input !min-h-9" value={historyStrategy} onChange={(event) => { setHistoryOffset(0); setHistoryStrategy(event.target.value); }}><option value="">全部策略</option>{strategyItems.map((item) => <option value={item.id} key={item.id}>{item.id}</option>)}</select>
+            </label>
+            {history.isLoading ? <div className="py-8 text-center text-xs text-muted">读取历史运行…</div> : history.error ? <div className="mt-3"><ErrorBanner error={historyError} /></div> : runs.length === 0 ? <div className="mt-4 rounded-xl bg-slate-50 px-3 py-8 text-center text-xs leading-5 text-muted">还没有符合条件的回测记录<br />提交一次回测后会显示在这里</div> : (
+              <div className="mt-3 space-y-2">
+                {runs.map((run) => <RunListItem key={run.run_id} run={run} selected={selectedRunId === run.run_id} strategies={strategyItems} onClick={() => setSelectedRunId(run.run_id)} />)}
+                <Pagination total={history.data?.total ?? 0} offset={historyOffset} onChange={setHistoryOffset} />
+              </div>
+            )}
+          </section>
+        </aside>
+
+        <section className="min-w-0 space-y-4" aria-label="回测诊断与可视化工作区">
+          {pageErrors && <ErrorBanner error={pageErrors} />}
+          {currentArtifactMissing ? (
+            <ArtifactMissingCard runId={selectedRunId} onBack={() => setSelectedRunId(null)} />
+          ) : !selectedRunId ? (
+            <div className="flex min-h-[580px] flex-col items-center justify-center rounded-2xl border border-dashed border-line bg-white px-8 text-center"><div className="flex size-14 items-center justify-center rounded-2xl bg-tide-soft text-tide"><WalletCards size={24} /></div><h2 className="mt-4 text-base font-semibold">选择一条回测运行</h2><p className="mt-2 max-w-sm text-sm leading-6 text-muted">提交新回测，或从左侧历史记录中选择一条运行查看完整诊断与可视化。</p></div>
+          ) : detail.isLoading ? <LoadingPanel label="读取回测诊断…" /> : detail.data ? (
+            <>
+              {warnings.length > 0 && <section className="rounded-2xl border border-amber-200 bg-amber-50/80 p-4" aria-label="回测诊断告警"><div className="mb-2 flex items-center gap-2 text-xs font-semibold text-amber-900"><AlertTriangle size={15} aria-hidden="true" />诊断提醒</div><div className="space-y-2">{warnings.map((warning) => <div className="flex items-start gap-2 rounded-xl bg-white/70 px-3 py-2" key={`${warning.code}-${warning.message}`}><span className="mt-0.5 rounded-md bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold text-amber-900">{warning.code}</span><p className="text-xs leading-5 text-amber-900">{warning.message}</p></div>)}</div></section>}
+
+              <section className="rounded-2xl border border-line bg-white p-5">
+                <div className="flex flex-wrap items-start justify-between gap-4"><div><div className="flex flex-wrap items-center gap-2"><h2 className="text-sm font-semibold">{strategyLabel(detail.data.strategy_id, strategyItems)}</h2><span className="rounded-full bg-slate-100 px-2 py-1 text-[10px] font-medium text-muted">{detail.data.run_id.slice(0, 12)}</span></div><p className="mt-1 text-[11px] text-muted">{formatDateRange({ start: detail.data.start_date, end: detail.data.end_date })} · {displayDateTime(detail.data.created_at)}</p></div><span className="inline-flex items-center gap-1.5 text-[10px] text-muted"><CircleHelp size={13} />指标来源于本地回测产物</span></div>
+                <div className="mt-4 grid grid-cols-5 gap-3">
+                  <MetricCard label="总收益" value={formatPercent(totalReturn)} tone={changeTone(totalReturn)} />
+                  <MetricCard label="年化收益" value={formatPercent(detail.data.kpis.annualized_return)} tone={changeTone(detail.data.kpis.annualized_return)} />
+                  <MetricCard label="最大回撤" value={formatPercent(detail.data.kpis.max_drawdown)} tone="text-fall" />
+                  <MetricCard label="夏普比率" value={formatNullableNumber(detail.data.kpis.sharpe_ratio, 2)} tone={changeTone(detail.data.kpis.sharpe_ratio)} />
+                  <MetricCard label="日胜率" value={formatPercent(detail.data.kpis.win_rate)} />
+                </div>
+              </section>
+
+              <section className="grid grid-cols-[minmax(0,1.5fr)_minmax(310px,1fr)] gap-4">
+                <div className="rounded-2xl border border-line bg-white p-5">
+                  <div className="flex flex-wrap items-start justify-between gap-3"><div><div className="flex items-center gap-2"><ArrowDownUp size={16} className="text-tide" /><h3 className="text-sm font-semibold">交易摩擦与约束</h3></div><p className="mt-1 text-[11px] text-muted">实际成交账单聚合与信号执行情况</p></div><div className="flex items-center gap-1 rounded-lg border border-line bg-slate-50 p-1 text-[10px]"><button type="button" className={`rounded-md px-2.5 py-1.5 ${benchmark === '000300.SH' ? 'bg-white font-semibold text-ink shadow-sm' : 'text-muted'}`} onClick={() => setBenchmark('000300.SH')}>沪深 300</button><button type="button" className={`rounded-md px-2.5 py-1.5 ${benchmark === '000985.CSI' ? 'bg-white font-semibold text-ink shadow-sm' : 'text-muted'}`} onClick={() => setBenchmark('000985.CSI')}>中证 1000</button></div></div>
+                  <div className="mt-4 grid grid-cols-3 gap-2.5"><MetricCard label="成交笔数" value={formatNullableNumber(tradeCount, 0)} /><MetricCard label="双边换手率" value={formatPercent(turnover)} /><MetricCard label="估算总摩擦" value={friction === null ? '—' : `¥${formatNullableNumber(friction, 2)}`} tone="text-warning" note="佣金 + 印花税 + 估算滑点" /><MetricCard label="佣金" value={commission === null ? '—' : `¥${formatNullableNumber(commission, 2)}`} /><MetricCard label="印花税" value={stampDuty === null ? '—' : `¥${formatNullableNumber(stampDuty, 2)}`} /><MetricCard label="估算滑点" value={slippage === null ? '—' : `¥${formatNullableNumber(slippage, 2)}`} /></div>
+                  <div className="mt-3 grid grid-cols-2 gap-2.5"><MetricCard label="有效信号日" value={formatNullableNumber(activeDays, 0)} /><MetricCard label="空信号日" value={formatNullableNumber(emptyDays, 0)} tone={emptyDays !== null && emptyDays > 0 ? 'text-warning' : 'text-ink'} /></div>
+                  {blockedEntries.length > 0 && <div className="mt-4 flex flex-wrap gap-2">{blockedEntries.map(([key, value]) => <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[10px] text-muted" key={key}>{key.replace('blocked_', '拦截·')} {formatNullableNumber(value, 0)}</span>)}</div>}
+                  <details className="mt-4 border-t border-line pt-3"><summary className="cursor-pointer text-xs font-semibold text-tide">查看因子覆盖率明细</summary><CoverageTable audit={detail.data.audit} /></details>
+                </div>
+                <div className="rounded-2xl border border-line bg-white p-5"><div className="flex items-center gap-2"><Activity size={16} className="text-tide" /><h3 className="text-sm font-semibold">回测运行摘要</h3></div><div className="mt-4 space-y-3 text-xs"><SummaryLine label="策略版本" value={detail.data.strategy_version ?? '—'} /><SummaryLine label="样本区间" value={formatDateRange({ start: detail.data.start_date, end: detail.data.end_date })} /><SummaryLine label="运行时间" value={displayDateTime(detail.data.created_at)} /><SummaryLine label="交易笔数" value={formatNullableNumber(tradeCount, 0)} /><SummaryLine label="双边换手" value={formatPercent(turnover)} /></div></div>
+              </section>
+
+              <section className="rounded-2xl border border-line bg-white p-5" aria-labelledby="nav-title">
+                <div className="flex flex-wrap items-start justify-between gap-4"><div><div className="flex items-center gap-2"><BarChart3 size={16} className="text-tide" /><h3 className="text-sm font-semibold" id="nav-title">策略净值、基准与市场状态</h3></div><p className="mt-1 text-[11px] text-muted">执行日净值、信号日状态与回撤联动展示</p></div>{hasDownsample && <span className="rounded-full bg-amber-50 px-3 py-1.5 text-[10px] font-medium text-warning">已降采样，极短状态切换可能合并</span>}</div>
+                <div className="mt-2 flex flex-wrap gap-4 text-[10px] text-muted"><span className="flex items-center gap-1.5"><i className="size-2 rounded-full bg-tide" />策略净值</span><span className="flex items-center gap-1.5"><i className="size-2 rounded-full bg-slate-400" />{benchmark === '000300.SH' ? '沪深 300' : '中证 1000'}</span><span className="flex items-center gap-1.5"><i className="size-2 rounded-full bg-rose-300" />趋势态</span><span className="flex items-center gap-1.5"><i className="size-2 rounded-full bg-amber-300" />震荡态</span><span className="flex items-center gap-1.5"><i className="size-2 rounded-full bg-emerald-300" />防御态</span></div>
+                {nav.isLoading ? <LoadingPanel label="读取净值序列…" /> : nav.error ? <div className="mt-4"><ErrorBanner error={navError} /></div> : navItems.length === 0 || chartIsEmpty ? <div className="mt-4 flex min-h-[350px] items-center justify-center rounded-xl bg-slate-50 text-sm text-muted">当前回测没有可绘制的净值点</div> : <div className="mt-2 h-[360px] w-full" ref={navRef} role="img" aria-label="策略净值、基准净值、市场状态带与回撤图" />}
+                <p className="mt-1 text-[10px] text-muted">状态值来自对应信号日收盘；净值按执行日展示。空仓及缺失基准数据以断线表示。</p>
+              </section>
+
+              <QuantilePanel runId={selectedRunId} onArtifactMissing={onArtifactMissing} />
+              <TradesPanel runId={selectedRunId} onArtifactMissing={onArtifactMissing} />
+            </>
+          ) : detail.error ? <ErrorBanner error={detailError} /> : <LoadingPanel label="等待回测详情…" />}
+        </section>
+      </div>
+    </div>
+  );
+}
+
+function RunListItem({ run, selected, strategies, onClick }: { run: RunSummary; selected: boolean; strategies: Strategy[]; onClick: () => void }) {
+  return <button className={`w-full rounded-xl border p-3 text-left transition-colors ${selected ? 'border-tide/40 bg-tide-soft/60' : 'border-line hover:border-slate-300 hover:bg-slate-50'}`} type="button" onClick={onClick} aria-pressed={selected}><div className="flex items-start justify-between gap-2"><span className="truncate text-xs font-semibold text-ink">{strategyLabel(run.strategy_id, strategies)}</span><span className={`shrink-0 text-xs font-semibold ${changeTone(run.total_return)}`}>{formatPercent(run.total_return)}</span></div><div className="mt-1.5 flex justify-between gap-2 text-[10px] text-muted"><span className="truncate">{formatDateRange({ start: run.start_date, end: run.end_date })}</span><span>换手 {formatPercent(run.total_turnover)}</span></div><div className="mt-1.5 flex justify-between text-[10px] text-muted"><span>{formatNullableNumber(run.trade_count, 0)} 笔成交</span><span>{displayDateTime(run.created_at ?? null)}</span></div></button>;
+}
+
+function SummaryLine({ label, value }: { label: string; value: string }) {
+  return <div className="flex items-start justify-between gap-4"><span className="text-muted">{label}</span><span className="text-right font-medium text-ink">{value}</span></div>;
+}
+
+function ArtifactMissingCard({ runId, onBack }: { runId: string | null; onBack: () => void }) {
+  return <div className="flex min-h-[480px] flex-col items-center justify-center rounded-2xl border border-amber-200 bg-white px-8 text-center"><div className="flex size-14 items-center justify-center rounded-2xl bg-amber-50 text-warning"><AlertTriangle size={25} /></div><h2 className="mt-4 text-base font-semibold">本地回测产物目录已缺失</h2><p className="mt-2 max-w-lg text-sm leading-6 text-muted">该运行（{runId ?? '未知'}）在记录中仍可见，但对应的本地净值或诊断产物已不存在。请检查工作区归档与回测产物目录。</p><button className="button-secondary mt-5" type="button" onClick={onBack}><ChevronLeft size={15} />返回历史运行</button></div>;
+}

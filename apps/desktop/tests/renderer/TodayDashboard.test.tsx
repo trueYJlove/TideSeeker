@@ -1,0 +1,134 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { components } from '../../src/shared/api-types';
+import { TodayDashboardPage } from '../../src/renderer/pages/TodayDashboard';
+
+vi.mock('../../src/renderer/lib/useECharts', async () => {
+  const React = await import('react');
+  return { useECharts: () => React.useRef<HTMLDivElement>(null) };
+});
+
+type ScreeningRun = components['schemas']['ScreeningRunResponse'];
+type Snapshot = components['schemas']['ScreeningSnapshotResponse'];
+
+const candidate: components['schemas']['ScreeningSnapshotCandidate'] = {
+  ts_code: '600001.SH', rank_no: 1, total_score: 73.4,
+  factor_breakdown: {
+    rps_20d: { raw: 0.18, percentile: 75, contribution: 22.5 },
+    profit_yoy: { raw: 0.24, percentile: 90, contribution: 9 },
+  },
+  risk_tags: [], user_action: null, user_note: null,
+  name: '合成样本甲', industry_l1: '先进制造', close: 18.52, pct_chg: 2.35,
+};
+
+const snapshot: Snapshot = {
+  id: 42, trade_date: '2025-06-30', strategy_id: 'a_share_regime_v1',
+  auto_regime: 'OSC_SMALL', effective_regime: 'BULL_SMALL', is_manual_override: true,
+  active_sub_strategy: 'bull_small', universe_size: 4, candidates: [candidate],
+};
+
+const makeRun = (status: ScreeningRun['status'], snapshotId: number | null): ScreeningRun => ({
+  status, snapshot_id: snapshotId, trade_date: '2025-06-30', strategy_id: 'a_share_regime_v1',
+  auto_regime: null, effective_regime: status === 'cash_only' ? 'BEAR_RISK_OFF' : null,
+  is_manual_override: status === 'cash_only', active_sub_strategy: null,
+  universe_size: 1,
+  // Intentionally include a recognizable flat-only row to assert the UI never renders it.
+  candidates: [{ ts_code: 'flat-only', rank_no: 9, total_score: 1 }],
+});
+
+function defaultApi() {
+  return {
+    getSystemStatus: vi.fn(async () => ({ data: {
+      workspace_dir: '<workspace>', schema_version: 2, tushare_configured: false,
+      market_date_bounds: { start: '2025-01-02', end: '2025-06-30' }, latest_regime_date: null,
+      latest_regime: null, active_jobs_count: 0,
+    } })),
+    getLatestRegime: vi.fn(async () => ({ data: { regime: null } })),
+    listStrategies: vi.fn(async () => ({ data: { items: [{ id: 'a_share_regime_v1', version: '1', is_builtin: true, is_active: true, content_hash: 'local-hash' }], total: 1 } })),
+    listScreeningSnapshots: vi.fn(async () => ({ data: { items: [], total: 0, limit: 50, offset: 0 } })),
+    runScreening: vi.fn(async () => ({ data: makeRun('no_regime', null) })),
+    getScreeningSnapshot: vi.fn(async () => ({ data: snapshot })),
+    getSystemHealth: vi.fn(), getJob: vi.fn(), cancelJob: vi.fn(), getDataCoverage: vi.fn(), startDataSync: vi.fn(),
+    getLatestRegimeUnused: vi.fn(), startBacktest: vi.fn(), listBacktests: vi.fn(), getBacktestDetail: vi.fn(),
+    getBacktestNav: vi.fn(), getBacktestQuantiles: vi.fn(), listBacktestTrades: vi.fn(),
+    runScreeningUnused: vi.fn(),
+  };
+}
+
+function renderDashboard(api = defaultApi()) {
+  Object.defineProperty(window, 'tideseeker', {
+    configurable: true,
+    value: { api, engine: { getLifecycleState: vi.fn(), restart: vi.fn(), onLifecycleChange: vi.fn(() => () => {}) } },
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0, staleTime: 0 } } });
+  return { ...render(<QueryClientProvider client={client}><TodayDashboardPage /></QueryClientProvider>), api };
+}
+
+async function generateScreening() {
+  const button = await screen.findByRole('button', { name: '生成候选清单' });
+  await waitFor(() => expect(button.disabled).toBe(false));
+  fireEvent.click(button);
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
+});
+afterEach(() => cleanup());
+
+describe('TodayDashboard', () => {
+  it('guides the user when latest_regime is null', async () => {
+    renderDashboard();
+    expect(await screen.findByText('暂无已确认的市场状态')).toBeTruthy();
+    expect(screen.getByText(/顶部栏的“增量同步”/)).toBeTruthy();
+    expect(screen.getByLabelText('目标交易日')).toHaveProperty('value', '2025-06-30');
+  });
+
+  it('shows the no_regime boundary and offers a manual-override path', async () => {
+    const api = defaultApi();
+    api.runScreening.mockResolvedValue({ data: makeRun('no_regime', null) } as never);
+    renderDashboard(api);
+    await generateScreening();
+    expect(await screen.findByText('当前日期没有有效市场状态')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '选择人工覆写视角' }));
+    expect(screen.getByText('人工覆写视角 · 大盘趋势')).toBeTruthy();
+    expect(api.getScreeningSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('shows the cash-only defense card', async () => {
+    const api = defaultApi();
+    api.runScreening.mockResolvedValue({ data: makeRun('cash_only', 51) } as never);
+    renderDashboard(api);
+    fireEvent.change(await screen.findByLabelText('市场视角'), { target: { value: 'BEAR_RISK_OFF' } });
+    await generateScreening();
+    expect(await screen.findByText('防御空仓：模型建议观望')).toBeTruthy();
+    expect(api.runScreening).toHaveBeenCalledWith(expect.objectContaining({ manual_override: 'BEAR_RISK_OFF' }));
+    expect(api.getScreeningSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('fetches the persisted snapshot after an ok run and opens factor attribution from a named candidate row', async () => {
+    const api = defaultApi();
+    api.runScreening.mockResolvedValue({ data: makeRun('ok', 42) } as never);
+    renderDashboard(api);
+    fireEvent.change(await screen.findByLabelText('市场视角'), { target: { value: 'BULL_SMALL' } });
+    await generateScreening();
+
+    expect(await screen.findByText('合成样本甲')).toBeTruthy();
+    await waitFor(() => expect(api.getScreeningSnapshot).toHaveBeenCalledWith(42));
+    expect(screen.getByText('先进制造')).toBeTruthy();
+    expect(screen.getByText('+2.35%')).toBeTruthy();
+    expect(screen.queryByText('flat-only')).toBeNull();
+
+    const candidateRow = screen.getByRole('row', { name: /合成样本甲/ });
+    fireEvent.click(candidateRow);
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('原始值、截面百分位与贡献');
+    expect(dialog.textContent).toContain('rps_20d');
+    expect(dialog.textContent).toContain('22.5');
+    expect(document.activeElement).toBe(dialog.querySelector('button[aria-label="关闭因子归因抽屉"]'));
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(document.activeElement).toBe(candidateRow);
+  });
+});

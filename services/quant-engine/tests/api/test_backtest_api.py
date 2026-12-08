@@ -27,8 +27,8 @@ def _artifact(directory: Path, *, start: date, count: int = 6) -> None:
     pl.DataFrame(
         {
             "trade_date": dates,
-            "signal_date": [day - timedelta(days=1) for day in dates],
-            "confirmed_regime": ["OSC_LARGE"] * count,
+            "signal_date": [None, *[day - timedelta(days=1) for day in dates[1:]]],
+            "confirmed_regime": [None, *["OSC_LARGE"] * (count - 1)],
             "nav": values,
             "equity": [value * 100_000 for value in values],
             "cash": [0.0] * count,
@@ -190,9 +190,11 @@ def test_backtest_endpoints_and_async_completion(
         assert missing.status_code == 404
         assert missing.json()["error"]["code"] == "ARTIFACT_MISSING"
 
-        nav = client.get(
+        nav_response = client.get(
             f"/api/v1/backtests/{run_id}/nav?downsample=3", headers=headers
-        ).json()
+        )
+        assert nav_response.status_code == 200, nav_response.text
+        nav = nav_response.json()
         assert nav["total"] == 6
         points = nav["items"]
         assert len(points) == 3
@@ -201,8 +203,8 @@ def test_backtest_endpoints_and_async_completion(
             (start + timedelta(days=2)).isoformat(),
             (start + timedelta(days=5)).isoformat(),
         ]
-        assert points[0]["signal_regime"] == "OSC_LARGE"
-        assert points[0]["signal_date"] == (start - timedelta(days=1)).isoformat()
+        assert points[0]["signal_regime"] is None
+        assert points[0]["signal_date"] is None
         assert points[0]["benchmark_nav"] == 1.0
         assert points[1]["drawdown"] == pytest.approx(0.8 / 1.1 - 1.0)
 
@@ -216,6 +218,7 @@ def test_backtest_endpoints_and_async_completion(
             f"/api/v1/backtests/{run_id}/trades?side=BUY", headers=headers
         ).json()
         assert trades["items"][0]["name"] == "合成样本甲"
+        assert trades["items"][0]["signal_date"] == start.isoformat()
 
         produced: list[Path] = []
         block_cancel = Event()

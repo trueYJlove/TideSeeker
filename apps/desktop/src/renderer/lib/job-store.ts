@@ -1,0 +1,332 @@
+import { useSyncExternalStore } from 'react';
+import type { JobResponse } from '../../shared/ipc-contract';
+import type { ApiError, EngineLifecycleState } from '../../shared/ipc-contract';
+import { queryClient } from './query-client';
+import { requireApiData, ApiRequestError } from './api-client';
+
+const STORAGE_KEY = 'tideseeker:active-jobs:v1';
+const TERMINAL_STATUSES = new Set(['SUCCEEDED', 'FAILED', 'CANCELLED']);
+
+export type ManagedJob = {
+  jobId: string;
+  jobType: JobResponse['job_type'];
+  status: JobResponse['status'] | 'CANCELLING' | 'UNKNOWN';
+  progressPct: number | null;
+  stage: string | null;
+  message: string | null;
+  errorMessage: string | null;
+  result: JobResponse['result'];
+  cancelling: boolean;
+};
+
+export interface JobStoreSnapshot {
+  jobs: ManagedJob[];
+  engine: EngineLifecycleState;
+  windowActive: boolean;
+  syncBlocked: boolean;
+  notice: ApiError | null;
+}
+
+type PersistedJob = { jobId: string; jobType: JobResponse['job_type'] };
+
+function terminal(status: ManagedJob['status']): boolean {
+  return TERMINAL_STATUSES.has(status);
+}
+
+function viewJob(job: JobResponse, cancelling = false): ManagedJob {
+  const isCancelling = cancelling && !terminal(job.status);
+  return {
+    jobId: job.id,
+    jobType: job.job_type,
+    status: isCancelling ? 'CANCELLING' : job.status,
+    progressPct: Number.isFinite(job.progress_pct) ? job.progress_pct : null,
+    stage: job.stage,
+    message: job.message,
+    errorMessage: job.error_message,
+    result: job.result,
+    cancelling: isCancelling,
+  };
+}
+
+function persistedJob(value: unknown): value is PersistedJob {
+  if (!value || typeof value !== 'object') return false;
+  const item = value as Record<string, unknown>;
+  return typeof item.jobId === 'string'
+    && (item.jobType === 'SYNC' || item.jobType === 'BACKTEST');
+}
+
+export class GlobalJobStore {
+  private snapshot: JobStoreSnapshot = {
+    jobs: [],
+    engine: { status: 'STARTING', message: null },
+    windowActive: document.visibilityState === 'visible',
+    syncBlocked: false,
+    notice: null,
+  };
+  private readonly listeners = new Set<() => void>();
+  private pollTimer: ReturnType<typeof setTimeout> | null = null;
+  private conflictTimer: ReturnType<typeof setTimeout> | null = null;
+  private disposed = false;
+  private syncConflictBlocked = false;
+  private readonly removeLifecycleListener: () => void;
+
+  public constructor() {
+    const jobs = this.restorePersistedJobs();
+    this.snapshot = { ...this.snapshot, jobs, syncBlocked: this.hasActiveSync(jobs) };
+    this.removeLifecycleListener = window.tideseeker.engine.onLifecycleChange((engine) => {
+      this.setEngine(engine);
+    });
+    window.addEventListener('focus', this.handleWindowActivity);
+    window.addEventListener('blur', this.handleWindowActivity);
+    document.addEventListener('visibilitychange', this.handleWindowActivity);
+    void window.tideseeker.engine.getLifecycleState().then((engine) => this.setEngine(engine));
+  }
+
+  public getSnapshot = (): JobStoreSnapshot => this.snapshot;
+
+  public subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  public setNotice(notice: ApiError | null): void {
+    this.snapshot = { ...this.snapshot, notice };
+    this.publish();
+  }
+
+  public dismissNotice(): void {
+    this.setNotice(null);
+  }
+
+  public reportSyncConflict(): void {
+    this.syncConflictBlocked = true;
+    this.snapshot = {
+      ...this.snapshot,
+      syncBlocked: true,
+      notice: {
+        code: 'CONFLICT',
+        message: '已有后台同步作业运行中，检测到服务端作业状态恢复后会重新开放提交。',
+        details: null,
+      },
+    };
+    this.publish();
+    void this.checkSyncConflict();
+  }
+
+  public trackJob(job: JobResponse): void {
+    const next = viewJob(job);
+    const jobs = [...this.snapshot.jobs.filter((item) => item.jobId !== job.id), next];
+    this.snapshot = { ...this.snapshot, jobs, syncBlocked: this.syncConflictBlocked || this.hasActiveSync(jobs) };
+    this.persistInFlightJobs();
+    this.publish();
+    if (!terminal(next.status)) void this.pollOnce();
+  }
+
+  public async cancelJob(jobId: string): Promise<void> {
+    const current = this.snapshot.jobs.find((job) => job.jobId === jobId);
+    if (!current || current.cancelling || terminal(current.status)) return;
+    this.updateJob({ ...current, status: 'CANCELLING', cancelling: true });
+    try {
+      const result = await requireApiData(window.tideseeker.api.cancelJob(jobId));
+      this.applyJobResponse(result);
+      void this.pollOnce();
+    } catch (error) {
+      const apiError = error instanceof ApiRequestError ? error.apiError : null;
+      if (apiError?.code === 'CONFLICT') {
+        this.setNotice(apiError);
+        void this.pollOnce();
+        return;
+      }
+      const latest = this.snapshot.jobs.find((job) => job.jobId === jobId);
+      if (latest) this.updateJob({ ...latest, status: current.status, cancelling: false });
+      if (apiError) this.setNotice(apiError);
+    }
+  }
+
+  public pollInterval(baseMs: number): number {
+    return this.snapshot.windowActive ? baseMs : baseMs * 5;
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    this.removeLifecycleListener();
+    window.removeEventListener('focus', this.handleWindowActivity);
+    window.removeEventListener('blur', this.handleWindowActivity);
+    document.removeEventListener('visibilitychange', this.handleWindowActivity);
+    this.clearPollTimer();
+    if (this.conflictTimer) clearTimeout(this.conflictTimer);
+  }
+
+  private restorePersistedJobs(): ManagedJob[] {
+    try {
+      const parsed: unknown = JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? '[]');
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter(persistedJob).map(({ jobId, jobType }) => ({
+        jobId,
+        jobType,
+        status: 'UNKNOWN',
+        progressPct: null,
+        stage: null,
+        message: '正在恢复作业状态…',
+        errorMessage: null,
+        result: null,
+        cancelling: false,
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  private persistInFlightJobs(): void {
+    const active = this.snapshot.jobs
+      .filter((job) => !terminal(job.status))
+      .map(({ jobId, jobType }) => ({ jobId, jobType }));
+    try {
+      sessionStorage.setItem(STORAGE_KEY, JSON.stringify(active));
+    } catch {
+      // Keep the in-memory job store usable if the desktop session storage is unavailable.
+    }
+  }
+
+  private setEngine(engine: EngineLifecycleState): void {
+    const wasReady = this.snapshot.engine.status === 'READY';
+    this.snapshot = { ...this.snapshot, engine };
+    if (engine.status !== 'READY') {
+      this.clearPollTimer();
+      if (this.conflictTimer) clearTimeout(this.conflictTimer);
+      this.conflictTimer = null;
+      void queryClient.cancelQueries();
+    } else if (!wasReady || this.snapshot.jobs.some((job) => !terminal(job.status))) {
+      void this.pollOnce();
+    }
+    if (engine.status === 'READY' && this.syncConflictBlocked) void this.checkSyncConflict();
+    this.publish();
+  }
+
+  private readonly handleWindowActivity = (): void => {
+    const active = document.visibilityState === 'visible' && document.hasFocus();
+    if (active === this.snapshot.windowActive) return;
+    this.snapshot = { ...this.snapshot, windowActive: active };
+    this.publish();
+    void this.pollOnce();
+  };
+
+  private async pollOnce(): Promise<void> {
+    this.clearPollTimer();
+    if (this.disposed || this.snapshot.engine.status !== 'READY') return;
+    const activeJobs = this.snapshot.jobs.filter((job) => !terminal(job.status));
+    if (activeJobs.length === 0) return;
+    await Promise.all(activeJobs.map(async (job) => {
+      try {
+        const response = await queryClient.fetchQuery({
+          queryKey: ['job', job.jobId],
+          queryFn: () => requireApiData(window.tideseeker.api.getJob(job.jobId)),
+          staleTime: 0,
+          retry: false,
+        });
+        this.applyJobResponse(response);
+      } catch (error) {
+        // An engine lifecycle event will stop polling while unavailable.
+        if (error instanceof ApiRequestError && error.apiError.code === 'RESOURCE_NOT_FOUND') {
+          this.updateJob({
+            ...job,
+            status: 'FAILED',
+            cancelling: false,
+            errorMessage: '本地引擎未找到该作业，已停止状态恢复。',
+          });
+          this.setNotice({
+            code: 'RESOURCE_NOT_FOUND',
+            message: '有一项此前保存的作业无法从本地引擎恢复，已停止对该作业轮询。',
+            details: null,
+          });
+        }
+      }
+    }));
+    this.scheduleNextPoll();
+    void this.checkSyncConflict();
+  }
+
+  private applyJobResponse(job: JobResponse): void {
+    const previous = this.snapshot.jobs.find((item) => item.jobId === job.id);
+    this.updateJob(viewJob(job, previous?.cancelling ?? false));
+    if (job.status === 'FAILED' && previous && !terminal(previous.status)) {
+      this.setNotice({
+        code: 'INTERNAL_ERROR',
+        message: job.error_message || '后台作业失败，请查看引擎工作区日志。',
+        details: null,
+      });
+    }
+    if (job.job_type === 'SYNC' && job.status === 'SUCCEEDED' && previous && !terminal(previous.status)) {
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['system-status'] }),
+        queryClient.invalidateQueries({ queryKey: ['data-coverage'] }),
+        queryClient.invalidateQueries({ queryKey: ['latest-regime'] }),
+      ]);
+    }
+  }
+
+  private updateJob(next: ManagedJob): void {
+    const jobs = [...this.snapshot.jobs.filter((item) => item.jobId !== next.jobId), next];
+    this.snapshot = {
+      ...this.snapshot,
+      jobs,
+      syncBlocked: this.syncConflictBlocked || this.hasActiveSync(jobs),
+    };
+    this.persistInFlightJobs();
+    this.publish();
+  }
+
+  private scheduleNextPoll(): void {
+    const activeJobs = this.snapshot.jobs.filter((job) => !terminal(job.status));
+    if (activeJobs.length === 0 || this.snapshot.engine.status !== 'READY') return;
+    const hasSync = activeJobs.some((job) => job.jobType === 'SYNC');
+    const interval = this.pollInterval(hasSync ? 500 : 1_000);
+    this.pollTimer = setTimeout(() => void this.pollOnce(), interval);
+  }
+
+  private async checkSyncConflict(): Promise<void> {
+    if (!this.syncConflictBlocked || this.snapshot.engine.status !== 'READY') return;
+    try {
+      const status = await requireApiData(window.tideseeker.api.getSystemStatus());
+      if (status.active_jobs_count === 0) {
+        this.syncConflictBlocked = false;
+        this.snapshot = {
+          ...this.snapshot,
+          syncBlocked: this.hasActiveSync(this.snapshot.jobs),
+        };
+        this.publish();
+        if (this.conflictTimer) clearTimeout(this.conflictTimer);
+        this.conflictTimer = null;
+        return;
+      }
+    } catch {
+      // Do not reopen submission while the authoritative active-job count is unavailable.
+    }
+    if (this.conflictTimer) clearTimeout(this.conflictTimer);
+    this.conflictTimer = setTimeout(
+      () => void this.checkSyncConflict(),
+      this.pollInterval(3_000),
+    );
+  }
+
+  private clearPollTimer(): void {
+    if (this.pollTimer) clearTimeout(this.pollTimer);
+    this.pollTimer = null;
+  }
+
+  private hasActiveSync(jobs: ManagedJob[]): boolean {
+    return jobs.some((job) => job.jobType === 'SYNC' && !terminal(job.status));
+  }
+
+  private publish(): void {
+    for (const listener of this.listeners) listener();
+  }
+}
+
+export const jobStore = new GlobalJobStore();
+
+export function useJobStore(): JobStoreSnapshot {
+  return useSyncExternalStore(jobStore.subscribe, jobStore.getSnapshot, jobStore.getSnapshot);
+}
+
+if (import.meta.hot) import.meta.hot.dispose(() => jobStore.dispose());
