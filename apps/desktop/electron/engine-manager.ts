@@ -233,6 +233,8 @@ export class EngineManager extends EventEmitter {
     });
     child.once('error', (error: NodeJS.ErrnoException) => {
       if (this.child !== child) return;
+      closeHandshakeReader();
+      this.child = null;
       const errorCode = typeof error.code === 'string' ? error.code : 'UNKNOWN';
       console.error('[TideSeeker] Engine process error', {
         code: errorCode,

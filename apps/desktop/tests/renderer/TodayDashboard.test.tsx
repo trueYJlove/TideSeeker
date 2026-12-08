@@ -103,6 +103,13 @@ describe('TodayDashboard', () => {
     expect(api.listStrategies).not.toHaveBeenCalled();
     expect(api.listScreeningSnapshots).not.toHaveBeenCalled();
     expect(api.getScreeningSnapshot).not.toHaveBeenCalled();
+    expect(screen.queryByText('暂无已确认的市场状态')).toBeNull();
+    const screeningButton = screen.getByRole('button', { name: '生成候选清单' });
+    expect(screeningButton).toHaveProperty('disabled', true);
+    const screeningForm = screeningButton.closest('form');
+    if (!screeningForm) throw new Error('screening form was not rendered');
+    fireEvent.submit(screeningForm);
+    expect(api.runScreening).not.toHaveBeenCalled();
 
     jobStoreState.status = 'READY';
     view.rerender(<QueryClientProvider client={view.client}><TodayDashboardPage /></QueryClientProvider>);

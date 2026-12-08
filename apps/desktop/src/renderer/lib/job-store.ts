@@ -311,6 +311,8 @@ export class GlobalJobStore {
   }
 
   private scheduleNextPoll(): void {
+    this.clearPollTimer();
+    if (this.disposed) return;
     const activeJobs = this.snapshot.jobs.filter((job) => !terminal(job.status));
     if (activeJobs.length === 0 || this.snapshot.engine.status !== 'READY') return;
     const hasBacktest = activeJobs.some((job) => job.jobType === 'BACKTEST');

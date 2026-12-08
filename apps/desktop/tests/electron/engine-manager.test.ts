@@ -96,6 +96,19 @@ describe('EngineManager', () => {
     expect(child.kill).toHaveBeenCalledWith('SIGKILL');
   });
 
+  it('clears a failed pre-handshake child so shutdown completes without waiting for its deadline', async () => {
+    vi.useFakeTimers();
+    const { child, manager } = createManager();
+    const starting = manager.start();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    child.emit('error', Object.assign(new Error('spawn failed'), { code: 'ENOENT' }));
+
+    await expect(starting).resolves.toMatchObject({ status: 'FAILED' });
+    await expect(manager.shutdown()).resolves.toBeUndefined();
+    expect(manager.getLifecycleState().status).toBe('STOPPED');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('clears credentials on unexpected exit and broadcasts only public lifecycle state', async () => {
     const { child, manager } = createManager();
     const starting = manager.start();

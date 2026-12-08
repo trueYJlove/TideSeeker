@@ -239,7 +239,7 @@ export function TodayDashboardPage() {
 
   const runScreening = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (submitting || !tradeDate) return;
+    if (!ready || submitting || !tradeDate) return;
     setSubmitting(true);
     setScreeningError(null);
     try {
@@ -290,7 +290,7 @@ export function TodayDashboardPage() {
   };
 
   const manualLabel = manualOverride ? MANUAL_REGIMES.find((item) => item.value === manualOverride)?.label : null;
-  const emptyRegime = !regime && !regimeQuery.isLoading && !regimeQuery.error;
+  const emptyRegime = ready && !regime && !regimeQuery.isLoading && !regimeQuery.error;
 
   return (
     <div className="mx-auto max-w-[1680px]">
@@ -305,7 +305,7 @@ export function TodayDashboardPage() {
           <label className="field-label">策略<select className="field-input" value={strategyId} onChange={(event) => updateStrategy(event.target.value)} disabled={strategies.length === 0}>{strategies.length === 0 && <option value="a_share_regime_v1" disabled>读取策略列表…</option>}{strategies.map((item) => <option value={item.id} key={item.id}>{item.id}{item.is_builtin ? ' · 内置' : ''} · {item.version}</option>)}</select></label>
           <label className="field-label">目标交易日<input className="field-input" type="date" value={tradeDate} max={system.data?.market_date_bounds?.end ?? undefined} min={system.data?.market_date_bounds?.start ?? undefined} onChange={(event) => setTradeDate(event.target.value)} /></label>
           <label className="field-label">市场视角<select className="field-input" value={manualOverride} onChange={(event) => setManualOverride(event.target.value as ManualRegime | '')}><option value="">跟随自动状态</option>{MANUAL_REGIMES.map((item) => <option value={item.value} key={item.value}>人工覆写 · {item.label}</option>)}</select></label>
-          <button className="button-primary min-w-[180px]" type="submit" disabled={!tradeDate || submitting || strategies.length === 0}><Sparkles size={15} aria-hidden="true" />{submitting ? '正在生成…' : '生成候选清单'}</button>
+          <button className="button-primary min-w-[180px]" type="submit" disabled={!ready || !tradeDate || submitting || strategies.length === 0}><Sparkles size={15} aria-hidden="true" />{submitting ? '正在生成…' : '生成候选清单'}</button>
         </form>
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4"><label className="flex min-w-[280px] flex-1 flex-col gap-2 text-xs font-semibold text-ink">历史快照<select aria-label="历史快照" className="field-input !min-h-10" value={selectedSnapshotId === null ? '' : String(selectedSnapshotId)} onChange={(event) => selectSnapshot(event.target.value)}><option value="">选择历史快照…</option>{snapshots.map((item) => <option value={item.id} key={item.id}>{item.trade_date} · {item.strategy_id} · {regimeLabel(item.effective_regime)}{item.is_manual_override ? ' · 人工覆写' : ''}</option>)}</select></label><div className="flex items-center gap-2 text-[10px] text-muted"><FileClock size={14} aria-hidden="true" />{snapshotsQuery.isLoading ? '正在读取历史快照…' : `当前策略有 ${formatNullableNumber(snapshotsQuery.data?.total, 0)} 条历史记录`}</div></div>
       </section>

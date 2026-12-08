@@ -21,7 +21,7 @@ export function ErrorBanner({ error, onDismiss }: ErrorBannerProps) {
         {error.code === 'ENGINE_UNAVAILABLE' && <p className="mt-1 text-xs leading-5">请检查顶部引擎状态，待引擎就绪后再试。</p>}
       </div>
       {onDismiss && (
-        <button className="icon-button text-rose-700" type="button" onClick={onDismiss} aria-label="关闭错误提示">
+        <button className={`icon-button ${timedOut ? 'text-amber-800' : 'text-rose-700'}`} type="button" onClick={onDismiss} aria-label="关闭错误提示">
           <X size={16} aria-hidden="true" />
         </button>
       )}
