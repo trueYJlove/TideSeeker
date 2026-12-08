@@ -10,6 +10,12 @@ import yaml
 from fastapi import APIRouter, Query, Request
 
 from quant_engine.api.errors import ApiError, StrictJSONResponse
+from quant_engine.api.response_schemas import (
+    API_ERROR_RESPONSES,
+    ScreeningRunResponse,
+    ScreeningSnapshotResponse,
+    ScreeningSnapshotsResponse,
+)
 from quant_engine.api.schemas import ScreeningRunRequest
 from quant_engine.data.store import ParquetStore
 from quant_engine.db.repositories import WorkspaceRepository
@@ -115,7 +121,13 @@ def _screen(
     }
 
 
-@router.post("/run", operation_id="runScreening", response_class=StrictJSONResponse)
+@router.post(
+    "/run",
+    operation_id="runScreening",
+    response_model=ScreeningRunResponse,
+    response_class=StrictJSONResponse,
+    responses=API_ERROR_RESPONSES,
+)
 async def run_screening(
     payload: ScreeningRunRequest, request: Request
 ) -> dict[str, object]:
@@ -133,7 +145,9 @@ async def run_screening(
 @router.get(
     "/snapshots",
     operation_id="listScreeningSnapshots",
+    response_model=ScreeningSnapshotsResponse,
     response_class=StrictJSONResponse,
+    responses=API_ERROR_RESPONSES,
 )
 async def list_screening_snapshots(
     request: Request,
@@ -213,7 +227,9 @@ def _snapshot_detail(
 @router.get(
     "/snapshots/{snapshot_id}",
     operation_id="getScreeningSnapshot",
+    response_model=ScreeningSnapshotResponse,
     response_class=StrictJSONResponse,
+    responses=API_ERROR_RESPONSES,
 )
 async def get_screening_snapshot(
     snapshot_id: int, request: Request

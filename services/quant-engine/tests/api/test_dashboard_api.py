@@ -224,8 +224,24 @@ def test_dashboard_s1_endpoints_and_strict_errors(
 
         monkeypatch.setattr(
             "quant_engine.api.routes.regime._latest",
-            lambda _store: {"regime": {"metric": float("nan")}},
+            lambda _store: {
+                "regime": {
+                    "trade_date": date(2025, 6, 5),
+                    "raw_regime": "OSC_LARGE",
+                    "confirmed_regime": "OSC_LARGE",
+                    "is_circuit_breaker": False,
+                    "days_in_regime": 1,
+                    "cooldown_remaining": 0,
+                    "confidence_score": float("nan"),
+                    "breadth_ma20": None,
+                    "comp_idx_dev": None,
+                    "comp_ma20_slope": None,
+                    "style_spread_20d": None,
+                    "mkt_amt_ratio": None,
+                    "panic_drop_ratio": None,
+                }
+            },
         )
         cleaned = client.get("/api/v1/regime/latest", headers=headers)
         assert cleaned.status_code == 200
-        assert cleaned.json() == {"regime": {"metric": None}}
+        assert cleaned.json()["regime"]["confidence_score"] is None

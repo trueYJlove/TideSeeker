@@ -384,6 +384,30 @@ def test_export_openapi_cli_emits_all_seventeen_operations(tmp_path: Path) -> No
         "getBacktestQuantiles",
         "listBacktestTrades",
     }
+    components = schema["components"]["schemas"]
+    for path_item in schema["paths"].values():
+        for operation in path_item.values():
+            operation_id = operation["operationId"]
+            success_schemas = []
+            for status_code in ("200", "202"):
+                response = operation["responses"].get(status_code)
+                if response is not None:
+                    success_schemas.append(
+                        response["content"]["application/json"]["schema"]
+                    )
+            assert success_schemas, operation_id
+            for response_schema in success_schemas:
+                if "$ref" in response_schema:
+                    component_name = response_schema["$ref"].rsplit("/", 1)[-1]
+                    assert components[component_name].get("properties"), operation_id
+                else:
+                    assert response_schema.get("properties"), operation_id
+            for status_code in ("400", "401", "403", "404", "409", "422", "500"):
+                error_schema = operation["responses"][status_code]["content"][
+                    "application/json"
+                ]["schema"]
+                component_name = error_schema["$ref"].rsplit("/", 1)[-1]
+                assert components[component_name].get("properties"), operation_id
     assert not workspace.exists()
     output_path = tmp_path / "schema" / "openapi.json"
     written = subprocess.run(

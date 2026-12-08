@@ -6,11 +6,18 @@ from typing import cast
 from fastapi import APIRouter, Request
 
 from quant_engine.api.errors import ApiError, StrictJSONResponse
+from quant_engine.api.response_schemas import API_ERROR_RESPONSES, JobResponse
 
 router = APIRouter(prefix="/api/v1/jobs", tags=["jobs"])
 
 
-@router.get("/{job_id}", operation_id="getJob", response_class=StrictJSONResponse)
+@router.get(
+    "/{job_id}",
+    operation_id="getJob",
+    response_model=JobResponse,
+    response_class=StrictJSONResponse,
+    responses=API_ERROR_RESPONSES,
+)
 async def get_job(job_id: str, request: Request) -> dict[str, object]:
     job = cast(
         dict[str, object] | None,
@@ -22,7 +29,11 @@ async def get_job(job_id: str, request: Request) -> dict[str, object]:
 
 
 @router.post(
-    "/{job_id}/cancel", operation_id="cancelJob", response_class=StrictJSONResponse
+    "/{job_id}/cancel",
+    operation_id="cancelJob",
+    response_model=JobResponse,
+    response_class=StrictJSONResponse,
+    responses=API_ERROR_RESPONSES,
 )
 async def cancel_job(job_id: str, request: Request) -> dict[str, object]:
     job = cast(

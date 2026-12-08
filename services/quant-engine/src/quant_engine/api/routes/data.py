@@ -11,6 +11,11 @@ from fastapi import APIRouter, Request, status
 
 from quant_engine.api.errors import ApiError, StrictJSONResponse
 from quant_engine.api.jobs import ProgressCallback, ProviderRegistrar
+from quant_engine.api.response_schemas import (
+    API_ERROR_RESPONSES,
+    DataCoverageResponse,
+    JobEnvelopeResponse,
+)
 from quant_engine.api.schemas import DataSyncRequest
 from quant_engine.data.base import BaseDataProvider, DateRange
 from quant_engine.data.store import ParquetStore
@@ -141,7 +146,11 @@ def _coverage(store: ParquetStore, database_path: Path) -> dict[str, object]:
 
 
 @router.get(
-    "/coverage", operation_id="getDataCoverage", response_class=StrictJSONResponse
+    "/coverage",
+    operation_id="getDataCoverage",
+    response_model=DataCoverageResponse,
+    response_class=StrictJSONResponse,
+    responses=API_ERROR_RESPONSES,
 )
 async def get_data_coverage(request: Request) -> dict[str, object]:
     context = request.app.state.context
@@ -168,7 +177,9 @@ def _provider(name: str, token: str | None) -> BaseDataProvider:
     "/sync",
     operation_id="startDataSync",
     status_code=status.HTTP_202_ACCEPTED,
+    response_model=JobEnvelopeResponse,
     response_class=StrictJSONResponse,
+    responses=API_ERROR_RESPONSES,
 )
 async def start_data_sync(
     payload: DataSyncRequest, request: Request

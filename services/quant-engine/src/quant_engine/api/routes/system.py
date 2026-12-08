@@ -8,6 +8,11 @@ from fastapi import APIRouter, Request
 
 from quant_engine.api.context import AppContext
 from quant_engine.api.errors import StrictJSONResponse
+from quant_engine.api.response_schemas import (
+    API_ERROR_RESPONSES,
+    HealthResponse,
+    SystemStatusResponse,
+)
 from quant_engine.data.store import ParquetStore
 from quant_engine.db.repositories import WorkspaceRepository
 from quant_engine.db.sqlite import transaction
@@ -20,7 +25,11 @@ def _context(request: Request) -> AppContext:
 
 
 @router.get(
-    "/health", operation_id="getSystemHealth", response_class=StrictJSONResponse
+    "/health",
+    operation_id="getSystemHealth",
+    response_model=HealthResponse,
+    response_class=StrictJSONResponse,
+    responses=API_ERROR_RESPONSES,
 )
 async def get_system_health() -> dict[str, str]:
     """Pure in-memory liveness probe; do not add storage or database access."""
@@ -28,7 +37,11 @@ async def get_system_health() -> dict[str, str]:
 
 
 @router.get(
-    "/status", operation_id="getSystemStatus", response_class=StrictJSONResponse
+    "/status",
+    operation_id="getSystemStatus",
+    response_model=SystemStatusResponse,
+    response_class=StrictJSONResponse,
+    responses=API_ERROR_RESPONSES,
 )
 async def get_system_status(request: Request) -> dict[str, object]:
     context = _context(request)

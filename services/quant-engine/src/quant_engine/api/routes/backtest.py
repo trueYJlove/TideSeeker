@@ -16,6 +16,15 @@ from fastapi import APIRouter, Query, Request
 
 from quant_engine.api.errors import ApiError, StrictJSONResponse
 from quant_engine.api.jobs import ProgressCallback, ProviderRegistrar
+from quant_engine.api.response_schemas import (
+    API_ERROR_RESPONSES,
+    BacktestDetailResponse,
+    BacktestNavResponse,
+    BacktestQuantilesResponse,
+    BacktestsResponse,
+    BacktestTradesResponse,
+    JobEnvelopeResponse,
+)
 from quant_engine.api.routes.screening import _strategy
 from quant_engine.api.schemas import BacktestRequest
 from quant_engine.backtest.portfolio import PortfolioSettings
@@ -298,7 +307,12 @@ def _cleanup(result: Mapping[str, object], root: Path) -> None:
 
 
 @router.post(
-    "", status_code=202, operation_id="startBacktest", response_class=StrictJSONResponse
+    "",
+    status_code=202,
+    operation_id="startBacktest",
+    response_model=JobEnvelopeResponse,
+    response_class=StrictJSONResponse,
+    responses=API_ERROR_RESPONSES,
 )
 async def start_backtest(
     payload: BacktestRequest, request: Request
@@ -385,7 +399,13 @@ async def start_backtest(
     return {"job": job}
 
 
-@router.get("", operation_id="listBacktests", response_class=StrictJSONResponse)
+@router.get(
+    "",
+    operation_id="listBacktests",
+    response_model=BacktestsResponse,
+    response_class=StrictJSONResponse,
+    responses=API_ERROR_RESPONSES,
+)
 async def list_backtests(
     request: Request,
     strategy_id: str | None = None,
@@ -397,7 +417,11 @@ async def list_backtests(
 
 
 @router.get(
-    "/{run_id}/nav", operation_id="getBacktestNav", response_class=StrictJSONResponse
+    "/{run_id}/nav",
+    operation_id="getBacktestNav",
+    response_model=BacktestNavResponse,
+    response_class=StrictJSONResponse,
+    responses=API_ERROR_RESPONSES,
 )
 async def get_backtest_nav(
     run_id: str,
@@ -424,7 +448,9 @@ async def get_backtest_nav(
 @router.get(
     "/{run_id}/quantiles",
     operation_id="getBacktestQuantiles",
+    response_model=BacktestQuantilesResponse,
     response_class=StrictJSONResponse,
+    responses=API_ERROR_RESPONSES,
 )
 async def get_backtest_quantiles(
     run_id: str,
@@ -448,7 +474,9 @@ async def get_backtest_quantiles(
 @router.get(
     "/{run_id}/trades",
     operation_id="listBacktestTrades",
+    response_model=BacktestTradesResponse,
     response_class=StrictJSONResponse,
+    responses=API_ERROR_RESPONSES,
 )
 async def list_backtest_trades(
     run_id: str,
@@ -469,7 +497,11 @@ async def list_backtest_trades(
 
 
 @router.get(
-    "/{run_id}", operation_id="getBacktestDetail", response_class=StrictJSONResponse
+    "/{run_id}",
+    operation_id="getBacktestDetail",
+    response_model=BacktestDetailResponse,
+    response_class=StrictJSONResponse,
+    responses=API_ERROR_RESPONSES,
 )
 async def get_backtest_detail(run_id: str, request: Request) -> dict[str, object]:
     repository: WorkspaceRepository = request.app.state.context.repository
