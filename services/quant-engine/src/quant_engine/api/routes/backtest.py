@@ -16,6 +16,7 @@ from fastapi import APIRouter, Query, Request
 
 from quant_engine.api.errors import ApiError, StrictJSONResponse
 from quant_engine.api.jobs import ProgressCallback, ProviderRegistrar
+from quant_engine.api.routes.screening import _strategy
 from quant_engine.api.schemas import BacktestRequest
 from quant_engine.backtest.portfolio import PortfolioSettings
 from quant_engine.backtest.run import run_backtest
@@ -216,6 +217,13 @@ def _nav(
     if downsample is not None and len(points) > downsample:
         mandatory = {0, len(points) - 1, worst_index}
         target = downsample - len(mandatory - {0, len(points) - 1})
+        clean_y: list[float] = []
+        last_valid = 0.0
+        for point in points:
+            value = point.get("nav")
+            if isinstance(value, (int, float)) and isfinite(value):
+                last_valid = float(value)
+            clean_y.append(last_valid)
         if target < 3:
             sampled = {0, len(points) - 1}
         else:
@@ -225,7 +233,7 @@ def _nav(
                         float(cast(date, point["trade_date"]).toordinal())
                         for point in points
                     ],
-                    [float(cast(float, point["nav"])) for point in points],
+                    clean_y,
                     target,
                 )
             )
@@ -269,12 +277,14 @@ def _trades(
     total = frame.height
     page = frame.slice(offset, limit)
     codes = page.get_column("ts_code").unique().to_list() if page.height else []
-    with store.read_snapshot() as read:
-        stocks = read("stock_basic").filter(pl.col("ts_code").is_in(codes))
-    names = {
-        row["ts_code"]: row["name"]
-        for row in stocks.select("ts_code", "name").iter_rows(named=True)
-    }
+    names: dict[str, str | None] = {}
+    if codes:
+        with store.read_snapshot() as read:
+            stocks = read("stock_basic").filter(pl.col("ts_code").is_in(codes))
+        names = {
+            row["ts_code"]: row["name"]
+            for row in stocks.select("ts_code", "name").iter_rows(named=True)
+        }
     items = [{**item, "name": names.get(item["ts_code"])} for item in page.to_dicts()]
     return {"items": items, "total": total, "limit": limit, "offset": offset}
 
@@ -314,16 +324,15 @@ async def start_backtest(
     except (TypeError, ValueError) as error:
         raise ApiError(400, "INVALID_ARGUMENT", "Invalid portfolio settings") from error
 
+    registry, strategy, _, _ = await to_thread(
+        _strategy, payload.strategy_id, context.config.root, context.repository
+    )
+
     def operation(
         cancel_event: Event,
         progress: ProgressCallback,
         _register: ProviderRegistrar,
     ) -> dict[str, object]:
-        from quant_engine.api.routes.screening import _strategy
-
-        registry, strategy, _, _ = _strategy(
-            payload.strategy_id, context.config.root, context.repository
-        )
         outcome = run_backtest(
             context.config,
             strategy,
