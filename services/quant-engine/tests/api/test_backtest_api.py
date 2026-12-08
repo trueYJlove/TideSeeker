@@ -163,6 +163,13 @@ def test_backtest_endpoints_and_async_completion(
         assert any(
             item["id"] == "a_share_regime_v1" for item in strategies.json()["items"]
         )
+        unknown_strategy = client.post(
+            "/api/v1/backtests",
+            headers=headers,
+            json={"strategy_id": "strategy_that_does_not_exist"},
+        )
+        assert unknown_strategy.status_code == 404
+        assert unknown_strategy.json()["error"]["code"] == "RESOURCE_NOT_FOUND"
         listed = client.get("/api/v1/backtests?limit=10", headers=headers)
         assert listed.json()["total"] == 1
 
