@@ -18,6 +18,8 @@ ProviderRegistrar = Callable[[object], None]
 JobOperation = Callable[
     [Event, ProgressCallback, ProviderRegistrar], Mapping[str, object]
 ]
+JobResultHandler = Callable[[Mapping[str, object]], Mapping[str, object]]
+JobCancelHandler = Callable[[Mapping[str, object]], None]
 
 _TERMINAL = {"SUCCEEDED", "FAILED", "CANCELLED"}
 
@@ -34,6 +36,8 @@ class _Control:
     cancel_event: Event = field(default_factory=Event)
     future: Future[None] | None = None
     provider: object | None = None
+    on_success: JobResultHandler | None = None
+    on_cancel: JobCancelHandler | None = None
 
 
 class JobManager:
@@ -61,6 +65,9 @@ class JobManager:
         job_type: JobType,
         params: Mapping[str, object],
         operation: JobOperation,
+        *,
+        on_success: JobResultHandler | None = None,
+        on_cancel: JobCancelHandler | None = None,
     ) -> dict[str, object]:
         with self._lock:
             if self._shutdown:
@@ -69,7 +76,13 @@ class JobManager:
                 raise ApiError(409, "CONFLICT", "A data sync job is already active")
             job_id = str(uuid4())
             self._repository.create_job(job_id, job_type, params)
-            control = _Control(job_id, job_type, operation)
+            control = _Control(
+                job_id,
+                job_type,
+                operation,
+                on_success=on_success,
+                on_cancel=on_cancel,
+            )
             self._controls[job_id] = control
             executor = (
                 self._sync_executor if job_type == "SYNC" else self._backtest_executor
@@ -125,10 +138,38 @@ class JobManager:
                 error_message="Job failed; see engine.log",
             )
             return
-        if control.cancel_event.is_set():
-            self._finish(control, "CANCELLED", message="Job cancelled")
-        else:
-            self._finish(control, "SUCCEEDED", message="Job completed", result=result)
+        with self._lock:
+            if control.cancel_event.is_set():
+                if control.on_cancel is not None:
+                    try:
+                        control.on_cancel(result)
+                    except Exception:
+                        logging.getLogger("quant_engine.jobs").exception(
+                            "Failed to clean up cancelled job artifacts: %s",
+                            control.job_id,
+                        )
+                self._finish(control, "CANCELLED", message="Job cancelled")
+                return
+            try:
+                final_result = (
+                    control.on_success(result)
+                    if control.on_success is not None
+                    else result
+                )
+            except Exception:
+                logging.getLogger("quant_engine.jobs").exception(
+                    "Background job completion failed: %s", control.job_id
+                )
+                self._finish(
+                    control,
+                    "FAILED",
+                    message="Job failed",
+                    error_message="Job failed; see engine.log",
+                )
+                return
+            self._finish(
+                control, "SUCCEEDED", message="Job completed", result=final_result
+            )
 
     def _finish(
         self,

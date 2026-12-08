@@ -103,6 +103,13 @@ def test_dashboard_s1_endpoints_and_strict_errors(
         "runScreening",
         "listScreeningSnapshots",
         "getScreeningSnapshot",
+        "listStrategies",
+        "startBacktest",
+        "listBacktests",
+        "getBacktestDetail",
+        "getBacktestNav",
+        "getBacktestQuantiles",
+        "listBacktestTrades",
     }
     with TestClient(app, base_url="http://127.0.0.1:8765") as client:
         headers = {"X-Session-Token": token}

@@ -1,6 +1,7 @@
 import ctypes
 import json
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -84,6 +85,30 @@ def blocking_sync(self, window, provider, *, run_id=None, cancel_event=None,
     cancel_event.wait(30)
     return SyncResult(run_id or 'shutdown-run', 'DONE')
 IncrementalETL.sync = blocking_sync
+
+from quant_engine.main import main
+raise SystemExit(main())
+"""
+_INFLIGHT_BACKTEST_START = """
+import os
+from datetime import date
+from pathlib import Path
+from threading import Lock
+from quant_engine.api.routes import backtest
+from quant_engine.backtest.run import BacktestCancelled
+from quant_engine.data.store import ParquetStore
+
+ParquetStore.market_date_bounds = lambda self: (date(2025, 6, 3), date(2025, 6, 5))
+marker = Path(os.environ['QUANT_WORKSPACE_DIR']) / 'backtest_workers.txt'
+marker_lock = Lock()
+def blocking_backtest(*args, cancel_event=None, **kwargs):
+    with marker_lock:
+        current = int(marker.read_text(encoding='utf-8')) if marker.exists() else 0
+        marker.write_text(str(current + 1), encoding='utf-8')
+    assert cancel_event is not None
+    cancel_event.wait(30)
+    raise BacktestCancelled('cancelled by lifecycle test')
+backtest.run_backtest = blocking_backtest
 
 from quant_engine.main import main
 raise SystemExit(main())
@@ -279,3 +304,102 @@ def test_stdin_eof_cancels_inflight_sync_and_reaps_provider_child(
             elapsed = perf_counter() - began
             assert elapsed < 2
             _assert_exited(child_pid)
+
+
+def test_health_latency_during_two_concurrent_backtests(tmp_path: Path) -> None:
+    with _engine(tmp_path, _INFLIGHT_BACKTEST_START) as (_, ready, base_url):
+        headers = {"X-Session-Token": str(ready["session_token"])}
+        body = {
+            "strategy_id": "a_share_regime_v1",
+            "start": "2025-06-03",
+            "end": "2025-06-05",
+        }
+        with httpx.Client(base_url=base_url, trust_env=False, timeout=2) as client:
+            responses = [
+                client.post("/api/v1/backtests", headers=headers, json=body)
+                for _ in range(2)
+            ]
+            assert all(response.status_code == 202 for response in responses)
+            marker = tmp_path / "backtest_workers.txt"
+            deadline = perf_counter() + 5
+            while not marker.is_file() or marker.read_text(encoding="utf-8") != "2":
+                assert perf_counter() < deadline
+                sleep(0.01)
+            timings = []
+            for _ in range(12):
+                began = perf_counter()
+                assert client.get(_HEALTH, headers=headers).status_code == 200
+                timings.append((perf_counter() - began) * 1000)
+            for response in responses:
+                job_id = response.json()["job"]["id"]
+                cancelled = client.post(
+                    f"/api/v1/jobs/{job_id}/cancel", headers=headers
+                )
+                assert cancelled.status_code == 200
+        print(f"Health during two backtests: maximum {max(timings):.2f} ms")
+        assert max(timings) <= 50
+
+
+def test_export_openapi_cli_emits_all_seventeen_operations(tmp_path: Path) -> None:
+    workspace = tmp_path / "unused-workspace"
+    command = shutil.which("quant-engine")
+    assert command is not None
+    result = subprocess.run(
+        [command, "export-openapi"],
+        cwd=Path(__file__).resolve().parents[2],
+        env={
+            **os.environ,
+            "QUANT_WORKSPACE_DIR": str(workspace),
+            "PYTHONUTF8": "1",
+        },
+        capture_output=True,
+        check=True,
+        text=True,
+        encoding="utf-8",
+        timeout=20,
+    )
+    schema = json.loads(result.stdout)
+    assert schema["openapi"] == "3.1.0"
+    operation_ids = {
+        operation["operationId"]
+        for route in schema["paths"].values()
+        for operation in route.values()
+    }
+    assert operation_ids == {
+        "getSystemHealth",
+        "getSystemStatus",
+        "getJob",
+        "cancelJob",
+        "getDataCoverage",
+        "startDataSync",
+        "getLatestRegime",
+        "runScreening",
+        "listScreeningSnapshots",
+        "getScreeningSnapshot",
+        "listStrategies",
+        "startBacktest",
+        "listBacktests",
+        "getBacktestDetail",
+        "getBacktestNav",
+        "getBacktestQuantiles",
+        "listBacktestTrades",
+    }
+    assert not workspace.exists()
+    output_path = tmp_path / "schema" / "openapi.json"
+    written = subprocess.run(
+        [command, "export-openapi", "--output", str(output_path)],
+        cwd=Path(__file__).resolve().parents[2],
+        env={
+            **os.environ,
+            "QUANT_WORKSPACE_DIR": str(workspace),
+            "PYTHONUTF8": "1",
+        },
+        capture_output=True,
+        check=True,
+        text=True,
+        encoding="utf-8",
+        timeout=20,
+    )
+    assert written.stdout == ""
+    assert json.loads(output_path.read_text(encoding="utf-8"))["openapi"] == "3.1.0"
+    assert not workspace.exists()

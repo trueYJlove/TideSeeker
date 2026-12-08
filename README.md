@@ -122,7 +122,7 @@ print(result.artifact_dir)
 
 ### 使用 M6 命令行与本地服务
 
-在 `services/quant-engine` 执行 `uv sync --locked` 后，四条命令均向 stdout 输出 JSON。默认使用 `QUANT_WORKSPACE_DIR` 指向的工作区。省略选股日期时使用最新行情日期，省略回测日期时使用工作区行情的起止日期。选股和回测接受策略 ID 或 YAML 路径。重复执行同日、同策略、同生效状态的选股会更新快照并保留已有人工备注。
+在 `services/quant-engine` 执行 `uv sync --locked` 后，`sync`、`regime`、`screen` 和 `backtest` 四条研究命令向 stdout 输出 JSON。默认使用 `QUANT_WORKSPACE_DIR` 指向的工作区。省略选股日期时使用最新行情日期，省略回测日期时使用工作区行情的起止日期。选股和回测接受策略 ID 或 YAML 路径。重复执行同日、同策略、同生效状态的选股会更新快照并保留已有人工备注。
 
 ```text
 uv run quant-engine sync --provider baostock --start 2025-04-01 --end 2025-10-31
@@ -138,6 +138,8 @@ BaoStock 同步提供行情和原始 `peTTM`。如需同时发布 PIT 财报，�
 数据降级边界：BaoStock 行情中的 `total_mv` 与 `circ_mv` 为空；`ep_ttm` 回退 `1/pe_ttm`，且不自动拉取财报。未通过 `--disclosures` 提供 PIT 财报时，依赖财报的因子（`roe_ttm`、`profit_yoy`）将无有效值。
 
 父进程通过 `uv run python -m quant_engine.main` 启动服务，并保持 stdin 管道打开。服务绑定 `127.0.0.1` 的动态端口，启动成功后向 stdout 写入一行 `ENGINE_READY` JSON，包含 `event`、`host`、`port`、`session_token` 和 `pid`。客户端使用该端口调用 `GET /api/v1/system/health`，在 `X-Session-Token` 发送握手令牌。Host 仅接受 `127.0.0.1` 或 `localhost`，可附握手端口。非法 Host 返回 403，令牌缺失或错误返回 401。父进程关闭 stdin 后服务自行退出。服务日志写入工作区 `logs/engine.log`，单份 10 MiB，保留 5 份备份。
+
+V0.2a 提供今日看板与回测实验室的 17 个本地 API 端点，包括异步回测作业、KPI、净值/基准曲线、分层结果与成交查询。运行 `uv run quant-engine export-openapi` 可离线输出 OpenAPI 3.1 JSON；使用 `--output <path>` 写入文件。该命令不启动服务，也不初始化工作区。
 
 生命周期门禁需允许本机回环连接，用实际子进程验证启动、鉴权和退出，并在测试线程池满载时测量健康检查延迟。
 

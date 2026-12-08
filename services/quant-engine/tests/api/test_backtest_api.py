@@ -1,0 +1,290 @@
+import json
+from datetime import date, timedelta
+from pathlib import Path
+from threading import Event
+from time import monotonic, sleep
+from types import SimpleNamespace
+
+import polars as pl
+import pytest
+from fastapi.testclient import TestClient
+
+from quant_engine.api.jobs import ProgressCallback
+from quant_engine.backtest.run import BacktestCancelled, run_backtest
+from quant_engine.config import WorkspaceConfig, initialize_workspace
+from quant_engine.data.store import ParquetStore
+from quant_engine.db.repositories import WorkspaceRepository
+from quant_engine.db.sqlite import initialize_database
+from quant_engine.factors.registry import FactorRegistry
+from quant_engine.local_api import create_app
+from quant_engine.strategy.schema import load_strategy
+
+
+def _artifact(directory: Path, *, start: date, count: int = 6) -> None:
+    directory.mkdir(parents=True)
+    dates = [start + timedelta(days=index) for index in range(count)]
+    values = [1.0, 1.1, 0.8, 0.95, 1.2, 1.05][:count]
+    pl.DataFrame(
+        {
+            "trade_date": dates,
+            "signal_date": [day - timedelta(days=1) for day in dates],
+            "confirmed_regime": ["OSC_LARGE"] * count,
+            "nav": values,
+            "equity": [value * 100_000 for value in values],
+            "cash": [0.0] * count,
+            "market_value": [value * 100_000 for value in values],
+            "positions": [1] * count,
+            "pending_sells": [0] * count,
+        }
+    ).write_parquet(directory / "daily_nav.parquet")
+    pl.DataFrame(
+        {
+            "universe": ["theoretical", "tradable"],
+            "scope": ["ALL", "REGIME"],
+            "segment": ["ALL", "OSC_LARGE"],
+            "horizon": [5, 20],
+            "quantile": [1, 5],
+            "mean_return": [0.1, 0.2],
+        }
+    ).write_parquet(directory / "quantile_stats.parquet")
+    pl.DataFrame(
+        {
+            "trade_date": [dates[1]],
+            "signal_date": [dates[0]],
+            "ts_code": ["000001.SZ"],
+            "side": ["BUY"],
+            "reason": ["REBALANCE"],
+            "rank_no": [1],
+            "adj_shares": [10.0],
+            "raw_open": [10.0],
+            "fill_price": [10.01],
+            "gross_value": [100.1],
+            "commission": [0.1],
+            "stamp_duty": [0.0],
+            "cash_change": [-100.2],
+        }
+    ).write_parquet(directory / "trades.parquet")
+    (directory / "audit_summary.json").write_text(
+        json.dumps(
+            {
+                "strategy": "a_share_regime_v1",
+                "strategy_version": "1",
+                "strategy_hash": "test-hash",
+                "start_date": dates[0].isoformat(),
+                "end_date": dates[-1].isoformat(),
+                "empty_signal_days": 1,
+                "factor_coverage_summary": {
+                    "roe_ttm": {"average": 0.05, "minimum": 0.0}
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def _seed_store(
+    config: WorkspaceConfig,
+    daily_bars: pl.DataFrame,
+    stock_basic: pl.DataFrame,
+    start: date,
+) -> None:
+    store = ParquetStore(config.data_dir)
+    store.write("daily_bars", daily_bars, year=start.year)
+    stocks = stock_basic.with_columns(pl.lit(None, dtype=pl.Date).alias("delist_date"))
+    store.write("stock_basic", stocks)
+    days = [start + timedelta(days=index) for index in range(6)]
+    store.write(
+        "index_daily",
+        pl.DataFrame(
+            {
+                "index_code": ["000300.SH"] * len(days),
+                "trade_date": days,
+                "open": [100.0] * len(days),
+                "high": [102.0] * len(days),
+                "low": [99.0] * len(days),
+                "close": [100.0, 101.0, 98.0, 99.0, 103.0, 102.0],
+                "pct_chg": [0.0] * len(days),
+                "amount": [1_000.0] * len(days),
+            }
+        ),
+    )
+
+
+def test_backtest_endpoints_and_async_completion(
+    workspace: Path,
+    daily_bars: pl.DataFrame,
+    stock_basic: pl.DataFrame,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = initialize_workspace()
+    initialize_database(config.database_path)
+    start = date(2025, 6, 3)
+    _seed_store(config, daily_bars, stock_basic, start)
+    repository = WorkspaceRepository(config.database_path)
+    registry = FactorRegistry()
+    strategy = load_strategy(
+        Path(__file__).resolve().parents[4]
+        / "strategies"
+        / "builtin"
+        / "a_share_regime_v1.yaml",
+        registry,
+    )
+    cancellation = Event()
+
+    def cancel_after_snapshot(percent: float, stage: str, message: str) -> None:
+        del percent, message
+        if stage == "WARMUP":
+            cancellation.set()
+
+    with pytest.raises(BacktestCancelled):
+        run_backtest(
+            config,
+            strategy,
+            registry,
+            start,
+            start + timedelta(days=2),
+            cancel_event=cancellation,
+            progress_callback=cancel_after_snapshot,
+        )
+    assert [item.name for item in (config.root / "backtest_artifacts").iterdir()] == []
+
+    run_id = "fixture-run"
+    directory = config.root / "backtest_artifacts" / run_id
+    _artifact(directory, start=start)
+    audit = json.loads((directory / "audit_summary.json").read_text(encoding="utf-8"))
+    repository.save_backtest(run_id, directory, audit)
+
+    token = "backtest-api-token"
+    app = create_app(8766, token, config)
+    with TestClient(app, base_url="http://127.0.0.1:8766") as client:
+        headers = {"X-Session-Token": token}
+        strategies = client.get("/api/v1/strategies", headers=headers)
+        assert strategies.status_code == 200
+        assert any(
+            item["id"] == "a_share_regime_v1" for item in strategies.json()["items"]
+        )
+        listed = client.get("/api/v1/backtests?limit=10", headers=headers)
+        assert listed.json()["total"] == 1
+
+        detail = client.get(f"/api/v1/backtests/{run_id}", headers=headers)
+        assert detail.status_code == 200
+        assert detail.json()["kpis"]["max_drawdown"] == pytest.approx(0.8 / 1.1 - 1.0)
+        assert {item["code"] for item in detail.json()["diagnostic_warnings"]} == {
+            "LOW_FACTOR_COVERAGE",
+            "EMPTY_SIGNAL_DAYS",
+        }
+        missing_id = "missing-artifact"
+        repository.save_backtest(
+            missing_id,
+            config.root / "backtest_artifacts" / missing_id,
+            {"strategy_hash": "hash", "strategy": "a_share_regime_v1"},
+        )
+        missing = client.get(f"/api/v1/backtests/{missing_id}", headers=headers)
+        assert missing.status_code == 404
+        assert missing.json()["error"]["code"] == "ARTIFACT_MISSING"
+
+        nav = client.get(
+            f"/api/v1/backtests/{run_id}/nav?downsample=3", headers=headers
+        ).json()
+        assert nav["total"] == 6
+        points = nav["items"]
+        assert len(points) == 3
+        assert [item["trade_date"] for item in points] == [
+            start.isoformat(),
+            (start + timedelta(days=2)).isoformat(),
+            (start + timedelta(days=5)).isoformat(),
+        ]
+        assert points[0]["signal_regime"] == "OSC_LARGE"
+        assert points[0]["signal_date"] == (start - timedelta(days=1)).isoformat()
+        assert points[0]["benchmark_nav"] == 1.0
+        assert points[1]["drawdown"] == pytest.approx(0.8 / 1.1 - 1.0)
+
+        quantiles = client.get(
+            f"/api/v1/backtests/{run_id}/quantiles?universe=tradable&horizon=20",
+            headers=headers,
+        ).json()
+        assert quantiles.get("total") == 1, quantiles
+        assert quantiles["items"][0]["segment"] == "OSC_LARGE"
+        trades = client.get(
+            f"/api/v1/backtests/{run_id}/trades?side=BUY", headers=headers
+        ).json()
+        assert trades["items"][0]["name"] == "合成样本甲"
+
+        produced: list[Path] = []
+        block_cancel = Event()
+        started = Event()
+
+        def fake_run(
+            _config: object,
+            _strategy: object,
+            _registry: object,
+            begin: date,
+            _end: date,
+            *,
+            cancel_event: Event | None = None,
+            progress_callback: ProgressCallback | None = None,
+            **_kwargs: object,
+        ) -> SimpleNamespace:
+            assert cancel_event is not None
+            if progress_callback is not None:
+                progress_callback(50, "TEST", "test backtest")
+            run = "async-run" if not produced else "cancelled-run"
+            path = config.root / "backtest_artifacts" / run
+            _artifact(path, start=begin)
+            produced.append(path)
+            if len(produced) == 2:
+                started.set()
+                block_cancel.wait(3)
+                # Return after the cancellation request to exercise cleanup race.
+            return SimpleNamespace(run_id=run, artifact_dir=path)
+
+        monkeypatch.setattr("quant_engine.api.routes.backtest.run_backtest", fake_run)
+        submitted = client.post(
+            "/api/v1/backtests",
+            headers=headers,
+            json={
+                "strategy_id": "a_share_regime_v1",
+                "start": start.isoformat(),
+                "end": (start + timedelta(days=5)).isoformat(),
+                "groups": 5,
+            },
+        )
+        assert submitted.status_code == 202
+        job_id = submitted.json()["job"]["id"]
+        deadline = monotonic() + 3
+        while (
+            client.get(f"/api/v1/jobs/{job_id}", headers=headers).json()["status"]
+            != "SUCCEEDED"
+        ):
+            assert monotonic() < deadline
+            sleep(0.01)
+        job = client.get(f"/api/v1/jobs/{job_id}", headers=headers).json()
+        assert job["result"]["run_id"] == "async-run"
+        assert repository.backtest_run("async-run") is not None
+
+        cancelled = client.post(
+            "/api/v1/backtests",
+            headers=headers,
+            json={
+                "strategy_id": "a_share_regime_v1",
+                "start": start.isoformat(),
+                "end": (start + timedelta(days=5)).isoformat(),
+            },
+        )
+        assert cancelled.status_code == 202
+        cancel_id = cancelled.json()["job"]["id"]
+        assert started.wait(2)
+        cancel_response = client.post(
+            f"/api/v1/jobs/{cancel_id}/cancel", headers=headers
+        )
+        assert cancel_response.status_code == 200
+        block_cancel.set()
+        deadline = monotonic() + 2
+        while (
+            client.get(f"/api/v1/jobs/{cancel_id}", headers=headers).json()["status"]
+            != "CANCELLED"
+        ):
+            assert monotonic() < deadline
+            sleep(0.01)
+        assert repository.backtest_run("cancelled-run") is None
+        assert not (config.root / "backtest_artifacts" / "cancelled-run").exists()
