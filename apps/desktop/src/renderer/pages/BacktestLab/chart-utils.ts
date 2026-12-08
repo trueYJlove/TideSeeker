@@ -13,9 +13,9 @@ export type RegimeSegment = {
 
 const REGIME_COLORS: Record<string, string> = {
   BULL_LARGE: 'rgba(194, 65, 75, 0.075)',
-  BULL_SMALL: 'rgba(194, 65, 75, 0.075)',
+  BULL_SMALL: 'rgba(249, 115, 22, 0.075)',
   OSC_LARGE: 'rgba(217, 151, 40, 0.085)',
-  OSC_SMALL: 'rgba(217, 151, 40, 0.085)',
+  OSC_SMALL: 'rgba(13, 148, 136, 0.075)',
   BEAR_RISK_OFF: 'rgba(22, 129, 93, 0.08)',
 };
 

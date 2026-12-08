@@ -9,6 +9,7 @@ import { RegimeBadge, regimeLabel } from '../../components/RegimeBadge';
 import { ErrorBanner } from '../../components/ErrorBanner';
 import { ApiRequestError, requireApiData } from '../../lib/api-client';
 import { useECharts } from '../../lib/useECharts';
+import { useJobStore } from '../../lib/job-store';
 
 type RegimeRecord = components['schemas']['RegimeRecord'];
 type Strategy = components['schemas']['StrategyMetadata'];
@@ -180,6 +181,8 @@ function BoundaryCard({ status, onChooseOverride }: { status: 'no_regime' | 'cas
 }
 
 export function TodayDashboardPage() {
+  const { engine } = useJobStore();
+  const ready = engine.status === 'READY';
   const queryClient = useQueryClient();
   const [strategyId, setStrategyId] = useState('a_share_regime_v1');
   const [tradeDate, setTradeDate] = useState('');
@@ -192,20 +195,21 @@ export function TodayDashboardPage() {
   const candidateTriggerRef = useRef<HTMLTableRowElement | null>(null);
   const didPrefillDate = useRef(false);
 
-  const system = useQuery({ queryKey: ['system-status'], queryFn: () => requireApiData(window.tideseeker.api.getSystemStatus()), retry: false });
-  const regimeQuery = useQuery({ queryKey: ['latest-regime'], queryFn: () => requireApiData(window.tideseeker.api.getLatestRegime()), retry: false });
-  const strategiesQuery = useQuery({ queryKey: ['strategies'], queryFn: () => requireApiData(window.tideseeker.api.listStrategies()), retry: false });
+  const system = useQuery({ queryKey: ['system-status'], queryFn: () => requireApiData(window.tideseeker.api.getSystemStatus()), enabled: ready, retry: false });
+  const regimeQuery = useQuery({ queryKey: ['latest-regime'], queryFn: () => requireApiData(window.tideseeker.api.getLatestRegime()), enabled: ready, retry: false });
+  const strategiesQuery = useQuery({ queryKey: ['strategies'], queryFn: () => requireApiData(window.tideseeker.api.listStrategies()), enabled: ready, retry: false });
   const strategies = strategiesQuery.data?.items ?? EMPTY_STRATEGIES;
   const snapshotsQuery = useQuery({
     queryKey: ['screening-snapshots', strategyId],
     queryFn: () => requireApiData(window.tideseeker.api.listScreeningSnapshots({ strategy_id: strategyId, limit: 50, offset: 0 })),
+    enabled: ready,
     retry: false,
   });
   const snapshots = snapshotsQuery.data?.items ?? EMPTY_SNAPSHOTS;
   const snapshotQuery = useQuery({
     queryKey: ['screening-snapshot', selectedSnapshotId],
     queryFn: () => requireApiData(window.tideseeker.api.getScreeningSnapshot(selectedSnapshotId ?? 0)),
-    enabled: selectedSnapshotId !== null,
+    enabled: ready && selectedSnapshotId !== null,
     retry: false,
   });
   const snapshot: Snapshot | undefined = snapshotQuery.data;
@@ -254,9 +258,13 @@ export function TodayDashboardPage() {
         setSelectedSnapshotId(null);
       }
     } catch (cause) {
-      setScreeningError(cause instanceof ApiRequestError ? cause.apiError : {
+      const apiError = cause instanceof ApiRequestError ? cause.apiError : null;
+      setScreeningError(apiError ?? {
         code: 'INTERNAL_ERROR', message: cause instanceof Error ? cause.message : '生成候选清单失败。', details: null,
       });
+      if (apiError?.code === 'ENGINE_TIMEOUT') {
+        void queryClient.invalidateQueries({ queryKey: ['screening-snapshots', strategyId] });
+      }
     } finally {
       setSubmitting(false);
     }

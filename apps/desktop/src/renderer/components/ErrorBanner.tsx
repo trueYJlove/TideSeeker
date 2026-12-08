@@ -8,12 +8,17 @@ interface ErrorBannerProps {
 
 export function ErrorBanner({ error, onDismiss }: ErrorBannerProps) {
   if (!error) return null;
+  const timedOut = error.code === 'ENGINE_TIMEOUT';
   return (
-    <div className="flex items-start gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-rose-900" role="alert">
-      <AlertCircle className="mt-0.5 shrink-0" size={18} aria-hidden="true" />
+    <div className={`flex items-start gap-3 rounded-xl border px-4 py-3 ${timedOut ? 'border-amber-200 bg-amber-50 text-amber-950' : 'border-rose-200 bg-rose-50 text-rose-900'}`} role="alert">
+      <AlertCircle className={`mt-0.5 shrink-0 ${timedOut ? 'text-warning' : ''}`} size={18} aria-hidden="true" />
       <div className="min-w-0 flex-1">
-        <div className="text-xs font-semibold tracking-wide">{error.code}</div>
+        <div className="text-xs font-semibold tracking-wide">
+          {timedOut ? '请求超时 · 可稍后重试' : error.code === 'ENGINE_UNAVAILABLE' ? '本地引擎不可用' : error.code}
+        </div>
         <p className="mt-0.5 text-sm leading-5">{error.message}</p>
+        {timedOut && <p className="mt-1 text-xs leading-5">稍后可重新读取；若作业已提交，状态轮询会继续。</p>}
+        {error.code === 'ENGINE_UNAVAILABLE' && <p className="mt-1 text-xs leading-5">请检查顶部引擎状态，待引擎就绪后再试。</p>}
       </div>
       {onDismiss && (
         <button className="icon-button text-rose-700" type="button" onClick={onDismiss} aria-label="关闭错误提示">

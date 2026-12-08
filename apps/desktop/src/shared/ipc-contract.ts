@@ -21,7 +21,7 @@ export type JobResponse = SuccessResponse<Operation<'/api/v1/jobs/{job_id}', 'ge
 export type DataCoverageResponse = SuccessResponse<Operation<'/api/v1/data/coverage', 'get'>>;
 export type RegimeResponse = SuccessResponse<Operation<'/api/v1/regime/latest', 'get'>>;
 export type ApiError = components['schemas']['ErrorResponse']['error'] | {
-  code: 'ENGINE_UNAVAILABLE' | 'API_ERROR';
+  code: 'ENGINE_UNAVAILABLE' | 'ENGINE_TIMEOUT' | 'API_ERROR';
   message: string;
   details: unknown | null;
 };

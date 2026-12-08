@@ -5,10 +5,12 @@ import type { components } from '../../src/shared/api-types';
 import { BacktestLabPage } from '../../src/renderer/pages/BacktestLab';
 import { buildNavChartOption, buildRegimeSegments, chartHasFiniteNav } from '../../src/renderer/pages/BacktestLab/chart-utils';
 
-vi.mock('../../src/renderer/lib/useECharts', async () => {
-  const React = await import('react');
-  return { useECharts: () => React.useRef<HTMLDivElement>(null) };
+const chartMocks = vi.hoisted(() => {
+  const chart = { setOption: vi.fn(), resize: vi.fn(), dispose: vi.fn(), isDisposed: vi.fn(() => false) };
+  return { chart, init: vi.fn(() => chart) };
 });
+
+vi.mock('echarts', () => ({ init: chartMocks.init }));
 
 vi.mock('../../src/renderer/lib/job-store', () => ({
   jobStore: { trackJob: vi.fn(), cancelJob: vi.fn() },
@@ -143,9 +145,48 @@ describe('BacktestLab chart diagnostics', () => {
     expect(Number.isFinite(singleChart.yAxis?.[0]?.max)).toBe(true);
     expect((singleChart.yAxis?.[0]?.max ?? 0) > (singleChart.yAxis?.[0]?.min ?? 0)).toBe(true);
   });
+
+  it('uses distinct shade colors for all five regime variants', () => {
+    const points = [
+      navItem('2025-01-02', 'BULL_LARGE', 1, null),
+      navItem('2025-01-03', 'BULL_SMALL', 1, null),
+      navItem('2025-01-04', 'OSC_LARGE', 1, null),
+      navItem('2025-01-05', 'OSC_SMALL', 1, null),
+      navItem('2025-01-06', 'BEAR_RISK_OFF', 1, null),
+    ];
+    const option = buildNavChartOption(points) as { series?: Array<{ markArea?: { data?: Array<[unknown, unknown]> } }> };
+    const areas = option.series?.[0]?.markArea?.data ?? [];
+    const colors = areas.map((area) => (area[0] as { itemStyle: { color: string } }).itemStyle.color);
+    expect(new Set(colors).size).toBe(5);
+  });
 });
 
 describe('BacktestLab workflow', () => {
+  it('initializes ECharts after the nav chart appears following its loading state', async () => {
+    const api = defaultApi();
+    let resolveNav: ((value: Awaited<ReturnType<typeof api.getBacktestNav>>) => void) | null = null;
+    api.getBacktestNav.mockImplementation(() => new Promise((resolve) => { resolveNav = resolve; }));
+    renderPage(api);
+
+    expect(await screen.findByText('读取净值序列…')).toBeTruthy();
+    await waitFor(() => expect(api.getBacktestNav).toHaveBeenCalledWith('run-001', {
+      benchmark: '000300.SH', downsample: 1000,
+    }));
+    await waitFor(() => expect(chartMocks.init).toHaveBeenCalledOnce());
+    const initsBeforeNav = chartMocks.init.mock.calls.length;
+
+    resolveNav?.({ data: {
+      run_id: 'run-001', total: 2, benchmark: '000300.SH',
+      items: [navItem('2025-01-02', 'BULL_LARGE', 1, null), navItem('2025-01-03', 'BULL_LARGE', 1.01, null)],
+    } });
+    await waitFor(() => expect(chartMocks.init).toHaveBeenCalledTimes(initsBeforeNav + 1));
+    await waitFor(() => {
+      const options = chartMocks.chart.setOption.mock.calls.map(([option]) => option as { series?: Array<{ data?: unknown[] }> });
+      expect(options.some((option) => option.series?.[0]?.data?.[0] === 1
+        && option.series?.[0]?.data?.[1] === 1.01)).toBe(true);
+    });
+  });
+
   it('shows API diagnostics and trade names from the real response shape', async () => {
     renderPage();
     expect(await screen.findByText('LOW_FACTOR_COVERAGE')).toBeTruthy();

@@ -55,11 +55,21 @@ function persistedJob(value: unknown): value is PersistedJob {
     && (item.jobType === 'SYNC' || item.jobType === 'BACKTEST');
 }
 
+function desktopApi() {
+  if (typeof window === 'undefined') return null;
+  return window.tideseeker?.api ?? null;
+}
+
+function desktopEngine() {
+  if (typeof window === 'undefined') return null;
+  return window.tideseeker?.engine ?? null;
+}
+
 export class GlobalJobStore {
   private snapshot: JobStoreSnapshot = {
     jobs: [],
     engine: { status: 'STARTING', message: null },
-    windowActive: document.visibilityState === 'visible',
+    windowActive: typeof document !== 'undefined' && document.visibilityState === 'visible',
     syncBlocked: false,
     notice: null,
   };
@@ -68,18 +78,23 @@ export class GlobalJobStore {
   private conflictTimer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
   private syncConflictBlocked = false;
-  private readonly removeLifecycleListener: () => void;
+  private removeLifecycleListener: () => void = () => undefined;
 
   public constructor() {
     const jobs = this.restorePersistedJobs();
     this.snapshot = { ...this.snapshot, jobs, syncBlocked: this.hasActiveSync(jobs) };
-    this.removeLifecycleListener = window.tideseeker.engine.onLifecycleChange((engine) => {
-      this.setEngine(engine);
-    });
-    window.addEventListener('focus', this.handleWindowActivity);
-    window.addEventListener('blur', this.handleWindowActivity);
-    document.addEventListener('visibilitychange', this.handleWindowActivity);
-    void window.tideseeker.engine.getLifecycleState().then((engine) => this.setEngine(engine));
+    const engine = desktopEngine();
+    if (engine) {
+      this.removeLifecycleListener = engine.onLifecycleChange((state) => this.setEngine(state));
+      void engine.getLifecycleState().then((state) => this.setEngine(state));
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', this.handleWindowActivity);
+      window.addEventListener('blur', this.handleWindowActivity);
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.handleWindowActivity);
+    }
   }
 
   public getSnapshot = (): JobStoreSnapshot => this.snapshot;
@@ -125,13 +140,21 @@ export class GlobalJobStore {
   public async cancelJob(jobId: string): Promise<void> {
     const current = this.snapshot.jobs.find((job) => job.jobId === jobId);
     if (!current || current.cancelling || terminal(current.status)) return;
+    const api = desktopApi();
+    if (!api) return;
     this.updateJob({ ...current, status: 'CANCELLING', cancelling: true });
     try {
-      const result = await requireApiData(window.tideseeker.api.cancelJob(jobId));
+      const result = await requireApiData(api.cancelJob(jobId));
       this.applyJobResponse(result);
       void this.pollOnce();
     } catch (error) {
       const apiError = error instanceof ApiRequestError ? error.apiError : null;
+      if (apiError?.code === 'ENGINE_TIMEOUT') {
+        // The cancel request may have reached the engine; keep the cancelling state and reconcile by polling.
+        this.setNotice(apiError);
+        void this.pollOnce();
+        return;
+      }
       if (apiError?.code === 'CONFLICT') {
         this.setNotice(apiError);
         void this.pollOnce();
@@ -150,9 +173,13 @@ export class GlobalJobStore {
   public dispose(): void {
     this.disposed = true;
     this.removeLifecycleListener();
-    window.removeEventListener('focus', this.handleWindowActivity);
-    window.removeEventListener('blur', this.handleWindowActivity);
-    document.removeEventListener('visibilitychange', this.handleWindowActivity);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('focus', this.handleWindowActivity);
+      window.removeEventListener('blur', this.handleWindowActivity);
+    }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.handleWindowActivity);
+    }
     this.clearPollTimer();
     if (this.conflictTimer) clearTimeout(this.conflictTimer);
   }
@@ -204,6 +231,7 @@ export class GlobalJobStore {
   }
 
   private readonly handleWindowActivity = (): void => {
+    if (typeof document === 'undefined') return;
     const active = document.visibilityState === 'visible' && document.hasFocus();
     if (active === this.snapshot.windowActive) return;
     this.snapshot = { ...this.snapshot, windowActive: active };
@@ -214,13 +242,15 @@ export class GlobalJobStore {
   private async pollOnce(): Promise<void> {
     this.clearPollTimer();
     if (this.disposed || this.snapshot.engine.status !== 'READY') return;
+    const api = desktopApi();
+    if (!api) return;
     const activeJobs = this.snapshot.jobs.filter((job) => !terminal(job.status));
     if (activeJobs.length === 0) return;
     await Promise.all(activeJobs.map(async (job) => {
       try {
         const response = await queryClient.fetchQuery({
           queryKey: ['job', job.jobId],
-          queryFn: () => requireApiData(window.tideseeker.api.getJob(job.jobId)),
+          queryFn: () => requireApiData(api.getJob(job.jobId)),
           staleTime: 0,
           retry: false,
         });
@@ -240,6 +270,7 @@ export class GlobalJobStore {
             details: null,
           });
         }
+        // Timeout and transient connection errors leave the job in flight; the next poll reconciles its state.
       }
     }));
     this.scheduleNextPoll();
@@ -263,6 +294,9 @@ export class GlobalJobStore {
         queryClient.invalidateQueries({ queryKey: ['latest-regime'] }),
       ]);
     }
+    if (job.job_type === 'BACKTEST' && job.status === 'SUCCEEDED' && previous && !terminal(previous.status)) {
+      void queryClient.invalidateQueries({ queryKey: ['backtests'] });
+    }
   }
 
   private updateJob(next: ManagedJob): void {
@@ -279,15 +313,17 @@ export class GlobalJobStore {
   private scheduleNextPoll(): void {
     const activeJobs = this.snapshot.jobs.filter((job) => !terminal(job.status));
     if (activeJobs.length === 0 || this.snapshot.engine.status !== 'READY') return;
-    const hasSync = activeJobs.some((job) => job.jobType === 'SYNC');
-    const interval = this.pollInterval(hasSync ? 500 : 1_000);
+    const hasBacktest = activeJobs.some((job) => job.jobType === 'BACKTEST');
+    const interval = this.pollInterval(hasBacktest ? 500 : 1_000);
     this.pollTimer = setTimeout(() => void this.pollOnce(), interval);
   }
 
   private async checkSyncConflict(): Promise<void> {
     if (!this.syncConflictBlocked || this.snapshot.engine.status !== 'READY') return;
+    const api = desktopApi();
+    if (!api) return;
     try {
-      const status = await requireApiData(window.tideseeker.api.getSystemStatus());
+      const status = await requireApiData(api.getSystemStatus());
       if (status.active_jobs_count === 0) {
         this.syncConflictBlocked = false;
         this.snapshot = {

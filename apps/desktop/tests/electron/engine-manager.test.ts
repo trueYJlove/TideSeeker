@@ -4,7 +4,7 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApiProxy } from '../../electron/api-proxy';
 import { attachQuitHandlers, EngineManager } from '../../electron/engine-manager';
-import type { QuitApp } from '../../electron/engine-manager';
+import type { QuitApp, QuitSignalSource } from '../../electron/engine-manager';
 
 class FakeChild extends EventEmitter {
   public readonly stdin = new PassThrough();
@@ -43,8 +43,19 @@ function makeApp() {
   };
 }
 
+function makeSignals() {
+  const listeners = new Map<'SIGINT' | 'SIGTERM', () => void>();
+  return {
+    source: {
+      once: (signal: 'SIGINT' | 'SIGTERM', listener: () => void) => listeners.set(signal, listener),
+    } as QuitSignalSource,
+    emit: (signal: 'SIGINT' | 'SIGTERM') => listeners.get(signal)?.(),
+  };
+}
+
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 describe('EngineManager', () => {
@@ -107,8 +118,9 @@ describe('EngineManager', () => {
     sendReady(child);
     await starting;
     const { app, emit } = makeApp();
+    const signals = makeSignals();
     const exit = vi.fn();
-    attachQuitHandlers(app, manager, exit);
+    attachQuitHandlers(app, manager, exit, signals.source);
     const preventDefault = vi.fn();
     emit('before-quit', { preventDefault });
     expect(preventDefault).toHaveBeenCalledOnce();
@@ -130,14 +142,48 @@ describe('EngineManager', () => {
     sendReady(child, 987);
     await starting;
     const { app, emit } = makeApp();
+    const signals = makeSignals();
     const exit = vi.fn();
-    attachQuitHandlers(app, manager, exit);
+    attachQuitHandlers(app, manager, exit, signals.source);
     emit('before-quit', { preventDefault: vi.fn() });
     await vi.advanceTimersByTimeAsync(2_000);
     expect(killTree).toHaveBeenCalledWith(321);
     expect(killTree).toHaveBeenCalledWith(987);
     expect(child.kill).toHaveBeenCalledWith('SIGKILL');
     expect(exit).toHaveBeenCalledWith(0);
+  });
+
+  it('handles SIGINT and SIGTERM through one idempotent graceful shutdown', async () => {
+    const { manager } = createManager();
+    const shutdown = vi.spyOn(manager, 'shutdown').mockResolvedValue();
+    const { app } = makeApp();
+    const signals = makeSignals();
+    const exit = vi.fn();
+    attachQuitHandlers(app, manager, exit, signals.source);
+
+    signals.emit('SIGINT');
+    signals.emit('SIGTERM');
+    expect(shutdown).toHaveBeenCalledOnce();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(exit).toHaveBeenCalledOnce();
+    expect(exit).toHaveBeenCalledWith(0);
+  });
+
+  it('records a bounded stderr tail and reports the child error code', async () => {
+    const { child, manager } = createManager();
+    const starting = manager.start();
+    sendReady(child);
+    await starting;
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    child.stderr.write(`start:${'x'.repeat(2_000)}`);
+    child.emit('error', Object.assign(new Error('spawn failed'), { code: 'ENOENT' }));
+
+    expect(manager.getLifecycleState().message).toContain('ENOENT');
+    expect(errorLog).toHaveBeenCalledWith('[TideSeeker] Engine process error', {
+      code: 'ENOENT', stderrTail: expect.stringMatching(/^x+$/),
+    });
+    const diagnostics = errorLog.mock.calls[0]?.[1] as { stderrTail: string };
+    expect(diagnostics.stderrTail).toHaveLength(1_024);
   });
 
   it('keeps the API token in main-process requests and passes error envelopes without exposing credentials', async () => {
@@ -148,7 +194,7 @@ describe('EngineManager', () => {
     const calls: Array<{ input: string; init?: RequestInit }> = [];
     const fetcher = vi.fn(async (input: string, init?: RequestInit) => {
       calls.push(init ? { input, init } : { input });
-      return { ok: true, json: async () => ({ status: 'ok' }) } as Response;
+      return { ok: true, text: async () => JSON.stringify({ status: 'ok' }) } as Response;
     });
     const proxy = createApiProxy(manager, fetcher);
     const result = await proxy.getSystemHealth();
@@ -162,8 +208,36 @@ describe('EngineManager', () => {
     const errorEnvelope = { error: { code: 'CONFLICT', message: '已有任务', details: null } };
     const errorProxy = createApiProxy(manager, async () => ({
       ok: false,
-      json: async () => errorEnvelope,
+      text: async () => JSON.stringify(errorEnvelope),
     } as Response));
     await expect(errorProxy.getDataCoverage()).resolves.toEqual(errorEnvelope);
+  });
+
+  it('uses the long timeout for expensive reads and maps deadline aborts separately', async () => {
+    const { child, manager } = createManager();
+    const starting = manager.start();
+    sendReady(child);
+    await starting;
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout');
+    const proxy = createApiProxy(manager, async () => ({ ok: true, text: async () => JSON.stringify({ items: [] }) } as Response));
+    await proxy.getDataCoverage();
+    await proxy.getBacktestNav('run-1', { benchmark: '000300.SH' });
+    expect(timeoutSpy).toHaveBeenNthCalledWith(1, 60_000);
+    expect(timeoutSpy).toHaveBeenNthCalledWith(2, 60_000);
+
+    const timeoutProxy = createApiProxy(manager, async () => {
+      throw new DOMException('deadline elapsed', 'TimeoutError');
+    });
+    await expect(timeoutProxy.runScreening({ strategy_id: 'a_share_regime_v1', trade_date: '2025-01-02' }))
+      .resolves.toMatchObject({ error: { code: 'ENGINE_TIMEOUT' } });
+  });
+
+  it('returns API_ERROR for malformed JSON instead of treating it as engine unavailability', async () => {
+    const { child, manager } = createManager();
+    const starting = manager.start();
+    sendReady(child);
+    await starting;
+    const proxy = createApiProxy(manager, async () => ({ ok: true, text: async () => '{not-json' } as Response));
+    await expect(proxy.getSystemHealth()).resolves.toMatchObject({ error: { code: 'API_ERROR' } });
   });
 });

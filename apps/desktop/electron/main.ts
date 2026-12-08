@@ -10,10 +10,11 @@ if (!hasSingleInstance) {
   app.quit();
 } else {
   const appRoot = resolve(app.getAppPath());
-  const repoRoot = process.env.TIDESEEKER_REPO_ROOT ?? resolve(appRoot, '../..');
+  const repoRoot = app.isPackaged
+    ? process.env.TIDESEEKER_REPO_ROOT ?? process.resourcesPath
+    : process.env.TIDESEEKER_REPO_ROOT ?? resolve(appRoot, '../..');
   const engine = new EngineManager({ repoRoot });
   let mainWindow: BrowserWindow | null = null;
-  let removeIpcHandlers: (() => void) | null = null;
 
   const rendererUrl = process.env.ELECTRON_RENDERER_URL;
   const rendererOrigin = rendererUrl ? new URL(rendererUrl).origin : null;
@@ -30,8 +31,8 @@ if (!hasSingleInstance) {
       ? `${rendererOrigin} ${rendererOrigin.replace(/^http/, 'ws')}`
       : '';
     const policy = app.isPackaged
-      ? "default-src 'self'; script-src 'self'; connect-src 'none'"
-      : `default-src 'self'; script-src 'self'${rendererOrigin ? ` ${rendererOrigin}` : ''}; style-src 'self'${rendererOrigin ? ` ${rendererOrigin}` : ''}; connect-src 'self'${developmentSources ? ` ${developmentSources}` : ''}`;
+      ? "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'none'; object-src 'none'; frame-ancestors 'none'"
+      : `default-src 'self'; script-src 'self' 'unsafe-inline'${rendererOrigin ? ` ${rendererOrigin}` : ''}; style-src 'self' 'unsafe-inline'${rendererOrigin ? ` ${rendererOrigin}` : ''}; img-src 'self' data: blob:; connect-src 'self'${developmentSources ? ` ${developmentSources}` : ''}; object-src 'none'; frame-ancestors 'none'`;
 
     session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
       const headers = { ...details.responseHeaders };
@@ -64,9 +65,24 @@ if (!hasSingleInstance) {
     const initialUrl = !app.isPackaged && rendererUrl
       ? rendererUrl
       : pathToFileURL(productionHtml).href;
-    window.webContents.on('will-navigate', (event, targetUrl) => {
-      if (targetUrl !== initialUrl) event.preventDefault();
-    });
+    const normalizedInitialUrl = new URL(initialUrl).href;
+    const isAllowedNavigation = (targetUrl: string): boolean => {
+      try {
+        const target = new URL(targetUrl);
+        if (!app.isPackaged && rendererOrigin) {
+          return (target.protocol === 'http:' || target.protocol === 'https:')
+            && target.origin === rendererOrigin;
+        }
+        return target.href === normalizedInitialUrl;
+      } catch {
+        return false;
+      }
+    };
+    const blockUntrustedNavigation = (event: { preventDefault(): void }, targetUrl: string) => {
+      if (!isAllowedNavigation(targetUrl)) event.preventDefault();
+    };
+    window.webContents.on('will-navigate', blockUntrustedNavigation);
+    window.webContents.on('will-redirect', blockUntrustedNavigation);
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     window.once('ready-to-show', () => window.show());
     window.on('closed', () => {
@@ -85,12 +101,9 @@ if (!hasSingleInstance) {
       return;
     }
     mainWindow = createWindow();
-    removeIpcHandlers?.();
-    removeIpcHandlers = registerIpcBridge(engine, () => mainWindow);
   }
 
   attachQuitHandlers(app, engine, (code) => {
-    removeIpcHandlers?.();
     app.exit(code);
   });
 
@@ -98,9 +111,11 @@ if (!hasSingleInstance) {
   app.on('activate', () => openMainWindow());
   app.whenReady().then(async () => {
     applyContentSecurityPolicy();
+    registerIpcBridge(engine, () => mainWindow);
     openMainWindow();
     await engine.start();
-  }).catch(() => {
+  }).catch((error: unknown) => {
+    console.error('[TideSeeker] Desktop startup failed.', error);
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
   });
 }

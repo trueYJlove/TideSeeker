@@ -1,20 +1,17 @@
-import { useEffect, useId, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import * as echarts from 'echarts';
 import type { ECharts, EChartsOption } from 'echarts';
 
 /** Owns one ECharts instance and its resize/listener lifecycle. */
-export function useECharts(option: EChartsOption | null): React.RefObject<HTMLDivElement | null> {
-  const elementRef = useRef<HTMLDivElement>(null);
+export function useECharts(option: EChartsOption | null): React.RefCallback<HTMLDivElement> {
+  const [element, setElement] = useState<HTMLDivElement | null>(null);
   const chartRef = useRef<ECharts | null>(null);
-  const groupId = `tideseeker-chart-${useId().replaceAll(':', '')}`;
+  const elementRef = useCallback((node: HTMLDivElement | null) => setElement(node), []);
 
   useEffect(() => {
-    const element = elementRef.current;
     if (!element) return undefined;
 
     const chart = echarts.init(element, undefined, { renderer: 'canvas' });
-    chart.group = groupId;
-    echarts.connect(groupId);
     chartRef.current = chart;
 
     let frame = 0;
@@ -35,16 +32,15 @@ export function useECharts(option: EChartsOption | null): React.RefObject<HTMLDi
       if (frame) cancelAnimationFrame(frame);
       observer?.disconnect();
       window.removeEventListener('resize', scheduleResize);
-      echarts.disconnect(groupId);
       chart.dispose();
       if (chartRef.current === chart) chartRef.current = null;
     };
-  }, [groupId]);
+  }, [element]);
 
   useEffect(() => {
     if (!option || !chartRef.current || chartRef.current.isDisposed()) return;
     chartRef.current.setOption(option, { notMerge: true, lazyUpdate: true });
-  }, [option]);
+  }, [element, option]);
 
   return elementRef;
 }

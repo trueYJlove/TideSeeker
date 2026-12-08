@@ -4,6 +4,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { components } from '../../src/shared/api-types';
 import { TodayDashboardPage } from '../../src/renderer/pages/TodayDashboard';
 
+const jobStoreState = vi.hoisted(() => ({ status: 'READY' as 'STARTING' | 'READY' }));
+
+vi.mock('../../src/renderer/lib/job-store', () => ({
+  useJobStore: () => ({ engine: { status: jobStoreState.status, message: null }, jobs: [] }),
+}));
+
 vi.mock('../../src/renderer/lib/useECharts', async () => {
   const React = await import('react');
   return { useECharts: () => React.useRef<HTMLDivElement>(null) };
@@ -62,7 +68,7 @@ function renderDashboard(api = defaultApi()) {
     value: { api, engine: { getLifecycleState: vi.fn(), restart: vi.fn(), onLifecycleChange: vi.fn(() => () => {}) } },
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0, staleTime: 0 } } });
-  return { ...render(<QueryClientProvider client={client}><TodayDashboardPage /></QueryClientProvider>), api };
+  return { ...render(<QueryClientProvider client={client}><TodayDashboardPage /></QueryClientProvider>), api, client };
 }
 
 async function generateScreening() {
@@ -73,6 +79,7 @@ async function generateScreening() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  jobStoreState.status = 'READY';
   Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
 });
 afterEach(() => cleanup());
@@ -83,6 +90,41 @@ describe('TodayDashboard', () => {
     expect(await screen.findByText('暂无已确认的市场状态')).toBeTruthy();
     expect(screen.getByText(/顶部栏的“增量同步”/)).toBeTruthy();
     expect(screen.getByLabelText('目标交易日')).toHaveProperty('value', '2025-06-30');
+  });
+
+  it('holds all dashboard queries until the engine becomes READY', async () => {
+    const api = defaultApi();
+    api.runScreening.mockResolvedValue({ data: makeRun('ok', 42) } as never);
+    jobStoreState.status = 'STARTING';
+    const view = renderDashboard(api);
+
+    expect(api.getSystemStatus).not.toHaveBeenCalled();
+    expect(api.getLatestRegime).not.toHaveBeenCalled();
+    expect(api.listStrategies).not.toHaveBeenCalled();
+    expect(api.listScreeningSnapshots).not.toHaveBeenCalled();
+    expect(api.getScreeningSnapshot).not.toHaveBeenCalled();
+
+    jobStoreState.status = 'READY';
+    view.rerender(<QueryClientProvider client={view.client}><TodayDashboardPage /></QueryClientProvider>);
+    await waitFor(() => {
+      expect(api.getSystemStatus).toHaveBeenCalledOnce();
+      expect(api.getLatestRegime).toHaveBeenCalledOnce();
+      expect(api.listStrategies).toHaveBeenCalledOnce();
+      expect(api.listScreeningSnapshots).toHaveBeenCalledOnce();
+    });
+    await generateScreening();
+    await waitFor(() => expect(api.getScreeningSnapshot).toHaveBeenCalledWith(42));
+  });
+
+  it('refreshes saved snapshots after a screening request times out', async () => {
+    const api = defaultApi();
+    api.runScreening.mockResolvedValue({ error: { code: 'ENGINE_TIMEOUT', message: '超时', details: null } } as never);
+    const view = renderDashboard(api);
+    const invalidate = vi.spyOn(view.client, 'invalidateQueries');
+
+    await generateScreening();
+    expect(await screen.findByText('请求超时 · 可稍后重试')).toBeTruthy();
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['screening-snapshots', 'a_share_regime_v1'] });
   });
 
   it('shows the no_regime boundary and offers a manual-override path', async () => {

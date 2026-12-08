@@ -357,11 +357,7 @@ export function BacktestLabPage() {
   });
   const nav = useQuery({
     queryKey: ['backtest', selectedRunId, 'nav', benchmark],
-    queryFn: async () => {
-      const full = await requireApiData(window.tideseeker.api.getBacktestNav(selectedRunId ?? '', { benchmark }));
-      if (full.total <= 1000) return full;
-      return requireApiData(window.tideseeker.api.getBacktestNav(selectedRunId ?? '', { benchmark, downsample: 1000 }));
-    },
+    queryFn: () => requireApiData(window.tideseeker.api.getBacktestNav(selectedRunId ?? '', { benchmark, downsample: 1000 })),
     enabled: ready && Boolean(selectedRunId),
     retry: false,
   });
@@ -510,7 +506,15 @@ export function BacktestLabPage() {
 
               <section className="rounded-2xl border border-line bg-white p-5" aria-labelledby="nav-title">
                 <div className="flex flex-wrap items-start justify-between gap-4"><div><div className="flex items-center gap-2"><BarChart3 size={16} className="text-tide" /><h3 className="text-sm font-semibold" id="nav-title">策略净值、基准与市场状态</h3></div><p className="mt-1 text-[11px] text-muted">执行日净值、信号日状态与回撤联动展示</p></div>{hasDownsample && <span className="rounded-full bg-amber-50 px-3 py-1.5 text-[10px] font-medium text-warning">已降采样，极短状态切换可能合并</span>}</div>
-                <div className="mt-2 flex flex-wrap gap-4 text-[10px] text-muted"><span className="flex items-center gap-1.5"><i className="size-2 rounded-full bg-tide" />策略净值</span><span className="flex items-center gap-1.5"><i className="size-2 rounded-full bg-slate-400" />{benchmark === '000300.SH' ? '沪深 300' : '中证 1000'}</span><span className="flex items-center gap-1.5"><i className="size-2 rounded-full bg-rose-300" />趋势态</span><span className="flex items-center gap-1.5"><i className="size-2 rounded-full bg-amber-300" />震荡态</span><span className="flex items-center gap-1.5"><i className="size-2 rounded-full bg-emerald-300" />防御态</span></div>
+                <div className="mt-2 flex flex-wrap gap-x-4 gap-y-2 text-[10px] text-muted">
+                  <span className="flex items-center gap-1.5"><i className="size-2 rounded-full bg-tide" />策略净值</span>
+                  <span className="flex items-center gap-1.5"><i className="size-2 rounded-full bg-slate-400" />{benchmark === '000300.SH' ? '沪深 300' : '中证 1000'}</span>
+                  <span className="flex items-center gap-1.5"><i className="size-2 rounded-full bg-rose-600" />大盘趋势</span>
+                  <span className="flex items-center gap-1.5"><i className="size-2 rounded-full bg-orange-500" />小盘趋势</span>
+                  <span className="flex items-center gap-1.5"><i className="size-2 rounded-full bg-amber-500" />大盘震荡</span>
+                  <span className="flex items-center gap-1.5"><i className="size-2 rounded-full bg-teal-600" />小盘震荡</span>
+                  <span className="flex items-center gap-1.5"><i className="size-2 rounded-full bg-emerald-600" />风险防御</span>
+                </div>
                 {nav.isLoading ? <LoadingPanel label="读取净值序列…" /> : nav.error ? <div className="mt-4"><ErrorBanner error={navError} /></div> : navItems.length === 0 || chartIsEmpty ? <div className="mt-4 flex min-h-[350px] items-center justify-center rounded-xl bg-slate-50 text-sm text-muted">当前回测没有可绘制的净值点</div> : <div className="mt-2 h-[360px] w-full" ref={navRef} role="img" aria-label="策略净值、基准净值、市场状态带与回撤图" />}
                 <p className="mt-1 text-[10px] text-muted">状态值来自对应信号日收盘；净值按执行日展示。空仓及缺失基准数据以断线表示。</p>
               </section>

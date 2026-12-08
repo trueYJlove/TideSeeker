@@ -64,6 +64,7 @@ export class EngineManager extends EventEmitter {
   private readonly startupTimeoutMs: number;
   private readonly shutdownTimeoutMs: number;
   private readonly platform: NodeJS.Platform;
+  private stderrTail = '';
 
   public constructor(private readonly options: EngineManagerOptions) {
     super();
@@ -196,7 +197,15 @@ export class EngineManager extends EventEmitter {
 
   private attachChild(child: ChildProcessWithoutNullStreams): void {
     let handshakeAccepted = false;
+    let stdoutReaderClosed = false;
     const stdout = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    const closeHandshakeReader = () => {
+      if (stdoutReaderClosed) return;
+      stdoutReaderClosed = true;
+      stdout.close();
+      child.stdout.resume();
+    };
+    this.stderrTail = '';
     stdout.on('line', (line) => {
       if (handshakeAccepted) return;
       const ready = this.parseReadyLine(line);
@@ -206,6 +215,7 @@ export class EngineManager extends EventEmitter {
         return;
       }
       handshakeAccepted = true;
+      closeHandshakeReader();
       this.connection = {
         host: ready.host,
         port: ready.port,
@@ -217,22 +227,28 @@ export class EngineManager extends EventEmitter {
       this.finishStart();
     });
 
-    // Keep both OS pipes drained for the full process lifetime.
-    child.stdout.on('data', () => undefined);
-    child.stderr.on('data', () => undefined);
-    child.once('error', () => {
+    // Keep stderr drained while retaining a bounded tail for local diagnostics.
+    child.stderr.on('data', (chunk: Buffer | string) => {
+      this.stderrTail = `${this.stderrTail}${chunk.toString()}`.slice(-1_024);
+    });
+    child.once('error', (error: NodeJS.ErrnoException) => {
       if (this.child !== child) return;
+      const errorCode = typeof error.code === 'string' ? error.code : 'UNKNOWN';
+      console.error('[TideSeeker] Engine process error', {
+        code: errorCode,
+        stderrTail: this.stderrTail,
+      });
       this.connection = null;
       this.readyPid = null;
       this.clearStartupTimer();
       this.setLifecycle({
         status: 'FAILED',
-        message: '引擎进程发生错误。请检查本机工作区日志后重试。',
+        message: `引擎进程发生错误（${errorCode}）。请检查本机工作区日志后重试。`,
       });
       this.finishStart();
     });
     child.once('exit', () => {
-      stdout.close();
+      closeHandshakeReader();
       if (this.child !== child) return;
       const wasStopping = this.lifecycle.status === 'STOPPING';
       this.child = null;
@@ -353,17 +369,27 @@ export interface QuitApp {
   quit(): void;
 }
 
+export interface QuitSignalSource {
+  once(event: 'SIGINT' | 'SIGTERM', listener: () => void): unknown;
+}
+
 export function attachQuitHandlers(
   app: QuitApp,
   engine: EngineManager,
   exit: (code: number) => void,
+  signals: QuitSignalSource = process,
 ): void {
   let isQuitting = false;
-  app.on('window-all-closed', () => app.quit());
-  app.on('before-quit', (event) => {
-    event.preventDefault();
+  const beginQuit = () => {
     if (isQuitting) return;
     isQuitting = true;
     void engine.shutdown(SHUTDOWN_TIMEOUT_MS).finally(() => exit(0));
+  };
+  app.on('window-all-closed', () => app.quit());
+  app.on('before-quit', (event) => {
+    event.preventDefault();
+    beginQuit();
   });
+  signals.once('SIGINT', beginQuit);
+  signals.once('SIGTERM', beginQuit);
 }
