@@ -38,7 +38,11 @@ export function useECharts(option: EChartsOption | null): React.RefCallback<HTML
   }, [element]);
 
   useEffect(() => {
-    if (!option || !chartRef.current || chartRef.current.isDisposed()) return;
+    if (!chartRef.current || chartRef.current.isDisposed()) return;
+    if (option === null) {
+      chartRef.current.clear();
+      return;
+    }
     chartRef.current.setOption(option, { notMerge: true, lazyUpdate: true });
   }, [element, option]);
 

@@ -287,12 +287,18 @@ export class GlobalJobStore {
         details: null,
       });
     }
-    if (job.job_type === 'SYNC' && job.status === 'SUCCEEDED' && previous && !terminal(previous.status)) {
-      void Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['system-status'] }),
-        queryClient.invalidateQueries({ queryKey: ['data-coverage'] }),
-        queryClient.invalidateQueries({ queryKey: ['latest-regime'] }),
-      ]);
+    if (job.job_type === 'SYNC' && terminal(job.status) && (!previous || !terminal(previous.status))) {
+      const invalidations = [queryClient.invalidateQueries({ queryKey: ['data-sync-runs'] })];
+      if (job.status === 'SUCCEEDED') {
+        invalidations.push(
+          queryClient.invalidateQueries({ queryKey: ['system-status'] }),
+          queryClient.invalidateQueries({ queryKey: ['data-coverage'] }),
+          queryClient.invalidateQueries({ queryKey: ['latest-regime'] }),
+          queryClient.invalidateQueries({ queryKey: ['stock-bars'] }),
+          queryClient.invalidateQueries({ queryKey: ['stock-attribution'] }),
+        );
+      }
+      void Promise.all(invalidations);
     }
     if (job.job_type === 'BACKTEST' && job.status === 'SUCCEEDED' && previous && !terminal(previous.status)) {
       void queryClient.invalidateQueries({ queryKey: ['backtests'] });

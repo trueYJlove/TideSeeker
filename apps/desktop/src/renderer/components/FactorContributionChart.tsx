@@ -1,0 +1,96 @@
+import { useMemo } from 'react';
+import type { EChartsOption } from 'echarts';
+import type { components } from '../../shared/api-types';
+import { formatNullableNumber } from '../../shared/formatters';
+import { escapeHtml } from '../lib/chart-theme';
+import { useECharts } from '../lib/useECharts';
+
+type Contribution = components['schemas']['FactorContributionItem'];
+
+function finiteNumber(value: number | null | undefined): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+export function FactorContributionChart({ items }: { items: Contribution[] }) {
+  const validItems = items.filter((item) => item.factor_id.trim().length > 0);
+  const maxMagnitude = Math.max(
+    0.01,
+    ...validItems.map((item) => Math.abs(finiteNumber(item.excess_contribution) ?? 0)),
+  );
+  const chartOption = useMemo<EChartsOption>(() => ({
+    animation: false,
+    grid: { left: 142, right: 24, top: 14, bottom: 28 },
+    tooltip: {
+      trigger: 'axis',
+      axisPointer: { type: 'shadow' },
+      formatter: (input: unknown) => {
+        const params = Array.isArray(input)
+          ? input as Array<{ axisValue?: unknown; dataIndex?: unknown }>
+          : [];
+        const first = params[0];
+        const index = typeof first?.dataIndex === 'number' ? first.dataIndex : -1;
+        const item = validItems[index]
+          ?? validItems.find((candidate) => candidate.factor_id === String(first?.axisValue ?? ''));
+        if (!item) return '';
+        return [
+          `<strong>${escapeHtml(item.factor_id)}</strong>`,
+          `相对中位数超额贡献：${formatNullableNumber(item.excess_contribution, 3)}`,
+          `原始值：${formatNullableNumber(item.raw_value, 4)}`,
+          `截面分位：${item.percentile === null ? '—' : `${formatNullableNumber(item.percentile, 1)}%`}`,
+          `绝对加权分：${formatNullableNumber(item.contribution, 3)}`,
+        ].join('<br/>');
+      },
+    },
+    xAxis: {
+      type: 'value',
+      min: -maxMagnitude * 1.1,
+      max: maxMagnitude * 1.1,
+      axisLabel: { color: '#66777c' },
+      splitLine: { lineStyle: { color: '#edf1ef' } },
+    },
+    yAxis: {
+      type: 'category',
+      data: validItems.map((item) => item.factor_id),
+      inverse: true,
+      axisLabel: { color: '#405257', width: 128, overflow: 'truncate' },
+      axisLine: { lineStyle: { color: '#dce5e1' } },
+    },
+    series: [{
+      name: '相对中位数超额贡献',
+      type: 'bar',
+      barMaxWidth: 24,
+      data: validItems.map((item) => {
+        const value = finiteNumber(item.excess_contribution);
+        return {
+          value,
+          itemStyle: {
+            color: value === null ? '#aebbb8' : value >= 0 ? '#c2414b' : '#16815d',
+            borderRadius: value !== null && value < 0 ? [4, 0, 0, 4] : [0, 4, 4, 0],
+          },
+        };
+      }),
+      markLine: {
+        silent: true,
+        symbol: 'none',
+        lineStyle: { color: '#718187', type: 'dashed' },
+        data: [{ xAxis: 0 }],
+      },
+    }],
+  }), [maxMagnitude, validItems]);
+  const chartRef = useECharts(validItems.length > 0 ? chartOption : null);
+
+  if (validItems.length === 0) {
+    return (
+      <div className="flex min-h-48 items-center justify-center rounded-xl border border-dashed border-line bg-slate-50 px-5 text-center text-sm text-muted" role="status">
+        当前快照没有可用的因子归因数据。
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <div className="h-[300px] w-full" ref={chartRef} role="img" aria-label="相对中位数超额贡献双向条形图" />
+      <p className="mt-2 text-[11px] text-muted">正值高于截面中位数，红色表示正贡献；负值低于中位数，绿色表示负贡献。悬停查看原始值、分位与绝对加权分。</p>
+    </div>
+  );
+}

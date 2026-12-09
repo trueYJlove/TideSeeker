@@ -8,6 +8,8 @@ import type { EChartsOption } from 'echarts';
 import { ApiRequestError, requireApiData } from '../../lib/api-client';
 import { jobStore, useJobStore } from '../../lib/job-store';
 import { useECharts } from '../../lib/useECharts';
+import { escapeHtml } from '../../lib/chart-theme';
+import type { StockContext } from '../../lib/navigation';
 import { ErrorBanner } from '../../components/ErrorBanner';
 import { buildNavChartOption, chartHasFiniteNav } from './chart-utils';
 
@@ -175,7 +177,7 @@ function QuantilePanel({ runId, onArtifactMissing }: { runId: string; onArtifact
       const params = Array.isArray(input) ? input as Array<{ axisValue?: unknown; data?: unknown }> : [];
       const first = params[0];
       const raw = typeof first?.data === 'number' && Number.isFinite(first.data) ? first.data : null;
-      return `${String(first?.axisValue ?? '')}<br/>超额收益：${formatPercent(raw)}`;
+      return `${escapeHtml(first?.axisValue ?? '')}<br/>超额收益：${formatPercent(raw)}`;
     } },
     xAxis: { type: 'category', data: ordered.map((row) => `Q${row.quantile}`), axisLine: { lineStyle: { color: '#dce5e1' } }, axisLabel: { color: '#66777c' } },
     yAxis: { type: 'value', axisLabel: { color: '#66777c', formatter: (value: number) => `${formatNullableNumber(value * 100, 1)}%` }, splitLine: { lineStyle: { color: '#edf1ef' } } },
@@ -227,7 +229,12 @@ function QuantileTableRow({ row }: { row: QuantileRow }) {
   return <tr className="border-t border-line/70"><td className="px-3 py-2.5 font-semibold">Q{row.quantile}</td><td className="px-3 py-2.5">{formatNullableNumber(row.observations, 0)}</td><td className={`px-3 py-2.5 ${changeTone(row.mean_return)}`}>{formatPercent(row.mean_return)}</td><td className={`px-3 py-2.5 ${changeTone(row.mean_excess_return)}`}>{formatPercent(row.mean_excess_return)}</td><td className="px-3 py-2.5">{formatPercent(row.win_rate)}</td><td className="px-3 py-2.5">{formatNullableNumber(row.profit_loss_ratio, 2)}</td></tr>;
 }
 
-function TradesPanel({ runId, onArtifactMissing }: { runId: string; onArtifactMissing: () => void }) {
+function TradesPanel({ runId, strategyId, onArtifactMissing, onOpenStock }: {
+  runId: string;
+  strategyId: string | null;
+  onArtifactMissing: () => void;
+  onOpenStock?: (context: StockContext) => void;
+}) {
   const [codeInput, setCodeInput] = useState('');
   const [code, setCode] = useState('');
   const [side, setSide] = useState<'' | 'BUY' | 'SELL'>('');
@@ -265,7 +272,7 @@ function TradesPanel({ runId, onArtifactMissing }: { runId: string; onArtifactMi
           <div className="mt-4 max-h-[420px] overflow-auto rounded-xl border border-line">
             <table className="min-w-[1120px] w-full text-left text-[11px]">
               <thead className="sticky top-0 bg-slate-50 text-[10px] uppercase tracking-wide text-muted"><tr>{['成交日', '信号日', '代码', '名称', '方向', '原因', '排名', '原始开盘', '成交价格', '成交金额', '佣金', '印花税', '现金变动'].map((label) => <th className="px-3 py-2.5" key={label}>{label}</th>)}</tr></thead>
-              <tbody>{(result?.items ?? []).map((trade) => <TradeTableRow key={`${trade.trade_date}-${trade.ts_code}-${trade.side}-${trade.reason}`} trade={trade} />)}</tbody>
+              <tbody>{(result?.items ?? []).map((trade) => <TradeTableRow key={`${trade.trade_date}-${trade.ts_code}-${trade.side}-${trade.reason}`} trade={trade} strategyId={strategyId} {...(onOpenStock ? { onOpenStock } : {})} />)}</tbody>
             </table>
             {(result?.items.length ?? 0) === 0 && <div className="px-4 py-8 text-center text-sm text-muted">没有符合条件的成交记录</div>}
           </div>
@@ -276,9 +283,13 @@ function TradesPanel({ runId, onArtifactMissing }: { runId: string; onArtifactMi
   );
 }
 
-function TradeTableRow({ trade }: { trade: BacktestTrade }) {
+function TradeTableRow({ trade, strategyId, onOpenStock }: {
+  trade: BacktestTrade;
+  strategyId: string | null;
+  onOpenStock?: (context: StockContext) => void;
+}) {
   const numeric = (value: number | null) => formatNullableNumber(value, 2);
-  return <tr className="border-t border-line/70 hover:bg-slate-50/80"><td className="whitespace-nowrap px-3 py-2.5">{trade.trade_date}</td><td className="whitespace-nowrap px-3 py-2.5 text-muted">{trade.signal_date}</td><td className="whitespace-nowrap px-3 py-2.5 font-medium">{trade.ts_code}</td><td className="whitespace-nowrap px-3 py-2.5">{trade.name ?? '—'}</td><td className={`px-3 py-2.5 font-semibold ${trade.side === 'BUY' ? 'text-rise' : 'text-fall'}`}>{trade.side === 'BUY' ? '买入' : '卖出'}</td><td className="whitespace-nowrap px-3 py-2.5">{trade.reason}</td><td className="px-3 py-2.5">{formatNullableNumber(trade.rank_no, 0)}</td><td className="px-3 py-2.5">{numeric(trade.raw_open)}</td><td className="px-3 py-2.5">{numeric(trade.fill_price)}</td><td className="px-3 py-2.5">{numeric(trade.gross_value)}</td><td className="px-3 py-2.5">{numeric(trade.commission)}</td><td className="px-3 py-2.5">{numeric(trade.stamp_duty)}</td><td className={`px-3 py-2.5 ${changeTone(trade.cash_change)}`}>{numeric(trade.cash_change)}</td></tr>;
+  return <tr className="border-t border-line/70 hover:bg-slate-50/80"><td className="whitespace-nowrap px-3 py-2.5">{trade.trade_date}</td><td className="whitespace-nowrap px-3 py-2.5 text-muted">{trade.signal_date ?? '—'}</td><td className="whitespace-nowrap px-3 py-2.5 font-medium"><button className="cursor-pointer rounded font-mono text-tide underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-tide" type="button" onClick={() => onOpenStock?.({ tsCode: trade.ts_code, ...(strategyId ? { strategyId } : {}), ...(trade.signal_date ? { tradeDate: trade.signal_date } : {}), source: 'backtest', returnTo: 'backtest' })}>{trade.ts_code}</button></td><td className="whitespace-nowrap px-3 py-2.5">{trade.name ?? '—'}</td><td className={`px-3 py-2.5 font-semibold ${trade.side === 'BUY' ? 'text-rise' : 'text-fall'}`}>{trade.side === 'BUY' ? '买入' : '卖出'}</td><td className="whitespace-nowrap px-3 py-2.5">{trade.reason}</td><td className="px-3 py-2.5">{formatNullableNumber(trade.rank_no, 0)}</td><td className="px-3 py-2.5">{numeric(trade.raw_open)}</td><td className="px-3 py-2.5">{numeric(trade.fill_price)}</td><td className="px-3 py-2.5">{numeric(trade.gross_value)}</td><td className="px-3 py-2.5">{numeric(trade.commission)}</td><td className="px-3 py-2.5">{numeric(trade.stamp_duty)}</td><td className={`px-3 py-2.5 ${changeTone(trade.cash_change)}`}>{numeric(trade.cash_change)}</td></tr>;
 }
 
 function Pagination({ total, offset, onChange }: { total: number; offset: number; onChange: (value: number) => void }) {
@@ -287,7 +298,15 @@ function Pagination({ total, offset, onChange }: { total: number; offset: number
   return <div className="mt-3 flex items-center justify-between text-[11px] text-muted"><span>{formatNullableNumber(start, 0)}–{formatNullableNumber(end, 0)} / {formatNullableNumber(total, 0)}</span><div className="flex gap-1"><button className="icon-button" type="button" aria-label="上一页" disabled={offset <= 0} onClick={() => onChange(Math.max(0, offset - PAGE_SIZE))}><ChevronLeft size={16} /></button><button className="icon-button" type="button" aria-label="下一页" disabled={offset + PAGE_SIZE >= total} onClick={() => onChange(offset + PAGE_SIZE)}><ChevronRight size={16} /></button></div></div>;
 }
 
-export function BacktestLabPage() {
+export function BacktestLabPage({
+  selectedRunId: controlledSelectedRunId,
+  onSelectedRunIdChange,
+  onOpenStock,
+}: {
+  selectedRunId?: string | null;
+  onSelectedRunIdChange?: (runId: string | null) => void;
+  onOpenStock?: (context: StockContext) => void;
+} = {}) {
   const { engine, jobs } = useJobStore();
   const queryClient = useQueryClient();
   const ready = engine.status === 'READY';
@@ -305,7 +324,12 @@ export function BacktestLabPage() {
   const [booleans, setBooleans] = useState<Record<BooleanSetting, '' | 'true' | 'false'>>({ rebalance_on_regime_change: '', lot_size_100: '' });
   const [historyStrategy, setHistoryStrategy] = useState('');
   const [historyOffset, setHistoryOffset] = useState(0);
-  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [localSelectedRunId, setLocalSelectedRunId] = useState<string | null>(null);
+  const selectedRunId = controlledSelectedRunId === undefined ? localSelectedRunId : controlledSelectedRunId;
+  const setSelectedRunId = useCallback((runId: string | null) => {
+    if (controlledSelectedRunId === undefined) setLocalSelectedRunId(runId);
+    onSelectedRunIdChange?.(runId);
+  }, [controlledSelectedRunId, onSelectedRunIdChange]);
   const [trackedBacktestJobId, setTrackedBacktestJobId] = useState<string | null>(null);
   const [benchmark, setBenchmark] = useState<'000300.SH' | '000985.CSI'>('000300.SH');
   const didPrefillDates = useRef(false);
@@ -337,7 +361,7 @@ export function BacktestLabPage() {
 
   useEffect(() => {
     if (!selectedRunId && runs[0]) setSelectedRunId(runs[0].run_id);
-  }, [runs, selectedRunId]);
+  }, [runs, selectedRunId, setSelectedRunId]);
 
   useEffect(() => {
     if (!activeJob || activeJob.status !== 'SUCCEEDED') return;
@@ -347,7 +371,7 @@ export function BacktestLabPage() {
       setTrackedBacktestJobId(null);
       void queryClient.invalidateQueries({ queryKey: ['backtests'] });
     }
-  }, [activeJob, queryClient]);
+  }, [activeJob, queryClient, setSelectedRunId]);
 
   const detail = useQuery({
     queryKey: ['backtest', selectedRunId, 'detail'],
@@ -520,8 +544,13 @@ export function BacktestLabPage() {
                 <p className="mt-1 text-[10px] text-muted">状态值来自对应信号日收盘；净值按执行日展示。空仓及缺失基准数据以断线表示。</p>
               </section>
 
-              <QuantilePanel runId={selectedRunId} onArtifactMissing={onArtifactMissing} />
-              <TradesPanel runId={selectedRunId} onArtifactMissing={onArtifactMissing} />
+              <QuantilePanel runId={detail.data.run_id} onArtifactMissing={onArtifactMissing} />
+              <TradesPanel
+                runId={detail.data.run_id}
+                strategyId={detail.data.strategy_id}
+                onArtifactMissing={onArtifactMissing}
+                {...(onOpenStock ? { onOpenStock } : {})}
+              />
             </>
           ) : detail.error ? <ErrorBanner error={detailError} /> : <LoadingPanel label="等待回测详情…" />}
         </section>

@@ -1,25 +1,54 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Activity, BarChart3, BriefcaseBusiness, ChartNoAxesCombined, ChevronRight, CircleUserRound, Compass, Database, Waves } from 'lucide-react';
 import { JobProgressBar } from './components/JobProgressBar';
 import { TopStatusBar } from './components/TopStatusBar';
 import { BacktestLabPage } from './pages/BacktestLab';
 import { TodayDashboardPage } from './pages/TodayDashboard';
-
-type Page = 'backtest' | 'today';
+import { StockDetailPage } from './pages/StockDetail';
+import { JournalDataCenterPage } from './pages/JournalDataCenter';
+import type { JournalDraft, JournalTab, Page, StockContext } from './lib/navigation';
 
 const enabledNavigation: Array<{ id: Page; label: string; icon: typeof BarChart3 }> = [
   { id: 'backtest', label: '风格回测实验室', icon: ChartNoAxesCombined },
   { id: 'today', label: '今日决策看板', icon: Compass },
+  { id: 'stock', label: '个股归因详情', icon: Activity },
+  { id: 'journal', label: '交易复盘与数据中心', icon: Database },
 ];
 
 const disabledNavigation = [
-  { label: '个股归因详情', icon: Activity },
   { label: '策略工坊', icon: BriefcaseBusiness },
-  { label: '交易复盘与数据中心', icon: Database },
 ];
 
 export function App() {
   const [activePage, setActivePage] = useState<Page>('backtest');
+  const [stockContext, setStockContext] = useState<StockContext | null>(null);
+  const [journalDraft, setJournalDraft] = useState<JournalDraft | null>(null);
+  const [journalTab, setJournalTab] = useState<JournalTab>('trades');
+  const [selectedSnapshotId, setSelectedSnapshotId] = useState<number | null>(null);
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const navigationGuardRef = useRef<((target: Page) => boolean) | null>(null);
+
+  const mayNavigate = (target: Page) => navigationGuardRef.current?.(target) ?? true;
+  const navigate = (target: Page) => {
+    if (!mayNavigate(target)) return;
+    setActivePage(target);
+  };
+  const openStock = (context: StockContext) => {
+    if (!mayNavigate('stock')) return;
+    setStockContext(context);
+    setActivePage('stock');
+  };
+  const openJournalDraft = (draft: JournalDraft) => {
+    if (!mayNavigate('journal')) return;
+    setJournalTab('trades');
+    setJournalDraft(draft);
+    setActivePage('journal');
+  };
+  const openDataCenter = () => {
+    if (!mayNavigate('journal')) return;
+    setJournalTab('data');
+    setActivePage('journal');
+  };
 
   return (
     <div className="flex h-screen min-w-[1080px] overflow-hidden bg-canvas text-ink">
@@ -45,7 +74,7 @@ export function App() {
                 type="button"
                 key={item.id}
                 aria-current={selected ? 'page' : undefined}
-                onClick={() => setActivePage(item.id)}
+                onClick={() => navigate(item.id)}
               >
                 <Icon size={18} aria-hidden="true" />
                 <span className="flex-1 text-left">{item.label}</span>
@@ -61,7 +90,7 @@ export function App() {
               <button className="nav-item nav-item-disabled" type="button" disabled key={item.label}>
                 <Icon size={18} aria-hidden="true" />
                 <span className="min-w-0 flex-1 truncate text-left">{item.label}</span>
-                <span className="shrink-0 rounded-md bg-slate-100 px-1.5 py-1 text-[9px] font-semibold tracking-wide text-slate-400">V0.5b 开放</span>
+                <span className="shrink-0 rounded-md bg-slate-100 px-1.5 py-1 text-[9px] font-semibold tracking-wide text-slate-400">Stage 3 开放</span>
               </button>
             );
           })}
@@ -77,11 +106,43 @@ export function App() {
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <TopStatusBar />
+        <TopStatusBar onOpenDataCenter={openDataCenter} />
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
           <JobProgressBar />
           <main className="flex-1 px-9 py-9" id="main-content">
-            {activePage === 'backtest' ? <BacktestLabPage /> : <TodayDashboardPage />}
+            {activePage === 'backtest' && (
+              <BacktestLabPage
+                selectedRunId={selectedRunId}
+                onSelectedRunIdChange={setSelectedRunId}
+                onOpenStock={openStock}
+              />
+            )}
+            {activePage === 'today' && (
+              <TodayDashboardPage
+                selectedSnapshotId={selectedSnapshotId}
+                onSelectedSnapshotIdChange={setSelectedSnapshotId}
+                onOpenStock={openStock}
+                onCreateJournalDraft={openJournalDraft}
+              />
+            )}
+            {activePage === 'stock' && (
+              <StockDetailPage
+                context={stockContext}
+                onContextChange={setStockContext}
+                onReturn={() => navigate(stockContext?.returnTo ?? 'today')}
+                onCreateJournalDraft={openJournalDraft}
+                onOpenStock={openStock}
+              />
+            )}
+            {activePage === 'journal' && (
+              <JournalDataCenterPage
+                activeTab={journalTab}
+                onTabChange={setJournalTab}
+                draft={journalDraft}
+                onConsumeDraft={() => setJournalDraft(null)}
+                onOpenStock={openStock}
+              />
+            )}
           </main>
           <footer className="flex items-center justify-between border-t border-line/80 bg-white/50 px-9 py-3 text-[11px] text-slate-400">
             <span>TideSeeker 本地桌面端</span>

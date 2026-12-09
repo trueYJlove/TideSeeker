@@ -1,0 +1,185 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { components } from '../../src/shared/api-types';
+import type { StockContext } from '../../src/renderer/lib/navigation';
+import { App } from '../../src/renderer/App';
+import { TodayDashboardPage } from '../../src/renderer/pages/TodayDashboard';
+
+const jobMocks = vi.hoisted(() => ({
+  store: { trackJob: vi.fn(), cancelJob: vi.fn(), pollInterval: vi.fn((value: number) => value), dismissNotice: vi.fn(), reportSyncConflict: vi.fn() },
+}));
+
+vi.mock('../../src/renderer/lib/job-store', () => ({
+  jobStore: jobMocks.store,
+  useJobStore: () => ({ engine: { status: 'READY', message: null }, jobs: [], syncBlocked: false, notice: null }),
+}));
+vi.mock('../../src/renderer/lib/useECharts', async () => {
+  const React = await import('react');
+  return { useECharts: () => React.useRef<HTMLDivElement>(null) };
+});
+vi.mock('../../src/renderer/components/JobProgressBar', () => ({ JobProgressBar: () => null }));
+vi.mock('../../src/renderer/components/SyncDialog', () => ({ SyncDialog: () => null }));
+vi.mock('../../src/renderer/pages/BacktestLab', async () => {
+  const React = await import('react');
+  return {
+    BacktestLabPage: ({ selectedRunId, onSelectedRunIdChange, onOpenStock }: {
+      selectedRunId?: string | null;
+      onSelectedRunIdChange?: (runId: string | null) => void;
+      onOpenStock?: (context: StockContext) => void;
+    }) => React.createElement('section', { 'aria-label': 'Mock backtest page' },
+      React.createElement('p', { 'data-testid': 'selected-run' }, selectedRunId ?? 'none'),
+      React.createElement('button', { type: 'button', onClick: () => onSelectedRunIdChange?.('run-42') }, '选择运行'),
+      React.createElement('button', { type: 'button', onClick: () => onOpenStock?.({ tsCode: '600001.SH', strategyId: 'alpha', tradeDate: '2025-06-30', source: 'backtest', returnTo: 'backtest' }) }, '回测下钻')),
+  };
+});
+vi.mock('../../src/renderer/pages/StockDetail', async () => {
+  const React = await import('react');
+  return {
+    StockDetailPage: ({ context, onReturn }: { context: StockContext | null; onReturn: () => void }) => React.createElement('section', { 'aria-label': 'Mock stock detail' },
+      React.createElement('p', { 'data-testid': 'stock-context' }, `${context?.source ?? 'manual'}:${context?.tsCode ?? ''}:${context?.strategyId ?? ''}`),
+      React.createElement('button', { type: 'button', onClick: onReturn }, '返回来源页')),
+  };
+});
+
+type Trade = components['schemas']['JournalTradeItem'];
+type Snapshot = components['schemas']['ScreeningSnapshotResponse'];
+
+const candidate: components['schemas']['ScreeningSnapshotCandidate'] = {
+  ts_code: '600001.SH', rank_no: 1, total_score: 73.4,
+  factor_breakdown: { rps_20d: { raw: 0.18, percentile: 75, contribution: 22.5 } },
+  risk_tags: [], user_action: null, user_note: null, name: '合成样本甲', industry_l1: '先进制造', close: 18.52, pct_chg: 2.35,
+};
+const snapshot: Snapshot = {
+  id: 42, trade_date: '2025-06-30', strategy_id: 'a_share_regime_v1', auto_regime: 'OSC_SMALL', effective_regime: 'BULL_SMALL',
+  is_manual_override: false, active_sub_strategy: 'bull_small', universe_size: 1, candidates: [candidate],
+};
+const trade: Trade = {
+  id: 3, ts_code: '600001.SH', entry_date: '2025-06-30', entry_price: 12, entry_shares: 100,
+  exit_date: null, exit_price: null, exit_shares: null, model_rank_at_entry: null, regime_at_entry: null,
+  realized_return_pct: null, benchmark_topk_return_pct: null, snapshot_id: 42, note: null, created_at: null, updated_at: null, is_adj_corrected: false,
+};
+const emptyCoverage: components['schemas']['DataCoverageResponse'] = {
+  calendar: { start: null, end: null, trading_sessions: 0 },
+  daily_bars: { start: null, end: null, valid_stock_count: 0, covered_sessions: 0, coverage_pct: 0 },
+  index_daily: {}, valuation_daily: { covered_sessions: 0, coverage_pct: 0 },
+  financial_pit: { covered_sessions: 0, coverage_pct: 0, pit_mode: null }, has_delisted: false, warnings: [],
+};
+
+function defaultApi() {
+  return {
+    getSystemStatus: vi.fn(async () => ({ data: { workspace_dir: 'test-workspace', schema_version: 3, tushare_configured: false, market_date_bounds: { start: '2025-01-02', end: '2025-06-30' }, latest_regime_date: null, latest_regime: null, active_jobs_count: 0 } })),
+    getSystemHealth: vi.fn(async () => ({ data: { status: 'ok' as const } })),
+    getDataCoverage: vi.fn(async () => ({ data: emptyCoverage })),
+    getLatestRegime: vi.fn(async () => ({ data: { regime: null } })),
+    listStrategies: vi.fn(async () => ({ data: { items: [{ id: 'a_share_regime_v1', version: '1', is_builtin: true, is_active: true, content_hash: 'hash' }], total: 1 } })),
+    listScreeningSnapshots: vi.fn(async () => ({ data: { items: [{ id: 42, trade_date: '2025-06-30', strategy_id: 'a_share_regime_v1', auto_regime: 'OSC_SMALL', effective_regime: 'BULL_SMALL', is_manual_override: false, active_sub_strategy: 'bull_small', universe_size: 1 }], total: 1, limit: 50, offset: 0 } })),
+    runScreening: vi.fn(async () => ({ data: { status: 'ok' as const, snapshot_id: 42, trade_date: '2025-06-30', strategy_id: 'a_share_regime_v1', auto_regime: null, effective_regime: 'BULL_SMALL', is_manual_override: false, active_sub_strategy: 'bull_small', universe_size: 1, candidates: [] } })),
+    getScreeningSnapshot: vi.fn(async () => ({ data: snapshot })),
+    updateScreeningCandidate: vi.fn(async () => ({ data: { snapshot_id: 42, ts_code: '600001.SH', rank_no: 1, total_score: 73.4, factor_breakdown: {}, risk_tags: [], user_action: 'WATCH', user_note: 'note' } })),
+    listJournalTrades: vi.fn(async () => ({ data: { items: [] as Trade[], total: 0, limit: 100, offset: 0, summary: { total_trades: 0, open_trades: 0, closed_trades: 0, win_rate: null, avg_realized_return_pct: null, avg_excess_return_pct: null } } })),
+    listDataSyncRuns: vi.fn(async () => ({ data: { items: [], total: 0, limit: 20, offset: 0 } })),
+    getDataSyncRun: vi.fn(), createJournalTrade: vi.fn(async () => ({ data: { trade } })), updateJournalTrade: vi.fn(), deleteJournalTrade: vi.fn(), startDataSync: vi.fn(),
+    getJob: vi.fn(), cancelJob: vi.fn(), getStockBars: vi.fn(), getStockAttribution: vi.fn(),
+    listBacktests: vi.fn(), getBacktestDetail: vi.fn(), getBacktestNav: vi.fn(), getBacktestQuantiles: vi.fn(), listBacktestTrades: vi.fn(), startBacktest: vi.fn(),
+  };
+}
+
+function installApi(api = defaultApi()) {
+  Object.defineProperty(window, 'tideseeker', {
+    configurable: true,
+    value: { api, engine: { getLifecycleState: vi.fn(), restart: vi.fn(), onLifecycleChange: vi.fn(() => () => undefined) } },
+  });
+  return api;
+}
+
+function renderApp(api = defaultApi()) {
+  installApi(api);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0, staleTime: 0 } } });
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
+  return { ...render(<QueryClientProvider client={client}><App /></QueryClientProvider>), api, client };
+}
+
+beforeEach(() => vi.clearAllMocks());
+afterEach(() => cleanup());
+
+describe('App navigation', () => {
+  it('drills from a backtest trade into stock detail and restores the selected run on return', async () => {
+    renderApp();
+    fireEvent.click(screen.getByRole('button', { name: '选择运行' }));
+    expect(screen.getByTestId('selected-run').textContent).toBe('run-42');
+    fireEvent.click(screen.getByRole('button', { name: '回测下钻' }));
+    expect(screen.getByTestId('stock-context').textContent).toBe('backtest:600001.SH:alpha');
+    fireEvent.click(screen.getByRole('button', { name: '返回来源页' }));
+    expect(screen.getByTestId('selected-run').textContent).toBe('run-42');
+  });
+
+  it('restores the selected snapshot after stock drilldown and return', async () => {
+    const { api } = renderApp();
+    fireEvent.click(screen.getByRole('button', { name: '今日决策看板' }));
+    const generate = await screen.findByRole('button', { name: '生成候选清单' });
+    await waitFor(() => expect(generate).toHaveProperty('disabled', false));
+    fireEvent.click(generate);
+    await waitFor(() => expect(api.runScreening).toHaveBeenCalledOnce(), { timeout: 5000 });
+    await waitFor(() => expect(api.getScreeningSnapshot).toHaveBeenCalledWith(42), { timeout: 5000 });
+    expect(await screen.findByRole('button', { name: '个股归因' }, { timeout: 5000 })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '个股归因' }));
+    expect(screen.getByTestId('stock-context').textContent).toBe('today:600001.SH:a_share_regime_v1');
+    fireEvent.click(screen.getByRole('button', { name: '返回来源页' }));
+    expect(await screen.findByText('合成样本甲')).toBeTruthy();
+    expect(screen.getByLabelText('历史快照')).toHaveProperty('value', '42');
+  });
+
+  it('routes data coverage directly to the data tab and keeps the strategy workshop disabled', async () => {
+    renderApp();
+    fireEvent.click(screen.getByRole('button', { name: '数据覆盖' }));
+    expect(await screen.findByRole('tab', { name: '本地数据中心' })).toHaveProperty('ariaSelected', 'true');
+    expect(await screen.findByText('数据覆盖度')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /策略工坊/ })).toHaveProperty('disabled', true);
+  });
+
+  it('stops candidate action clicks from opening the attribution drawer', async () => {
+    const api = installApi();
+    const onOpenStock = vi.fn();
+    const onCreateJournalDraft = vi.fn();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0, staleTime: 0 } } });
+    render(<QueryClientProvider client={client}><TodayDashboardPage onOpenStock={onOpenStock} onCreateJournalDraft={onCreateJournalDraft} /></QueryClientProvider>);
+    const generate = await screen.findByRole('button', { name: '生成候选清单' });
+    await waitFor(() => expect(generate).toHaveProperty('disabled', false));
+    fireEvent.click(generate);
+    const stockButton = await screen.findByRole('button', { name: '个股归因' });
+    const row = stockButton.closest('tr');
+    if (!row) throw new Error('candidate row was not rendered');
+    const docClick = vi.fn();
+    document.addEventListener('click', docClick);
+    fireEvent.click(stockButton);
+    document.removeEventListener('click', docClick);
+    expect(onOpenStock).toHaveBeenCalledWith({ tsCode: '600001.SH', snapshotId: 42, strategyId: 'a_share_regime_v1', tradeDate: '2025-06-30', source: 'today', returnTo: 'today' });
+    expect(docClick).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '记一笔交易' }));
+    expect(onCreateJournalDraft).toHaveBeenCalledWith({ tsCode: '600001.SH', snapshotId: 42, signalDate: '2025-06-30' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(screen.getByText('行内标记'));
+    fireEvent.change(screen.getByLabelText('个人标记 600001.SH'), { target: { value: 'WATCH' } });
+    fireEvent.change(screen.getByLabelText('候选备注 600001.SH'), { target: { value: '行内跟踪' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存标记与备注' }));
+    await waitFor(() => expect(api.updateScreeningCandidate).toHaveBeenCalledWith(42, '600001.SH', { user_action: 'WATCH', user_note: '行内跟踪' }));
+    expect(api.getScreeningSnapshot).toHaveBeenCalledWith(42);
+  });
+
+  it('uses the trade signal date as a one-time journal draft when crossing pages', async () => {
+    renderApp();
+    fireEvent.click(screen.getByRole('button', { name: '今日决策看板' }));
+    const generate = await screen.findByRole('button', { name: '生成候选清单' });
+    await waitFor(() => expect(generate).toHaveProperty('disabled', false));
+    fireEvent.click(generate);
+    fireEvent.click(await screen.findByRole('button', { name: '记一笔交易' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/来源信号日（只读）/)).toBeTruthy();
+    expect(within(dialog).getByLabelText('实际入场日')).toHaveProperty('value', '2025-06-30');
+    fireEvent.click(screen.getByRole('button', { name: '风格回测实验室' }));
+    fireEvent.click(screen.getByRole('button', { name: '交易复盘与数据中心' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+});
