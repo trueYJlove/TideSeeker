@@ -258,6 +258,13 @@ def test_v05b_local_api_contract_and_research_endpoints(
             json={"id": custom_id, "yaml_content": _strategy_yaml(custom_id)},
         )
         assert created_strategy.status_code == 201
+        invalid_update = client.put(
+            f"/api/v1/strategies/{custom_id}",
+            headers=headers,
+            json={"yaml_content": "broken: ["},
+        )
+        assert invalid_update.status_code == 400
+        assert invalid_update.json()["error"]["code"] == "INVALID_ARGUMENT"
         duplicate = client.post(
             "/api/v1/strategies",
             headers=headers,
