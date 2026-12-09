@@ -44,12 +44,21 @@ def _screen(
     registry, strategy, content, builtin = _strategy(
         request.strategy_id, config_root, repository
     )
-    day = request.trade_date or (store.market_date_bounds() or (None, None))[1]
-    if day is None:
-        raise ApiError(400, "INVALID_ARGUMENT", "No workspace market data is available")
-    result = StrategyRouter(strategy, registry).screen_day(
-        store, day, manual_override=request.manual_override
-    )
+    with store.read_snapshot() as read:
+        day = (
+            request.trade_date
+            or read.scan("daily_bars")
+            .select(pl.col("trade_date").max())
+            .collect()
+            .item()
+        )
+        if day is None:
+            raise ApiError(
+                400, "INVALID_ARGUMENT", "No workspace market data is available"
+            )
+        result = StrategyRouter(strategy, registry).screen_snapshot(
+            read, day, manual_override=request.manual_override
+        )
     decision = result.route
     if decision is None:
         status = "no_regime"
@@ -155,9 +164,17 @@ def _snapshot_detail(
     prices: dict[str, dict[str, object]] = {}
     if codes:
         with store.read_snapshot() as read:
-            stock_basic = read("stock_basic").filter(pl.col("ts_code").is_in(codes))
-            bars = read("daily_bars").filter(
-                (pl.col("trade_date") == day) & pl.col("ts_code").is_in(codes)
+            stock_basic = (
+                read.scan("stock_basic")
+                .filter(pl.col("ts_code").is_in(codes))
+                .select("ts_code", "name", "industry_l1")
+                .collect()
+            )
+            bars = (
+                read.scan("daily_bars", start=day, end=day)
+                .filter(pl.col("ts_code").is_in(codes))
+                .select("ts_code", "close", "pre_close")
+                .collect()
             )
         references = {
             str(row["ts_code"]): row

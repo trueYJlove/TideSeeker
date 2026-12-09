@@ -21,7 +21,7 @@
 1. **Electron 安全隔离与单实例锁**：
    - `BrowserWindow` 强制 `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`、`webSecurity: true`；严禁在 Renderer 中直接使用 Node API。
    - 启动时调用 `app.requestSingleInstanceLock()`，防止 Windows 误多开导致多引擎争抢本地工作区锁。
-   - **分环境 CSP 与导航拦截**：按 `app.isPackaged` 隔离——生产态锁定严格 CSP（`default-src 'self'; script-src 'self'; connect-src 'none'`，禁 `unsafe-eval`）；开发态经 `onHeadersReceived` 仅放行 `ELECTRON_RENDERER_URL` 同源 `http/ws` 以保障 Vite HMR；全环境拦截 `will-navigate` 与 `setWindowOpenHandler`（禁外链跳转/弹窗），所有 IPC 校验 `event.senderFrame`。
+   - **分环境 CSP 与导航拦截**：按 `app.isPackaged` 隔离——生产构建同时在 renderer HTML 的首个资源前写入 CSP meta，loadFile 与响应头共享策略；frame-ancestors 只通过响应头设置。生产态锁定严格 CSP（`default-src 'self'; script-src 'self'; connect-src 'none'`，禁 `unsafe-eval`）；开发态经 `onHeadersReceived` 仅放行 `ELECTRON_RENDERER_URL` 同源 `http/ws` 以保障 Vite HMR；全环境拦截 `will-navigate` 与 `setWindowOpenHandler`（禁外链跳转/弹窗），所有 IPC 校验 `event.senderFrame`。
 2. **令牌零暴露与零 CORS**：`X-Session-Token` 与动态监听端口仅保存在 Electron 主进程内存中，**绝不传递给 Renderer**；所有后端请求必须经由 `preload.ts` 暴露的受控 IPC 方法转发，主进程 `fetch` 强制 `redirect: "error"`、附加 `Host` 与 `X-Session-Token` 访问 `127.0.0.1:<port>`。
 3. **严禁前端 Mock 合入主干**：所有列表、图表、KPI 与告警必须消费真实 `v0.2.1` 引擎接口；单测可用 Vitest 隔离测试 UI 状态机，但业务代码中禁止硬编码假数据兜底。
 4. **退出零僵尸进程**：关闭或异常退出时，主进程必须阻止默认立即退出，关闭引擎 `stdin` 管道并等待 `≤ 2 s` 优雅退出；若超时则按**双 PID（`child.pid` 与 `ENGINE_READY.pid`）**强杀进程树（Windows 使用 `taskkill /PID <pid> /T /F`），确保不残留 Python、`uv` 或 `AdapterWorker` 进程。

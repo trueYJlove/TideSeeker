@@ -229,7 +229,7 @@ describe('BacktestLab workflow', () => {
 
   it('initializes ECharts after the nav chart appears following its loading state', async () => {
     const api = defaultApi();
-    let resolveNav: ((value: Awaited<ReturnType<typeof api.getBacktestNav>>) => void) | null = null;
+    let resolveNav!: (value: Awaited<ReturnType<typeof api.getBacktestNav>>) => void;
     api.getBacktestNav.mockImplementation(() => new Promise((resolve) => { resolveNav = resolve; }));
     renderPage(api);
 
@@ -240,7 +240,7 @@ describe('BacktestLab workflow', () => {
     await waitFor(() => expect(chartMocks.init).toHaveBeenCalledOnce());
     const initsBeforeNav = chartMocks.init.mock.calls.length;
 
-    resolveNav?.({ data: {
+    resolveNav({ data: {
       run_id: 'run-001', total: 2, benchmark: '000300.SH',
       items: [navItem('2025-01-02', 'BULL_LARGE', 1, null), navItem('2025-01-03', 'BULL_LARGE', 1.01, null)],
     } });

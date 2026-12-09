@@ -69,7 +69,7 @@ class Source(BaseDataProvider):
         if partition.key == self.interrupt:
             raise RuntimeError("injected process interruption")
         if partition.key == self.failed:
-            raise ProviderError("permanent source error")
+            raise ProviderError("synthetic token at /example/private/input.parquet")
         if partition.key == "reference":
             return {
                 "stock_basic": [self._stock],
@@ -300,14 +300,12 @@ def test_permanent_error_is_checkpointed_and_publication_waits(
     source.failed = "2025-06-04"
     partial = etl.sync(_WINDOW, source)
     assert partial.status == "PARTIAL"
-    assert partial.failures == (
-        (Partition("1", "2025-06-04"), "permanent source error"),
-    )
+    assert partial.failures == ((Partition("1", "2025-06-04"), "SYNC_FETCH_FAILED"),)
     with transaction(config.database_path) as db:
         failure = db.execute(
             "SELECT status,error_message FROM sync_checkpoints WHERE status='FAILED'"
         )
-        assert failure.fetchone() == ("FAILED", "permanent source error")
+        assert failure.fetchone() == ("FAILED", "SYNC_FETCH_FAILED")
     assert etl.store.read("daily_bars").is_empty()
 
     source.failed = None
@@ -342,9 +340,7 @@ def test_incremental_adjustment_factor_reversion_blocks_publication(
 
     assert result.status == "PARTIAL"
     assert result.failures[0][0] == Partition("publish", "workspace")
-    assert "000001.SZ" in result.failures[0][1]
-    assert _CALENDAR[-1].isoformat() in result.failures[0][1]
-    assert "continuity failed" in result.failures[0][1]
+    assert result.failures[0][1] == "SYNC_ADJUSTMENT_DISCONTINUITY"
     assert_frame_equal(etl.store.read("daily_bars"), prior_bars)
     assert_frame_equal(etl.store.read("stock_basic"), prior_stocks)
 
@@ -396,10 +392,7 @@ def test_invalid_traded_ohlc_blocks_publication(
     result = etl.sync(_WINDOW, source)
     assert result.status == "PARTIAL"
     assert result.failures[0][0] == Partition("publish", "workspace")
-    assert (
-        "OHLC envelope" in result.failures[0][1]
-        or f"Invalid {field}" in result.failures[0][1]
-    )
+    assert result.failures[0][1] == "SYNC_INVALID_PRICE"
     assert etl.store.read("daily_bars").is_empty()
     assert etl.store.read("stock_basic").is_empty()
 
@@ -429,8 +422,12 @@ def test_bad_financial_input_preserves_generation(
     )
     assert result.status == "PARTIAL"
     assert result.failures[0][0] == Partition("publish", "workspace")
-    expected = "calendar" if fault == "calendar" else "without unique order"
-    assert expected in result.failures[0][1]
+    expected = (
+        "SYNC_CALENDAR_INCOMPLETE"
+        if fault == "calendar"
+        else "SYNC_DISCLOSURE_CONFLICT"
+    )
+    assert expected == result.failures[0][1]
     assert_frame_equal(etl.store.read("financial_pit"), before)
 
 
@@ -444,6 +441,73 @@ def test_invalid_units_block_all_publication(
     invalid = daily_bars.with_columns(pl.col("amount") / 1000)
     result = etl.sync(_WINDOW, Source(invalid, stock_basic))
     assert result.status == "PARTIAL"
-    assert "amount/volume" in result.failures[0][1]
+    assert "SYNC_INVALID_UNITS" == result.failures[0][1]
     assert etl.store.read("stock_basic").is_empty()
     assert etl.store.read("daily_bars").is_empty()
+
+
+@pytest.mark.parametrize("kind", ["ETF", "INDEX", "UNKNOWN"])
+def test_local_import_rejects_non_stock_metadata(tmp_path: Path, kind: str) -> None:
+    root = tmp_path / "input"
+    relative = Path("reference/stock_basic.parquet")
+    (root / relative.parent).mkdir(parents=True)
+    table = pl.DataFrame(
+        {
+            "ts_code": ["000001.SZ"],
+            "security_type": [kind],
+            "name": ["synthetic"],
+            "list_date": ["1991-01-02"],
+        }
+    )
+    table.write_parquet(root / relative)
+    provider = LocalParquetProvider(root)
+    with pytest.raises(ProviderError, match="security type"):
+        provider.fetch(provider._partition("stock_basic", relative), _WINDOW)
+
+
+def test_local_import_rejects_conflicting_exchange(tmp_path: Path) -> None:
+    relative = Path("reference/stock_basic.parquet")
+    (tmp_path / relative.parent).mkdir()
+    pl.DataFrame(
+        {
+            "ts_code": ["000001"],
+            "exchange": ["SH"],
+            "name": ["synthetic"],
+            "list_date": ["1991-01-02"],
+        }
+    ).write_parquet(tmp_path / relative)
+    provider = LocalParquetProvider(tmp_path)
+    with pytest.raises(ProviderError, match="exchange"):
+        provider.fetch(provider._partition("stock_basic", relative), _WINDOW)
+
+
+def test_mixed_reference_keeps_historical_st_stock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = BaoStockProvider()
+
+    def records(api: str, **params: str | int) -> list[dict[str, str]]:
+        if api == "query_stock_industry":
+            return []
+        return [
+            dict(
+                code=code,
+                type=kind,
+                code_name="*ST 合成",
+                ipoDate="1998-01-01",
+                outDate="2020-01-01",
+            )
+            for code, kind in [
+                ("sh.600001", "1"),
+                ("sh.900901", "1"),
+                ("sz.200002", "1"),
+                ("sh.510300", "2"),
+                ("sz.000002", "9"),
+                ("sh.000300", "2"),
+            ]
+        ]
+
+    monkeypatch.setattr(provider, "_query", records)
+    result = provider._stocks()
+    assert [row["ts_code"] for row in result] == ["600001.SH"]
+    assert result[0]["is_delisted"] and result[0]["name"] == "*ST 合成"

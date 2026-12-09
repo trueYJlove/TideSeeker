@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from hashlib import sha256
 from itertools import islice
 from math import isfinite
 from pathlib import Path
@@ -37,6 +38,7 @@ from quant_engine.data.pit import build_financial_pit, join_financial_asof
 from quant_engine.data.providers._rows import portable_row
 from quant_engine.data.providers.baostock import BaoStockProvider
 from quant_engine.data.store import ParquetStore, replace_staged_file
+from quant_engine.data.sync_errors import sync_failure
 from quant_engine.db.sqlite import initialize_database, transaction
 from quant_engine.regime.classifier import build_market_regime
 
@@ -138,8 +140,19 @@ class IncrementalETL:
         window: DateRange,
         run_id: str | None,
     ) -> tuple[str, bool]:
-        scope = f"{window.start}:{window.end}:{source.identity}"
+        previous_scope = f"{window.start}:{window.end}:{source.identity}"
+        scope = previous_scope
+        if source.name == "local_parquet":
+            fingerprint = sha256(source.identity.encode("utf-8")).hexdigest()
+            scope = f"{window.start}:{window.end}:local_parquet:{fingerprint}"
         with transaction(self._db, immediate=True) as db:
+            if previous_scope != scope:
+                # Keep old partial runs resumable while removing their stored path.
+                db.execute(
+                    """UPDATE data_sync_runs SET sync_scope=?
+                    WHERE provider=? AND sync_scope=?""",
+                    (scope, source.name, previous_scope),
+                )
             if run_id is None:
                 row = db.execute(
                     """SELECT id FROM data_sync_runs
@@ -268,7 +281,9 @@ class IncrementalETL:
             OSError,
             pl.exceptions.PolarsError,
         ) as error:
-            return _Fetched(part, None, source.retry_count - previous, str(error))
+            return _Fetched(
+                part, None, source.retry_count - previous, sync_failure("fetch", error)
+            )
 
     def _stage(
         self,
@@ -677,14 +692,15 @@ class IncrementalETL:
                         (run_id,),
                     )
                 raise SyncCancelled from error
+            message = sync_failure("plan", error)
             plan = Partition("plan", "metadata")
             self._stage(
                 run_id,
                 directory,
                 0,
-                [_Fetched(plan, None, source.retry_count, str(error))],
+                [_Fetched(plan, None, source.retry_count, message)],
             )
-            return self._partial(run_id, ((plan, str(error)),))
+            return self._partial(run_id, ((plan, message),))
         self._register(run_id, parts)
         done_parts = self._checkpoints(run_id)
         try:
@@ -727,11 +743,10 @@ class IncrementalETL:
                 lambda read: self._updates(read, incoming, calendar, window, modes)
             )
         except (ValueError, OSError, sqlite3.Error, pl.exceptions.PolarsError) as error:
+            message = sync_failure("publish", error)
             publication = Partition("publish", "workspace")
-            self._stage(
-                run_id, directory, 0, [_Fetched(publication, None, 0, str(error))]
-            )
-            return self._partial(run_id, ((publication, str(error)),))
+            self._stage(run_id, directory, 0, [_Fetched(publication, None, 0, message)])
+            return self._partial(run_id, ((publication, message),))
         if self._market_updated is not None and "daily_bars" in incoming:
             self._market_updated(window)
         with transaction(self._db, immediate=True) as db:

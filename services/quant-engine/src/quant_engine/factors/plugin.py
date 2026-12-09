@@ -2,6 +2,7 @@
 
 import ast
 from collections.abc import Callable
+from hashlib import sha256
 from pathlib import Path
 from typing import cast
 
@@ -212,10 +213,16 @@ def _check_function(function: ast.FunctionDef) -> None:
     _check_expr(statements[-1].value, known)
 
 
-def read_plugin(path: Path) -> BaseFactor:
+def read_plugin(path: Path, *, expected_sha256: str | None = None) -> BaseFactor:
     """Parse a local Python plug-in, compiling only the checked expression builder."""
     try:
-        tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
+        content = path.read_bytes()
+        if (
+            expected_sha256 is not None
+            and sha256(content).hexdigest() != expected_sha256
+        ):
+            raise PluginValidationError("Trusted plugin SHA-256 mismatch")
+        tree = ast.parse(content.decode("utf-8-sig"), filename=str(path))
     except (OSError, UnicodeError, SyntaxError) as error:
         raise PluginValidationError(f"Cannot parse {path.name}: {error}") from error
 

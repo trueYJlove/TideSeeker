@@ -181,7 +181,7 @@ export function createApiProxy(
     getBacktestQuantiles: (runId, query) => apiRequest(engine, fetcher, 'GET', `/api/v1/backtests/${encodeURIComponent(runId)}/quantiles${queryString(query)}`),
     listBacktestTrades: (runId, query) => apiRequest(engine, fetcher, 'GET', `/api/v1/backtests/${encodeURIComponent(runId)}/trades${queryString(query)}`, undefined, 60_000),
     listDataSyncRuns: (query) => apiRequest(engine, fetcher, 'GET', `/api/v1/data/sync-runs${queryString(query)}`),
-    getDataSyncRun: (runId) => apiRequest(engine, fetcher, 'GET', `/api/v1/data/sync-runs/${encodeURIComponent(runId)}`, undefined, 60_000),
+    getDataSyncRun: (runId, query) => apiRequest(engine, fetcher, 'GET', `/api/v1/data/sync-runs/${encodeURIComponent(runId)}${queryString(query)}`, undefined, 60_000),
     listJournalTrades: (query) => apiRequest(engine, fetcher, 'GET', `/api/v1/journal/trades${queryString(query)}`),
     createJournalTrade: (body) => apiRequest(engine, fetcher, 'POST', '/api/v1/journal/trades', body),
     updateJournalTrade: (tradeId, body) => isPositiveInteger(tradeId)

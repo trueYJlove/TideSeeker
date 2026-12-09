@@ -4,6 +4,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { EngineManager, attachQuitHandlers } from './engine-manager';
 import { registerIpcBridge } from './ipc-bridge';
 
+import { productionRendererPolicy } from './renderer-policy';
+
 const hasSingleInstance = app.requestSingleInstanceLock();
 
 if (!hasSingleInstance) {
@@ -31,7 +33,7 @@ if (!hasSingleInstance) {
       ? `${rendererOrigin} ${rendererOrigin.replace(/^http/, 'ws')}`
       : '';
     const policy = app.isPackaged
-      ? "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+      ? `${productionRendererPolicy}; frame-ancestors 'none'`
       : `default-src 'self'; script-src 'self' 'unsafe-inline'${rendererOrigin ? ` ${rendererOrigin}` : ''}; style-src 'self' 'unsafe-inline'${rendererOrigin ? ` ${rendererOrigin}` : ''}; img-src 'self' data: blob:; connect-src 'self'${developmentSources ? ` ${developmentSources}` : ''}; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 
     session.defaultSession.webRequest.onHeadersReceived((details, callback) => {

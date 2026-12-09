@@ -5,6 +5,7 @@ import polars as pl
 import pytest
 
 from quant_engine.data.ashare_rules import (
+    board_for_code,
     complete_daily_bars,
     normalize_code,
     price_limits,
@@ -18,6 +19,8 @@ from quant_engine.data.providers._rows import portable_row
     [
         ("sh.688001", "688001.SH"),
         ("000001", "000001.SZ"),
+        ("000000.SZ", "000000.SZ"),
+        ("004999.SZ", "004999.SZ"),
         ("920001", "920001.BJ"),
         ("430001.bj", "430001.BJ"),
         ("830001", "830001.BJ"),
@@ -152,3 +155,21 @@ def test_inconsistent_market_units_are_rejected(daily_bars: pl.DataFrame) -> Non
             (day,),
             DateRange(day, day),
         )
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "900901.SH",
+        "200002.SZ",
+        "510300.SH",
+        "159915.SZ",
+        "000300.SH",
+        "399001.SZ",
+        "600001.SZ",
+        "999999",
+    ],
+)
+def test_non_a_share_codes_have_no_stock_board(code: str) -> None:
+    with pytest.raises(ValueError):
+        board_for_code(code)

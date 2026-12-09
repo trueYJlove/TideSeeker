@@ -134,6 +134,25 @@ def test_job_repository_restart_and_sync_slot(workspace: Path) -> None:
         sleep(0.01)
     manager.shutdown()
 
+    repository.create_job("legacy-sync", "SYNC", {})
+    repository.update_job(
+        "legacy-sync",
+        status="SUCCEEDED",
+        result={
+            "failures": [
+                {
+                    "scope": "plan",
+                    "key": "metadata",
+                    "message": "synthetic credential inside /example/private",
+                }
+            ]
+        },
+    )
+    legacy = repository.get_job("legacy-sync")
+    assert legacy and legacy["result"] == {
+        "failures": [{"scope": "plan", "key": "metadata", "message": "SYNC_FAILED"}]
+    }
+
     repository.create_job("orphan", "SYNC", {})
     repository.update_job("orphan", status="RUNNING")
     assert repository.fail_orphaned_jobs("ENGINE_RESTARTED") == 1

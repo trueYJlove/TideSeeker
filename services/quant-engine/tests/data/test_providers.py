@@ -1,9 +1,14 @@
+import io
 import json
 import ssl
+import subprocess
+import sys
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import date
+from pathlib import Path
+from queue import Queue
 from threading import Event
 
 import httpx
@@ -17,6 +22,7 @@ from quant_engine.data.base import (
     Row,
     TransientProviderError,
 )
+from quant_engine.data.providers import _worker
 from quant_engine.data.providers._worker import AdapterWorker
 from quant_engine.data.providers.akshare import AKShareIndexProvider
 from quant_engine.data.providers.baostock import BaoStockProvider
@@ -305,3 +311,55 @@ def test_baostock_missing_csi_index_uses_same_code_from_akshare(
     batch = source.fetch(Partition("index", "000985.CSI"), DateRange(day, day))
     assert batch["index_daily"][0]["index_code"] == "000985.CSI"
     assert batch["index_daily"][0]["amount"] == pytest.approx(1_121_313_000_000.0)
+
+
+@pytest.mark.parametrize(
+    "wire",
+    [
+        b"invalid-json\n",
+        b"[]\n",
+        b'{"id":2,"rows":[]}\n',
+        b'{"id":1,"rows":[[1]]}\n',
+        b'{"id":1,"rows":[{"value":NaN}]}\n',
+        b'{"id":1,"rows":[],"extra":0}\n',
+        b'{"id":1,"rows":[]}',
+    ],
+)
+def test_adapter_rejects_invalid_frames(wire: bytes) -> None:
+    with pytest.raises(ProviderError, match="adapter"):
+        _worker._response(wire, 1)
+
+
+def test_adapter_bounds_wire_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_worker, "_MAX_REPLY_BYTES", 32)
+    replies: Queue[bytes] = Queue()
+    stream = io.BytesIO(b"x" * 100)
+    _worker._read_reply(stream, replies)
+    assert stream.tell() == 33
+    with pytest.raises(ProviderError, match="byte limit"):
+        _worker._response(replies.get_nowait(), 1)
+
+
+def test_adapter_separates_native_and_python_stdout(tmp_path: Path) -> None:
+    worker = Path(__file__).resolve().parents[3] / "data-adapters" / "worker.py"
+    program = """
+import os, runpy, sys
+from unittest.mock import patch
+worker = runpy.run_path(sys.argv[1])
+def sample(*args):
+    print('synthetic python output')
+    os.write(1, b'synthetic native output\\n')
+    return {'rows': [{'value': 7}]}
+with patch.dict(worker['main'].__globals__, _handle=sample):
+    worker['main']()
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", program, str(worker)],
+        input=b'{"id":1}\n',
+        capture_output=True,
+        cwd=tmp_path,
+        check=True,
+        timeout=10,
+    )
+    assert _worker._response(result.stdout, 1) == [{"value": 7}]
+    assert b"synthetic native" in result.stderr and b"synthetic python" in result.stderr

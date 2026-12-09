@@ -7,6 +7,7 @@ from asyncio import to_thread
 from datetime import UTC, date, datetime
 from typing import Literal
 
+import polars as pl
 from fastapi import APIRouter, Path, Query, Request, status
 
 from quant_engine.api.errors import ApiError, StrictJSONResponse
@@ -43,7 +44,16 @@ def _realized_return(
 ) -> tuple[float | None, Literal["PENDING", "RAW", "ADJUSTED"]]:
     if exit_date is None or exit_price is None:
         return None, "PENDING"
-    bars = store.read_stock_bars(ts_code, start=entry_date, end=exit_date)
+    with store.read_snapshot() as read:
+        bars = (
+            read.scan("daily_bars", start=entry_date, end=exit_date)
+            .filter(
+                pl.col("ts_code") == ts_code,
+                pl.col("trade_date").is_in([entry_date, exit_date]),
+            )
+            .select("trade_date", "adj_factor")
+            .collect()
+        )
     factors = {
         bar["trade_date"]: bar["adj_factor"]
         for bar in bars.iter_rows(named=True)
@@ -69,10 +79,23 @@ def _benchmark_return(
 ) -> float | None:
     candidates = repository.snapshot_candidate_codes(snapshot_id)
     returns: list[float] = []
+    with store.read_snapshot() as read:
+        bars = (
+            read.scan("daily_bars", start=entry_date, end=exit_date)
+            .filter(
+                pl.col("ts_code").is_in(candidates),
+                pl.col("trade_date").is_in([entry_date, exit_date]),
+            )
+            .select(
+                "ts_code", "trade_date", "open", "close", "adj_factor", "is_suspended"
+            )
+            .collect()
+        )
+    quotes = {
+        (row["ts_code"], row["trade_date"]): row for row in bars.iter_rows(named=True)
+    }
     for code in candidates:
-        bars = store.read_stock_bars(code, start=entry_date, end=exit_date)
-        by_day = {row["trade_date"]: row for row in bars.iter_rows(named=True)}
-        entry, exit_row = by_day.get(entry_date), by_day.get(exit_date)
+        entry, exit_row = quotes.get((code, entry_date)), quotes.get((code, exit_date))
         if entry is None or exit_row is None:
             continue
         if entry["is_suspended"] or exit_row["is_suspended"]:
@@ -131,10 +154,22 @@ async def list_journal_trades(
     def query() -> dict[str, object]:
         with transaction(context.config.database_path) as db:
             db.row_factory = sqlite3.Row
-            total = int(
+            summary = dict(
                 db.execute(
-                    f"SELECT COUNT(*) FROM trade_journal{where}", params
-                ).fetchone()[0]
+                    f"""SELECT COUNT(*) AS total_trades,
+                        COUNT(*) - COUNT(exit_date) AS open_trades,
+                        COUNT(exit_date) AS closed_trades,
+                        AVG(realized_return_pct > 0)
+                            FILTER (WHERE exit_date IS NOT NULL) AS win_rate,
+                        AVG(realized_return_pct)
+                            FILTER (WHERE exit_date IS NOT NULL)
+                            AS avg_realized_return_pct,
+                        AVG(realized_return_pct - benchmark_topk_return_pct)
+                            FILTER (WHERE exit_date IS NOT NULL)
+                            AS avg_excess_return_pct
+                    FROM trade_journal{where}""",
+                    params,
+                ).fetchone()
             )
             rows = [
                 dict(row)
@@ -144,40 +179,12 @@ async def list_journal_trades(
                     [*params, limit, offset],
                 )
             ]
-            all_rows = [
-                dict(row)
-                for row in db.execute(f"SELECT * FROM trade_journal{where}", params)
-            ]
-        items = [_trade_fields(row) for row in rows]
-        closed = [row for row in all_rows if row["exit_date"] is not None]
-        returns = [
-            float(row["realized_return_pct"])
-            for row in closed
-            if row["realized_return_pct"] is not None
-        ]
-        excess = [
-            float(row["realized_return_pct"]) - float(row["benchmark_topk_return_pct"])
-            for row in closed
-            if row["realized_return_pct"] is not None
-            and row["benchmark_topk_return_pct"] is not None
-        ]
         return {
-            "items": items,
-            "total": total,
+            "items": [_trade_fields(row) for row in rows],
+            "total": summary["total_trades"],
             "limit": limit,
             "offset": offset,
-            "summary": {
-                "total_trades": len(all_rows),
-                "open_trades": len(all_rows) - len(closed),
-                "closed_trades": len(closed),
-                "win_rate": sum(value > 0 for value in returns) / len(returns)
-                if returns
-                else None,
-                "avg_realized_return_pct": sum(returns) / len(returns)
-                if returns
-                else None,
-                "avg_excess_return_pct": sum(excess) / len(excess) if excess else None,
-            },
+            "summary": summary,
         }
 
     return await to_thread(query)

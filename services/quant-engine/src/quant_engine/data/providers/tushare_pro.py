@@ -6,7 +6,7 @@ from typing import cast
 
 import httpx
 
-from quant_engine.data.ashare_rules import is_st_name, normalize_code
+from quant_engine.data.ashare_rules import is_a_share_code, is_st_name, normalize_code
 from quant_engine.data.base import (
     INDICES,
     BaseDataProvider,
@@ -137,7 +137,7 @@ class TushareProProvider(BaseDataProvider):
                     "ts_code,name,list_date,delist_date,industry",
                     list_status=status,
                 )
-                if row["list_date"]
+                if row["list_date"] and is_a_share_code(str(row["ts_code"]))
             ]
             self._reference = list(
                 {str(row["ts_code"]): row for row in collected}.values()
@@ -192,6 +192,8 @@ class TushareProProvider(BaseDataProvider):
         result: list[Row] = []
         for row in rows:
             code = str(row["ts_code"])
+            if not is_a_share_code(code):
+                continue
             indicators = basic.get(code, {})
             if number(factors.get(code)) is None:
                 raise ProviderError(

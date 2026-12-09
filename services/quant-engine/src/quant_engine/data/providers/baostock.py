@@ -7,6 +7,7 @@ from pathlib import Path
 import polars as pl
 
 from quant_engine.data.ashare_rules import (
+    is_a_share_code,
     normalize_code,
     validate_adjustment_continuity,
 )
@@ -90,7 +91,9 @@ class BaoStockProvider(BaseDataProvider):
                     industries.get(str(row["code"])),
                 )
                 for row in self._query("query_stock_basic")
-                if str(row["type"]) == "1" and row["ipoDate"]
+                if str(row["type"]) == "1"
+                and row["ipoDate"]
+                and is_a_share_code(str(row["code"]))
             ]
         return self._reference
 

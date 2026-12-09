@@ -6,12 +6,10 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
-from functools import partial
 from os import replace as atomic_replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import sleep
-from typing import Protocol
 from uuid import UUID, uuid4
 
 import duckdb
@@ -253,8 +251,71 @@ def published_directory(data_dir: Path) -> Path:
     return directory
 
 
-class SnapshotReader(Protocol):
-    def __call__(self, name: str, *, start: date | None = None) -> pl.DataFrame: ...
+class SnapshotReader:
+    """Queries bound to the files of a single publication."""
+
+    def __init__(
+        self, directory: Path, start: date | None = None, *, immutable: bool = False
+    ) -> None:
+        self.directory = directory
+        self.immutable = immutable
+        self._store = ParquetStore(directory)
+        self._start = start
+
+    def scan(
+        self, name: str, *, start: date | None = None, end: date | None = None
+    ) -> pl.LazyFrame:
+        return self._store._scan(name, start=start or self._start, end=end)
+
+    def factor_history(self, day: date, window: int) -> pl.DataFrame:
+        """Read the trailing traded observations and today's suspension rows."""
+        today = self.scan("daily_bars", start=day, end=day).collect()
+        remaining = dict.fromkeys(
+            today.filter(~pl.col("is_suspended"))["ts_code"].to_list(), window - 1
+        )
+        history: list[pl.DataFrame] = []
+        for path in reversed(self._store._files("daily_bars", _TABLES["daily_bars"])):
+            if not remaining or window == 1:
+                break
+            year = int(path.parent.name[5:])
+            if year > day.year:
+                continue
+            previous = (
+                self.scan(
+                    "daily_bars",
+                    start=date(year, 1, 1),
+                    end=min(day, date(year, 12, 31)),
+                )
+                .filter(
+                    pl.col("trade_date") < day,
+                    ~pl.col("is_suspended"),
+                    pl.col("ts_code").is_in(list(remaining)),
+                )
+                .sort("trade_date")
+                .group_by("ts_code")
+                .tail(max(remaining.values()))
+                .collect()
+            )
+            history.append(previous)
+            for code, count in previous.group_by("ts_code").len().iter_rows():
+                remaining[code] -= count
+                if remaining[code] <= 0:
+                    del remaining[code]
+        if history:
+            prior = (
+                pl.concat(history)
+                .sort("trade_date")
+                .group_by("ts_code")
+                .tail(window - 1)
+            )
+            today = pl.concat([today, prior.select(today.columns)])
+        return today.sort("ts_code", "trade_date")
+
+    def __call__(self, name: str, *, start: date | None = None) -> pl.DataFrame:
+        lower = start or self._start if "trade_date" in _TABLES[name].schema else None
+        return (
+            self._store._scan(name, start=lower).sort(_TABLES[name].sort_by).collect()
+        )
 
 
 class ParquetStore:
@@ -361,30 +422,40 @@ class ParquetStore:
                     shutil.rmtree(directory)
                 raise
 
-    def _read(self, name: str, *, start: date | None = None) -> pl.DataFrame:
+    def _scan(
+        self, name: str, *, start: date | None = None, end: date | None = None
+    ) -> pl.LazyFrame:
         table = _TABLES[name]
         paths = self._files(name, table)
-        if name == "daily_bars" and start is not None:
+        if name == "daily_bars":
             paths = [
                 path
                 for path in paths
-                if int(path.parent.name.removeprefix("year=")) >= start.year
+                if (start is None or int(path.parent.name[5:]) >= start.year)
+                and (end is None or int(path.parent.name[5:]) <= end.year)
             ]
         for path in paths:
             _check_parquet(path, table)
         if not paths:
-            return pl.DataFrame(schema=table.schema)
-        if start is not None and "trade_date" in table.schema:
-            return (
-                pl.scan_parquet(paths, hive_partitioning=False)
-                .filter(pl.col("trade_date") >= start)
-                .sort(table.sort_by)
-                .collect()
+            return pl.DataFrame(schema=table.schema).lazy()
+        query = pl.scan_parquet(paths, hive_partitioning=False)
+        if name == "financial_pit":
+            existing = query.collect_schema()
+            query = query.with_columns(
+                pl.lit(None, dtype=dtype).alias(column)
+                for column, dtype in _PIT_OPTIONAL_COLUMNS.items()
+                if column not in existing
             )
-        frame = pl.read_parquet(paths, hive_partitioning=False).sort(table.sort_by)
-        if name == "financial_pit" and _compatible_pit_schema(frame.schema, table):
-            frame = _upgrade_pit_frame(frame)
-        return frame
+        date_col = "effective_date" if name == "financial_pit" else "trade_date"
+        if date_col in table.schema:
+            if start is not None:
+                query = query.filter(pl.col(date_col) >= start)
+            if end is not None:
+                query = query.filter(pl.col(date_col) <= end)
+        return query
+
+    def _read(self, name: str) -> pl.DataFrame:
+        return self._scan(name).sort(_TABLES[name].sort_by).collect()
 
     def read(self, name: str) -> pl.DataFrame:
         """Read all published partitions in the specified sort order."""
@@ -402,22 +473,10 @@ class ParquetStore:
         """Read one stock's daily bars with Parquet predicate pushdown."""
         if limit is not None and limit < 1:
             raise ValueError("limit must be positive")
-        with _STORAGE_LOCK.read_lock():
-            table = _TABLES["daily_bars"]
-            paths = ParquetStore(published_directory(self._data_dir))._files(
-                "daily_bars", table
-            )
-            for path in paths:
-                _check_parquet(path, table)
-            if not paths:
-                return pl.DataFrame(schema=table.schema)
-            query = pl.scan_parquet(paths, hive_partitioning=False).filter(
+        with self.read_snapshot() as read:
+            query = read.scan("daily_bars", start=start, end=end).filter(
                 pl.col("ts_code") == ts_code
             )
-            if start is not None:
-                query = query.filter(pl.col("trade_date") >= start)
-            if end is not None:
-                query = query.filter(pl.col("trade_date") <= end)
             query = query.sort("trade_date", descending=True)
             if limit is not None:
                 query = query.limit(limit)
@@ -451,8 +510,10 @@ class ParquetStore:
     def read_snapshot(self, *, start: date | None = None) -> Iterator[SnapshotReader]:
         """Read a set of tables from one consistent workspace publication."""
         with _STORAGE_LOCK.read_lock():
-            pinned = ParquetStore(published_directory(self._data_dir))
-            yield partial(pinned._read, start=start)
+            directory = published_directory(self._data_dir)
+            yield SnapshotReader(
+                directory, start, immutable=directory != self._data_dir
+            )
 
     @contextmanager
     def duckdb_views(self) -> Iterator[duckdb.DuckDBPyConnection]:

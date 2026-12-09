@@ -19,6 +19,16 @@ from quant_engine.data.base import (
 from quant_engine.data.providers._rows import portable_row, stock_row
 from quant_engine.data.store import published_directory
 
+_STOCK_TYPES = {"1", "A", "A_SHARE", "A股", "股票", "STOCK", "EQUITY"}
+_EXCHANGES = {
+    "SH": "SH",
+    "SSE": "SH",
+    "SZ": "SZ",
+    "SZSE": "SZ",
+    "BJ": "BJ",
+    "BSE": "BJ",
+}
+
 _FILES = {
     "stock_basic": "reference/stock_basic.parquet",
     "index_daily": "market/index_daily/part.parquet",
@@ -103,6 +113,27 @@ class LocalParquetProvider(BaseDataProvider):
         ]
         if self._partition(partition.scope, relative) != partition:
             raise ProviderError(f"Local data changed while reading: {relative}")
+        for row in rows:
+            if "ts_code" not in row or partition.scope == "index_daily":
+                continue
+            fields = (
+                ("type", "security_type")
+                if partition.scope == "stock_basic"
+                else ("security_type",)
+            )
+            if any(
+                field in row and str(row[field]).strip().upper() not in _STOCK_TYPES
+                for field in fields
+            ):
+                raise ProviderError("Unsupported security type in local stock data")
+            normalized = normalize_code(str(row["ts_code"]))
+            exchange = row.get("exchange")
+            if (
+                exchange is not None
+                and _EXCHANGES.get(str(exchange).strip().upper()) != normalized[-2:]
+            ):
+                raise ProviderError("Local security exchange conflicts with stock code")
+            row["ts_code"] = normalized
         if partition.scope == "stock_basic":
             return {
                 "stock_basic": [
@@ -116,9 +147,6 @@ class LocalParquetProvider(BaseDataProvider):
                     for row in rows
                 ]
             }
-        for row in rows:
-            if "ts_code" in row:
-                row["ts_code"] = normalize_code(str(row["ts_code"]))
         if partition.scope in ("daily_bars", "index_daily", "valuation_daily"):
             start = (
                 window.warmup_start if partition.scope == "daily_bars" else window.start

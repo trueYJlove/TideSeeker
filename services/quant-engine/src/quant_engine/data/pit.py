@@ -7,6 +7,7 @@ from datetime import date
 import polars as pl
 
 from quant_engine.data.base import Row, Value, as_date, number, required_date
+from quant_engine.data.sync_errors import MarketValidationError, ValidationCode
 
 _QUARTER_ENDS = ((3, 31), (6, 30), (9, 30), (12, 31))
 _REPORT_TYPES = ("Q1", "H1", "Q3", "FY")
@@ -28,7 +29,10 @@ def effective_date(
 ) -> date | None:
     announcement = _announcement_day(period, announcement)
     if not calendar or announcement < calendar[0]:
-        raise ValueError(f"Trading calendar does not cover announcement {announcement}")
+        raise MarketValidationError(
+            ValidationCode.CALENDAR,
+            f"Trading calendar does not cover announcement {announcement}",
+        )
     index = bisect_right(calendar, announcement)
     return calendar[index] if index < len(calendar) else None
 
@@ -110,8 +114,9 @@ def build_financial_pit(
         key = (str(row["ts_code"]), period, ann, seq)
         old = events.get(key)
         if old is not None and not _same_disclosure(old, row):
-            raise ValueError(
-                f"Conflicting financial disclosures without unique order: {key}"
+            raise MarketValidationError(
+                ValidationCode.DISCLOSURE,
+                f"Conflicting financial disclosures without unique order: {key}",
             )
         events.setdefault(key, row)
 

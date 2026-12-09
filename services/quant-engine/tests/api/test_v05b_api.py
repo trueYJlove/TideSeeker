@@ -427,6 +427,21 @@ def test_v05b_local_api_contract_and_research_endpoints(
             "PENDING",
         ]
 
+        page = client.get(
+            "/api/v1/data/sync-runs/run-1?limit=1&offset=1", headers=headers
+        ).json()
+        assert (page["total"], page["offset"], page["limit"]) == (2, 1, 1)
+        assert page["checkpoints"] == sync_detail.json()["checkpoints"][1:]
+        with transaction(config.database_path) as db:
+            db.execute(
+                "UPDATE sync_checkpoints SET error_message=? WHERE run_id='run-1'",
+                ("synthetic token at /example/private/input",),
+            )
+        legacy = client.get("/api/v1/data/sync-runs/run-1", headers=headers).json()
+        assert all(
+            item["error_message"] == "SYNC_FAILED" for item in legacy["checkpoints"]
+        )
+
         partial_close = client.post(
             "/api/v1/journal/trades",
             headers=headers,

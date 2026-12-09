@@ -343,3 +343,28 @@ def test_scoring_cannot_fill_an_empty_daily_factor_from_another_date() -> None:
     assert ranked["ts_code"].to_list() == ["B"]
     assert ranked["pct_ep_ttm"].to_list() == [50.0]
     assert ranked["total_score"].to_list() == pytest.approx([50.0])
+
+
+def test_factor_history_crosses_year_and_long_suspension(tmp_path: Path) -> None:
+    store = ParquetStore(tmp_path)
+    day = date(2025, 6, 2)
+    before = _market(80)
+    resumed = before.tail(1).with_columns(pl.lit(day).alias("trade_date"))
+    stalled = resumed.with_columns(
+        pl.lit(date(2025, 1, 2)).alias("trade_date"), is_suspended=True
+    )
+    frames = [before, pl.concat([stalled, resumed])]
+    schema = store.schema("daily_bars")
+    for frame in frames:
+        frame = frame.with_columns(
+            pl.lit(None, dtype=dtype).alias(name)
+            for name, dtype in schema.items()
+            if name not in frame.columns
+        )
+        store.write(
+            "daily_bars", frame.select(schema.names()), year=frame["trade_date"][0].year
+        )
+    with store.read_snapshot() as read:
+        actual = read.factor_history(day, 60)
+        full = read("daily_bars").filter(~pl.col("is_suspended")).tail(60)
+        assert_frame_equal(actual, full)

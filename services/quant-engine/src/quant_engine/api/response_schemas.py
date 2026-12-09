@@ -393,6 +393,9 @@ class DataSyncRunDetailResponse(StrictResponseModel):
     mv_mode: str | None
     has_delisted: bool | None
     created_at: str | None
+    total: int
+    limit: int
+    offset: int
     checkpoints: list[SyncCheckpointItem]
 
 

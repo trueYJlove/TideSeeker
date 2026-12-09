@@ -3,6 +3,7 @@
 from asyncio import to_thread
 from collections.abc import Mapping
 from datetime import date
+from functools import lru_cache
 from pathlib import Path
 from threading import Event
 
@@ -21,7 +22,7 @@ from quant_engine.api.response_schemas import (
 )
 from quant_engine.api.schemas import DataSyncRequest
 from quant_engine.data.base import BaseDataProvider, DateRange
-from quant_engine.data.store import ParquetStore
+from quant_engine.data.store import ParquetStore, SnapshotReader
 from quant_engine.db.repositories import WorkspaceRepository
 from quant_engine.db.sqlite import transaction
 
@@ -29,65 +30,90 @@ router = APIRouter(prefix="/api/v1/data", tags=["data"])
 
 
 def _coverage(store: ParquetStore, database_path: Path) -> dict[str, object]:
-    with store.read_snapshot() as read:
-        calendar = read("trade_calendar")
-        daily = read("daily_bars")
-        indices = read("index_daily")
-        valuation = read("valuation_daily")
-        financial = read("financial_pit")
-        stocks = read("stock_basic")
-    if calendar.is_empty():
-        days: list[date] = []
-        start = end = None
-    else:
-        days = calendar["trade_date"].unique().sort().to_list()
-        start, end = min(days), max(days)
-    denominator = len(days)
-
-    def within(frame: pl.DataFrame, column: str) -> pl.DataFrame:
-        if not days or frame.is_empty():
-            return frame.head(0)
-        return frame.filter(pl.col(column).is_in(days))
-
-    daily_window = within(daily, "trade_date")
-    index_window = within(indices, "trade_date")
-    valuation_window = within(valuation, "trade_date")
-    financial_window = within(financial, "effective_date")
-    daily_days = (
-        daily_window["trade_date"].n_unique() if not daily_window.is_empty() else 0
-    )
-    valuation_days = (
-        valuation_window["trade_date"].n_unique()
-        if not valuation_window.is_empty()
-        else 0
-    )
-    financial_days = (
-        financial_window["effective_date"].n_unique()
-        if not financial_window.is_empty()
-        else 0
-    )
-    required_indices = ("000300.SH", "000852.SH", "000985.CSI")
-    index_coverage: dict[str, object] = {}
-    for index_code in required_indices:
-        rows = index_window.filter(pl.col("index_code") == index_code)
-        covered = rows["trade_date"].n_unique() if not rows.is_empty() else 0
-        index_coverage[index_code] = {
-            "start": rows["trade_date"].min() if not rows.is_empty() else None,
-            "end": rows["trade_date"].max() if not rows.is_empty() else None,
-            "covered_sessions": covered,
-            "coverage_pct": 100.0 * covered / denominator if denominator else 0.0,
-        }
     with transaction(database_path) as db:
         sync_row = db.execute(
             """SELECT provider, pit_mode FROM data_sync_runs
             ORDER BY created_at DESC, rowid DESC LIMIT 1"""
         ).fetchone()
     pit_mode = sync_row[1] if sync_row is not None else None
+    with store.read_snapshot() as read:
+        if read.immutable:
+            return _published_coverage(read.directory, pit_mode)
+        return _coverage_tables(read, pit_mode)
+
+
+@lru_cache(maxsize=8)
+def _published_coverage(directory: Path, pit_mode: str | None) -> dict[str, object]:
+    return _coverage_tables(SnapshotReader(directory), pit_mode)
+
+
+def _coverage_tables(read: SnapshotReader, pit_mode: str | None) -> dict[str, object]:
+    days: list[date] = (
+        read.scan("trade_calendar")
+        .select("trade_date")
+        .unique()
+        .sort("trade_date")
+        .collect()["trade_date"]
+        .to_list()
+    )
+    start, end = (days[0], days[-1]) if days else (None, None)
+    denominator = len(days)
+
+    def within(name: str, column: str = "trade_date") -> pl.LazyFrame:
+        return read.scan(name, start=start, end=end).filter(pl.col(column).is_in(days))
+
+    day = pl.col("trade_date")
+    daily = (
+        within("daily_bars")
+        .select(
+            day.min().alias("start"),
+            day.max().alias("end"),
+            pl.col("ts_code").n_unique().alias("valid_stock_count"),
+            day.n_unique().alias("covered_sessions"),
+            pl.col("total_mv").count().alias("available_mv"),
+        )
+        .collect()
+        .row(0, named=True)
+    )
+    daily_days = daily["covered_sessions"]
+    available_mv = daily.pop("available_mv")
+    valuation_days = within("valuation_daily").select(day.n_unique()).collect().item()
+    financial_days = (
+        within("financial_pit", "effective_date")
+        .select(pl.col("effective_date").n_unique())
+        .collect()
+        .item()
+    )
+    required_indices = ("000300.SH", "000852.SH", "000985.CSI")
+    indices = (
+        within("index_daily")
+        .filter(pl.col("index_code").is_in(required_indices))
+        .group_by("index_code")
+        .agg(
+            day.min().alias("start"),
+            day.max().alias("end"),
+            day.n_unique().alias("covered_sessions"),
+        )
+        .collect()
+    )
+    summaries = {row.pop("index_code"): row for row in indices.to_dicts()}
+    index_coverage = {}
+    for code in required_indices:
+        row = summaries.get(code, {"start": None, "end": None, "covered_sessions": 0})
+        index_coverage[code] = {
+            **row,
+            "coverage_pct": 100.0 * row["covered_sessions"] / denominator
+            if denominator
+            else 0.0,
+        }
+    has_delisted = (
+        read.scan("stock_basic")
+        .select(pl.col("is_delisted").fill_null(False).any())
+        .collect()
+        .item()
+    )
     warnings: list[dict[str, str]] = []
-    if (
-        not daily_window.is_empty()
-        and daily_window["total_mv"].null_count() == daily_window.height
-    ):
+    if daily_days and not available_mv:
         warnings.append(
             {
                 "code": "MARKET_CAP_UNAVAILABLE",
@@ -116,16 +142,7 @@ def _coverage(store: ParquetStore, database_path: Path) -> dict[str, object]:
             "trading_sessions": denominator,
         },
         "daily_bars": {
-            "start": daily_window["trade_date"].min()
-            if not daily_window.is_empty()
-            else None,
-            "end": daily_window["trade_date"].max()
-            if not daily_window.is_empty()
-            else None,
-            "valid_stock_count": daily_window["ts_code"].n_unique()
-            if not daily_window.is_empty()
-            else 0,
-            "covered_sessions": daily_days,
+            **daily,
             "coverage_pct": 100.0 * daily_days / denominator if denominator else 0.0,
         },
         "index_daily": index_coverage,
@@ -140,11 +157,7 @@ def _coverage(store: ParquetStore, database_path: Path) -> dict[str, object]:
             "coverage_pct": financial_coverage,
             "pit_mode": pit_mode,
         },
-        "has_delisted": bool(
-            not stocks.is_empty()
-            and "is_delisted" in stocks.columns
-            and stocks["is_delisted"].fill_null(False).any()
-        ),
+        "has_delisted": has_delisted,
         "warnings": warnings,
     }
 
@@ -260,9 +273,11 @@ async def list_data_sync_runs(
 async def get_data_sync_run(
     request: Request,
     run_id: str = PathParam(min_length=1, max_length=64),
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
 ) -> dict[str, object]:
     repository: WorkspaceRepository = request.app.state.context.repository
-    run = await to_thread(repository.sync_run_detail, run_id)
+    run = await to_thread(repository.sync_run_detail, run_id, limit, offset)
     if run is None:
         raise ApiError(404, "RESOURCE_NOT_FOUND", "Data sync run not found")
     return run

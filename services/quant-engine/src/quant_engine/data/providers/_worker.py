@@ -1,15 +1,69 @@
 """Line-based bridge to the separate adapter runtime."""
 
 import json
+import math
 import os
 import signal
 import subprocess
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Thread
-from typing import TextIO, cast
+from typing import BinaryIO, cast
 
 from quant_engine.data.base import ProviderError, Row, TransientProviderError
+
+_MAX_REPLY_BYTES = 16 * 1024 * 1024
+
+
+class _InvalidReply(ProviderError):
+    pass
+
+
+def _response(line: bytes, request_id: int) -> list[Row]:
+    if len(line) > _MAX_REPLY_BYTES:
+        raise _InvalidReply("Adapter response exceeds the byte limit")
+    if not line.endswith(b"\n"):
+        raise _InvalidReply("Incomplete adapter response")
+    try:
+        reply = json.loads(line.decode("utf-8"))
+    except (ValueError, RecursionError):
+        raise _InvalidReply("Invalid adapter JSON") from None
+    if (
+        not isinstance(reply, dict)
+        or type(reply.get("id")) is not int
+        or reply.pop("id") != request_id
+    ):
+        raise _InvalidReply("Unexpected adapter response ID")
+    if set(reply) == {"error", "kind"} and isinstance(reply["error"], str):
+        kind = reply["kind"]
+        if kind == "limited":
+            raise TransientProviderError("Adapter rate limited", limited=True)
+        if kind == "disconnected":
+            raise TransientProviderError("Adapter disconnected", disconnected=True)
+        if kind == "permanent":
+            raise ProviderError("Adapter request failed")
+    if set(reply) == {"rows"} and isinstance(reply["rows"], list):
+        rows = reply["rows"]
+        if all(
+            isinstance(row, dict)
+            and all(
+                value is None
+                or isinstance(value, (str, int))
+                or isinstance(value, float)
+                and math.isfinite(value)
+                for value in row.values()
+            )
+            for row in rows
+        ):
+            return cast(list[Row], rows)
+    raise _InvalidReply("Invalid adapter response structure")
+
+
+def _read_reply(stream: BinaryIO, result: Queue[bytes]) -> None:
+    try:
+        result.put(stream.readline(_MAX_REPLY_BYTES + 1))
+    except (OSError, ValueError):
+        result.put(b"")
 
 
 class AdapterWorker:
@@ -23,18 +77,10 @@ class AdapterWorker:
         )
         self._script = directory / "worker.py"
         self._provider = provider
-        self._process: subprocess.Popen[str] | None = None
-        self._replies: Queue[str | None] = Queue()
+        self._request_id = 0
+        self._process: subprocess.Popen[bytes] | None = None
 
-    @staticmethod
-    def _read_replies(stream: TextIO, replies: Queue[str | None]) -> None:
-        try:
-            for line in stream:
-                replies.put(line)
-        finally:
-            replies.put(None)
-
-    def _connect(self) -> subprocess.Popen[str]:
+    def _connect(self) -> subprocess.Popen[bytes]:
         if self._process is not None:
             return self._process
         if not self._python.is_file():
@@ -51,41 +97,39 @@ class AdapterWorker:
                 for key, value in os.environ.items()
                 if key.upper() != "TUSHARE_TOKEN"
             },
-            encoding="utf-8",
             start_new_session=os.name != "nt",
         )
-        assert self._process.stdout is not None
-        self._replies = Queue()
-        Thread(
-            target=self._read_replies,
-            args=(self._process.stdout, self._replies),
-            daemon=True,
-        ).start()
         return self._process
 
     def query(self, api: str, **params: str | int) -> list[Row]:
         process = self._connect()
-        assert process.stdin is not None
-        command = json.dumps({"provider": self._provider, "api": api, "params": params})
+        assert process.stdin is not None and process.stdout is not None
+        self._request_id += 1
+        request_id = self._request_id
+        command = json.dumps(
+            {"id": request_id, "provider": self._provider, "api": api, "params": params}
+        )
         try:
-            process.stdin.write(command + "\n")
+            process.stdin.write((command + "\n").encode("utf-8"))
             process.stdin.flush()
-            line = self._replies.get(timeout=90)
+            replies: Queue[bytes] = Queue(maxsize=1)
+            Thread(
+                target=_read_reply, args=(process.stdout, replies), daemon=True
+            ).start()
+            line = replies.get(timeout=90)
         except (OSError, Empty) as error:
+            self.terminate()
             raise TransientProviderError(
                 "Adapter worker unavailable", disconnected=True
             ) from error
-        if line is None:
+        if not line:
+            self.terminate()
             raise TransientProviderError("Adapter worker exited", disconnected=True)
-        reply = json.loads(line)
-        kind = reply.get("kind")
-        if kind == "limited":
-            raise TransientProviderError(str(reply["error"]), limited=True)
-        if kind == "disconnected":
-            raise TransientProviderError(str(reply["error"]), disconnected=True)
-        if kind == "permanent":
-            raise ProviderError(str(reply["error"]))
-        return cast(list[Row], reply["rows"])
+        try:
+            return _response(line, request_id)
+        except _InvalidReply:
+            self.terminate()
+            raise
 
     def close(self) -> None:
         if self._process is None:
@@ -138,5 +182,10 @@ class AdapterWorker:
         if process.poll() is None:
             process.kill()
             process.wait(timeout=0.5)
+        if process.stdin is not None:
+            try:
+                process.stdin.close()
+            except OSError:
+                pass
         if process.stdout is not None:
             process.stdout.close()

@@ -1,3 +1,4 @@
+import type { ApiMethods } from '../../src/shared/ipc-contract';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -17,7 +18,7 @@ const openTrade: Trade = {
   id: 7, ts_code: '600001.SH', entry_date: '2025-06-30', entry_price: 12.5, entry_shares: 100,
   exit_date: null, exit_price: null, exit_shares: null, model_rank_at_entry: 2, regime_at_entry: 'BULL_SMALL',
   realized_return_pct: null, benchmark_topk_return_pct: null, snapshot_id: 42, note: '人工观察',
-  created_at: '2025-07-01T02:00:00Z', updated_at: null, is_adj_corrected: true,
+  created_at: '2025-07-01T02:00:00Z', realized_return_source: 'PENDING', benchmark_source: 'AUTO', updated_at: null, is_adj_corrected: false,
 };
 
 const tradeSummary: components['schemas']['JournalSummary'] = {
@@ -63,8 +64,8 @@ function defaultApi(initialTrades: Trade[] = []) {
       return { data: { trade: updated } };
     }),
     deleteJournalTrade: vi.fn(async (id: number) => { trades = trades.filter((item) => item.id !== id); return { data: { deleted: true, id } }; }),
-    listDataSyncRuns: vi.fn(async () => ({ data: { items: [], total: 0, limit: 20, offset: 0 } })),
-    getDataSyncRun: vi.fn(), startDataSync: vi.fn(), getSystemHealth: vi.fn(), getJob: vi.fn(), cancelJob: vi.fn(),
+    listDataSyncRuns: vi.fn<ApiMethods['listDataSyncRuns']>(async () => ({ data: { items: [], total: 0, limit: 20, offset: 0 } })),
+    getDataSyncRun: vi.fn<ApiMethods['getDataSyncRun']>(), startDataSync: vi.fn(), getSystemHealth: vi.fn(), getJob: vi.fn(), cancelJob: vi.fn(),
     getLatestRegime: vi.fn(), listStrategies: vi.fn(), runScreening: vi.fn(), listScreeningSnapshots: vi.fn(), getScreeningSnapshot: vi.fn(),
     listBacktests: vi.fn(), getBacktestDetail: vi.fn(), getBacktestNav: vi.fn(), getBacktestQuantiles: vi.fn(), listBacktestTrades: vi.fn(), startBacktest: vi.fn(),
   };
@@ -141,7 +142,9 @@ describe('JournalDataCenter', () => {
   });
 
   it('shows the adjusted-price correction badge and requires confirmation before deletion', async () => {
-    const api = defaultApi([openTrade]);
+    const api = defaultApi([{ ...openTrade, exit_date: '2025-07-15',
+      exit_shares: 100, exit_price: 13, realized_return_pct: 0.04,
+      realized_return_source: 'ADJUSTED', is_adj_corrected: true }]);
     renderPage(api);
     expect(await screen.findByText('已复权修正')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '删除 600001.SH 交易记录' }));
@@ -154,13 +157,18 @@ describe('JournalDataCenter', () => {
   it('expands a sync run to show partition checkpoints', async () => {
     const api = defaultApi();
     api.listDataSyncRuns.mockResolvedValue({ data: { items: [{ id: 'sync-1', provider: 'baostock', sync_scope: 'daily', status: 'FAILED', pit_mode: null, st_mode: null, mv_mode: null, has_delisted: null, created_at: '2025-08-01T08:00:00Z', checkpoints: { total: 1, done: 0, failed: 1, pending: 0 } }], total: 1, limit: 20, offset: 0 } });
-    api.getDataSyncRun.mockResolvedValue({ data: { id: 'sync-1', provider: 'baostock', sync_scope: 'daily', status: 'FAILED', pit_mode: null, st_mode: null, mv_mode: null, has_delisted: null, created_at: '2025-08-01T08:00:00Z', checkpoints: [{ sync_scope: 'daily_bars', partition_key: '2025-07', status: 'FAILED', rows_fetched: 0, retry_count: 2, error_message: '临时网络错误' }] } });
+    api.getDataSyncRun.mockImplementation(async (_id, query) => ({ data: { total: 51, limit: 50, offset: query?.offset ?? 0, id: 'sync-1', provider: 'baostock', sync_scope: 'daily', status: 'FAILED', pit_mode: null, st_mode: null, mv_mode: null, has_delisted: null, created_at: '2025-08-01T08:00:00Z', checkpoints: [{ sync_scope: 'daily_bars', partition_key: query?.offset ? 'page-two' : '2025-07', status: 'FAILED', rows_fetched: 0, retry_count: 2, error_message: '临时网络错误' }] } }));
     renderPage(api, { activeTab: 'data' });
     const run = await screen.findByRole('button', { name: /2025-08-01T08:00:00Z/ });
     fireEvent.click(run);
     expect(await screen.findByText('daily_bars · 2025-07')).toBeTruthy();
     expect(screen.getByText('临时网络错误')).toBeTruthy();
     expect(screen.getByText('2')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+    expect(await screen.findByText('daily_bars · page-two')).toBeTruthy();
+    expect(api.getDataSyncRun).toHaveBeenCalledWith('sync-1', { limit: 50, offset: 50 });
+    fireEvent.click(screen.getByRole('button', { name: '上一页' }));
+    expect(await screen.findByText('daily_bars · 2025-07')).toBeTruthy();
   });
 
   it('consumes a source signal draft once while keeping its signal date read-only', async () => {

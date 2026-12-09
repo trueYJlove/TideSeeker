@@ -29,7 +29,7 @@ const closedTrade: Trade = {
   id: 9, ts_code: '600001.SH', entry_date: '2025-06-15', entry_price: 9.5, entry_shares: 100,
   exit_date: '2025-06-30', exit_price: 10.1, exit_shares: 100, model_rank_at_entry: 2,
   regime_at_entry: 'BULL_SMALL', realized_return_pct: 0.063, benchmark_topk_return_pct: 0.02,
-  snapshot_id: 42, note: null, created_at: null, updated_at: null, is_adj_corrected: false,
+  snapshot_id: 42, note: null, created_at: null, realized_return_source: 'RAW', benchmark_source: 'AUTO', updated_at: null, is_adj_corrected: false,
 };
 
 const attribution = (overrides: Partial<Attribution> = {}): Attribution => ({
@@ -37,7 +37,7 @@ const attribution = (overrides: Partial<Attribution> = {}): Attribution => ({
   profile: { ts_code: '600001.SH', name: '样本科技', exchange: 'SH', board: '主板', industry_l1: '电子', list_date: '2000-01-01' },
   latest_bar: bar(),
   snapshot_attribution: {
-    snapshot_id: 42, strategy_id: 'alpha', trade_date: '2025-06-30', regime: 'BULL_SMALL', rank_no: 2, total_score: 0.72,
+    snapshot_id: 42, weight_source: 'SNAPSHOT', strategy_id: 'alpha', trade_date: '2025-06-30', regime: 'BULL_SMALL', rank_no: 2, total_score: 0.72,
     factors: [
       { factor_id: 'momentum<svg>', raw_value: 0.2, percentile: 80, weight: 0.02, contribution: 0.4, excess_contribution: 0.6 },
       { factor_id: 'quality', raw_value: 4, percentile: 20, weight: 0.01, contribution: 0.04, excess_contribution: -0.3 },
@@ -141,9 +141,9 @@ describe('StockDetail', () => {
     const option = chartOptions().find((item) => (item as { series?: Array<{ name?: string }> }).series?.some((series) => series.name === '相对中位数超额贡献'));
     expect(option).toBeTruthy();
     const series = (option as { series: Array<{ data?: Array<{ value: number; itemStyle: { color: string } }> }> }).series[0];
-    expect(series.data?.map((item) => item.value)).toEqual([0.6, -0.3]);
-    expect(series.data?.[0]?.itemStyle.color).toBe('#c2414b');
-    expect(series.data?.[1]?.itemStyle.color).toBe('#16815d');
+    expect(series?.data?.map((item) => item.value)).toEqual([0.6, -0.3]);
+    expect(series?.data?.[0]?.itemStyle.color).toBe('#c2414b');
+    expect(series?.data?.[1]?.itemStyle.color).toBe('#16815d');
     const tooltip = (option as { tooltip: { formatter: (input: unknown) => string } }).tooltip;
     const tooltipText = tooltip.formatter([{ dataIndex: 0 }]);
     expect(tooltipText).toContain('momentum&lt;svg&gt;');
