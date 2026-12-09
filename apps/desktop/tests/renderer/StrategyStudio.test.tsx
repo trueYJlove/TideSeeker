@@ -1,0 +1,269 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { components } from '../../src/shared/api-types';
+import { StrategyStudioPage } from '../../src/renderer/pages/StrategyStudio';
+
+const engineState = vi.hoisted(() => ({ status: 'READY' as 'READY' | 'STARTING' }));
+
+vi.mock('../../src/renderer/lib/job-store', () => ({
+  useJobStore: () => ({ engine: { status: engineState.status, message: null }, jobs: [] }),
+}));
+
+type StrategyConfig = components['schemas']['StrategyConfig'];
+type StrategyDetail = components['schemas']['StrategyDetailResponse'];
+
+const config: StrategyConfig = {
+  id: 'a_share_regime_v1',
+  version: '1',
+  routes: {
+    BULL_LARGE: 'bull_large',
+    BULL_SMALL: 'bull_small',
+    OSC_LARGE: 'osc_large',
+    OSC_SMALL: 'osc_small',
+    BEAR_RISK_OFF: 'bear_risk_off',
+  },
+  sub_strategies: {
+    bull_large: { top_k: 5, factors: [{ id: 'manual_signal', weight: 0.6, direction: null }] },
+    bull_small: { top_k: 0, factors: [] },
+    osc_large: { top_k: 4, factors: [{ id: 'momentum_20d', weight: 1, direction: 'desc' }] },
+    osc_small: { top_k: 3, factors: [{ id: 'momentum_20d', weight: 1, direction: 'desc' }] },
+    bear_risk_off: { top_k: 0, factors: [] },
+  },
+  universe_filters: [
+    { field: 'is_st', op: 'eq', value: false },
+    { field: 'is_suspended', op: 'eq', value: false },
+    { field: 'board', op: 'in', value: ['MAIN', 'STAR'] },
+    { field: 'industry_l1', op: 'eq', value: '先进制造' },
+  ],
+};
+
+const metadata: components['schemas']['StrategyMetadata'] = {
+  id: 'a_share_regime_v1', version: '1', is_builtin: true, is_active: true, content_hash: 'a'.repeat(64), updated_at: null,
+};
+
+const detail: StrategyDetail = {
+  metadata,
+  yaml_content: 'id: a_share_regime_v1\nversion: "1"\n',
+  parsed_config: config,
+  available_factors: [
+    { id: 'manual_signal', lookback_days: 20, default_direction: null, requires_fundamental: false, display_name: '人工信号', category: '情绪' },
+    { id: 'momentum_20d', lookback_days: 20, default_direction: 'desc', requires_fundamental: false, display_name: '20 日动量', category: '趋势' },
+    { id: 'roe_ttm', lookback_days: 240, default_direction: 'desc', requires_fundamental: true, display_name: '净资产收益率', category: '质量' },
+  ],
+  universe_filter_schema: {
+    boolean_fields: ['is_st', 'is_suspended'],
+    text_fields: ['ts_code', 'board', 'exchange', 'industry_l1'],
+    numeric_fields: ['close', 'volume', 'amount', 'turnover_rate', 'total_mv', 'circ_mv'],
+    operators: ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'in', 'not_in'],
+    units: { close: 'CNY/share', volume: 'share', amount: 'CNY', turnover_rate: '%', total_mv: 'CNY', circ_mv: 'CNY' },
+    boards: ['MAIN', 'CHINEXT', 'STAR', 'BSE'],
+  },
+};
+
+const validationFailure: components['schemas']['StrategyValidationResponse'] = {
+  valid: false,
+  content_hash: null,
+  parsed_config: null,
+  normalized_yaml: null,
+  errors: [{ loc: ['routes', 'BEAR_RISK_OFF'], code: 'MISSING_ROUTE', message: '缺少五态路由。' }],
+};
+
+function makeApi() {
+  const strategies = [
+    metadata,
+    { ...metadata, id: 'custom_alpha', is_builtin: false, is_active: true },
+    { ...metadata, id: 'custom_inactive', is_builtin: false, is_active: false },
+  ];
+  const api = {
+    listStrategies: vi.fn(async () => ({ data: { items: strategies, total: strategies.length } })),
+    getStrategyDetail: vi.fn(async (id: string) => ({
+      data: {
+        ...detail,
+        metadata: {
+          ...metadata,
+          id,
+          is_builtin: id === 'a_share_regime_v1',
+          is_active: id !== 'custom_inactive',
+        },
+        parsed_config: { ...config, id },
+      },
+    })),
+    validateStrategy: vi.fn(async (request: components['schemas']['StrategyValidateRequest']) => {
+      if (request.yaml_content === 'invalid_yaml: [') return { data: validationFailure };
+      const parsedConfig = request.parsed_config ?? config;
+      return {
+        data: {
+          valid: true,
+          content_hash: 'validated-hash',
+          parsed_config: parsedConfig,
+          normalized_yaml: 'normalized strategy yaml\n',
+          errors: [],
+        },
+      };
+    }),
+    createStrategy: vi.fn(async (request: components['schemas']['StrategyCreateRequest']) => ({
+      data: {
+        metadata: { ...metadata, id: request.id, is_builtin: false, is_active: request.is_active },
+        yaml_content: request.yaml_content,
+        parsed_config: { ...config, id: request.id },
+      },
+    })),
+    updateStrategy: vi.fn(async () => ({ data: { metadata } })),
+  };
+  return api;
+}
+
+function renderPage(api = makeApi(), engineStatus: 'READY' | 'STARTING' = 'READY') {
+  engineState.status = engineStatus;
+  Object.defineProperty(window, 'tideseeker', {
+    configurable: true,
+    value: { api, engine: { getLifecycleState: vi.fn(), restart: vi.fn(), onLifecycleChange: vi.fn(() => () => undefined) } },
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0, staleTime: 0 } } });
+  return {
+    ...render(<QueryClientProvider client={client}><StrategyStudioPage onGoToBacktest={vi.fn()} /></QueryClientProvider>),
+    api,
+    client,
+  };
+}
+
+beforeEach(() => { vi.clearAllMocks(); engineState.status = 'READY'; });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+describe('StrategyStudio', () => {
+  it('shows friendly engine gating and does not query while the engine is unavailable', async () => {
+    const api = makeApi();
+    renderPage(api, 'STARTING');
+
+    expect(await screen.findByText('策略配置暂不可用')).toBeTruthy();
+    expect(api.listStrategies).not.toHaveBeenCalled();
+    expect(api.getStrategyDetail).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: '新建策略' })).toHaveProperty('disabled', true);
+  });
+
+  it('protects built-in configuration and creates a custom copy through engine validation', async () => {
+    const api = makeApi();
+    renderPage(api);
+    expect(await screen.findByRole('heading', { name: 'a_share_regime_v1' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '保存变更' })).toHaveProperty('disabled', true);
+    expect(screen.getByRole('button', { name: '停用策略' })).toHaveProperty('disabled', true);
+    expect(screen.getByLabelText('五态路由 BEAR_RISK_OFF')).toHaveProperty('disabled', true);
+
+    fireEvent.click(screen.getByRole('button', { name: '复制为自定义策略' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('新策略 ID'), { target: { value: 'copy_alpha' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '校验并创建' }));
+
+    await waitFor(() => expect(api.validateStrategy).toHaveBeenCalledWith({
+      parsed_config: expect.objectContaining({ id: 'copy_alpha' }),
+    }));
+    await waitFor(() => expect(api.createStrategy).toHaveBeenCalledWith({
+      id: 'copy_alpha',
+      yaml_content: 'normalized strategy yaml\n',
+      is_active: true,
+    }));
+    expect(api.updateStrategy).not.toHaveBeenCalled();
+    expect(await screen.findByRole('heading', { name: 'copy_alpha' })).toBeTruthy();
+  });
+
+  it('maps all five regimes, requires a direction when the factor has no default, and shows the weight sum', async () => {
+    renderPage();
+    expect(await screen.findByRole('heading', { name: 'a_share_regime_v1' })).toBeTruthy();
+    expect(screen.getByLabelText('五态路由 BEAR_RISK_OFF')).toHaveProperty('value', 'bear_risk_off');
+    const direction = screen.getByLabelText('方向 bull_large 1');
+    expect(direction).toHaveProperty('required', true);
+    expect(direction).toHaveProperty('value', '');
+    expect(screen.getByText(/权重和 0\.6000/)).toBeTruthy();
+  });
+
+  it('locks a zero top_k branch to cash-only and clears its factors', async () => {
+    renderPage();
+    await screen.findByLabelText('top_k bull_large');
+    fireEvent.change(screen.getByLabelText('top_k bull_large'), { target: { value: '0' } });
+
+    expect(await screen.findAllByText('空仓模式')).toHaveLength(3);
+    expect(screen.queryByLabelText('因子 bull_large 1')).toBeNull();
+    expect(screen.getAllByText(/因子列表已清空且不参与权重和校验/)).toHaveLength(3);
+  });
+
+  it('shows strong safety warnings when excluding filters are removed and explains industry reference timing', async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /custom_alpha/ }));
+    await screen.findByRole('heading', { name: 'custom_alpha' });
+    await screen.findByText('行业分类基于当前最新参考表，长周期历史回测可能存在轻微行业归属偏移。');
+    fireEvent.click(screen.getByRole('button', { name: '删除过滤条件 1' }));
+
+    const warning = await screen.findByRole('alert');
+    expect(warning.textContent).toContain('缺少 is_st = false');
+    expect(warning.textContent).toContain('可能纳入 ST 股票');
+  });
+
+  it('uses engine validation for both editor directions and keeps invalid YAML visible with field errors', async () => {
+    const api = makeApi();
+    renderPage(api);
+    await screen.findByRole('heading', { name: 'a_share_regime_v1' });
+
+    fireEvent.click(screen.getByRole('button', { name: '切换到 YAML 源码' }));
+    const editor = await screen.findByRole('textbox', { name: '策略 YAML 源码' });
+    await waitFor(() => expect(api.validateStrategy).toHaveBeenCalledWith({
+      parsed_config: expect.objectContaining({ id: 'a_share_regime_v1' }),
+    }));
+    expect(editor).toHaveProperty('value', 'normalized strategy yaml\n');
+
+    fireEvent.change(editor, { target: { value: 'invalid_yaml: [' } });
+    fireEvent.click(screen.getByRole('button', { name: '校验配置' }));
+    expect(await screen.findByText('MISSING_ROUTE')).toBeTruthy();
+    expect(screen.getByText('缺少五态路由。')).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: '策略 YAML 源码' })).toHaveProperty('value', 'invalid_yaml: [');
+
+    fireEvent.change(screen.getByRole('textbox', { name: '策略 YAML 源码' }), { target: { value: 'valid_yaml: true' } });
+    fireEvent.click(screen.getByRole('button', { name: '校验并返回结构化视图' }));
+    expect(await screen.findByLabelText('五态路由 BEAR_RISK_OFF')).toBeTruthy();
+    expect(api.validateStrategy).toHaveBeenCalledWith({ yaml_content: 'invalid_yaml: [' });
+    expect(api.validateStrategy).toHaveBeenCalledWith({ yaml_content: 'valid_yaml: true' });
+  });
+
+  it('disables backtest for inactive strategies and displays precise reason details from the API', async () => {
+    const api = makeApi();
+    renderPage(api);
+    fireEvent.click(await screen.findByRole('button', { name: /custom_inactive/ }));
+    await screen.findByRole('heading', { name: 'custom_inactive' });
+    expect(screen.getByRole('button', { name: '去回测实验室验证' })).toHaveProperty('disabled', true);
+    expect(screen.getByText('该策略已停用，不能发起新的回测；启用后可继续验证。')).toBeTruthy();
+
+    api.updateStrategy = vi.fn(async () => ({
+      error: { code: 'CONFLICT', message: 'conflict', details: { reason: 'STRATEGY_INACTIVE' } },
+    }));
+    fireEvent.click(screen.getByRole('button', { name: '启用策略' }));
+    await waitFor(() => expect(api.updateStrategy).toHaveBeenCalledWith('custom_inactive', { is_active: true }));
+    expect(await screen.findByText('该策略已停用，请先启用后再发起回测。')).toBeTruthy();
+  });
+
+  it('shows localized duplicate and immutable error reasons returned by the API', async () => {
+    const duplicateApi = makeApi();
+    duplicateApi.createStrategy = vi.fn(async () => ({
+      error: { code: 'CONFLICT', message: 'already exists', details: { reason: 'STRATEGY_ALREADY_EXISTS' } },
+    }));
+    renderPage(duplicateApi);
+    await screen.findByRole('heading', { name: 'a_share_regime_v1' });
+    fireEvent.click(screen.getByRole('button', { name: '复制为自定义策略' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('新策略 ID'), { target: { value: 'new_copy' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '校验并创建' }));
+    expect(await within(dialog).findByText('策略 ID 已存在，请换一个 ID。')).toBeTruthy();
+    cleanup();
+
+    const immutableApi = makeApi();
+    immutableApi.updateStrategy = vi.fn(async () => ({
+      error: { code: 'FORBIDDEN', message: 'forbidden', details: { reason: 'BUILTIN_STRATEGY_IMMUTABLE' } },
+    }));
+    renderPage(immutableApi);
+    fireEvent.click(await screen.findByRole('button', { name: /custom_alpha/ }));
+    await screen.findByRole('heading', { name: 'custom_alpha' });
+    fireEvent.change(screen.getByLabelText('top_k bull_large'), { target: { value: '6' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存变更' }));
+    await waitFor(() => expect(immutableApi.updateStrategy).toHaveBeenCalledWith('custom_alpha', { yaml_content: 'normalized strategy yaml\n' }));
+    expect(await screen.findByText('内置策略受保护，请先复制为自定义策略后再编辑。')).toBeTruthy();
+  });
+});

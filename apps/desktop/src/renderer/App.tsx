@@ -1,10 +1,11 @@
-import { useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { Activity, BarChart3, BriefcaseBusiness, ChartNoAxesCombined, ChevronRight, CircleUserRound, Compass, Database, Waves } from 'lucide-react';
 import { JobProgressBar } from './components/JobProgressBar';
 import { TopStatusBar } from './components/TopStatusBar';
 import { BacktestLabPage } from './pages/BacktestLab';
 import { TodayDashboardPage } from './pages/TodayDashboard';
 import { StockDetailPage } from './pages/StockDetail';
+import { StrategyStudioPage } from './pages/StrategyStudio';
 import { JournalDataCenterPage } from './pages/JournalDataCenter';
 import type { JournalDraft, JournalTab, Page, StockContext } from './lib/navigation';
 
@@ -12,11 +13,8 @@ const enabledNavigation: Array<{ id: Page; label: string; icon: typeof BarChart3
   { id: 'backtest', label: '风格回测实验室', icon: ChartNoAxesCombined },
   { id: 'today', label: '今日决策看板', icon: Compass },
   { id: 'stock', label: '个股归因详情', icon: Activity },
+  { id: 'strategies', label: '策略工坊', icon: BriefcaseBusiness },
   { id: 'journal', label: '交易复盘与数据中心', icon: Database },
-];
-
-const disabledNavigation = [
-  { label: '策略工坊', icon: BriefcaseBusiness },
 ];
 
 export function App() {
@@ -26,10 +24,15 @@ export function App() {
   const [journalTab, setJournalTab] = useState<JournalTab>('trades');
   const [selectedSnapshotId, setSelectedSnapshotId] = useState<number | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [backtestPreset, setBacktestPreset] = useState<{ strategyId: string } | null>(null);
   const navigationGuardRef = useRef<((target: Page) => boolean) | null>(null);
+  const registerNavigationGuard = useCallback((guard: ((target: Page) => boolean) | null) => {
+    navigationGuardRef.current = guard;
+  }, []);
 
   const mayNavigate = (target: Page) => navigationGuardRef.current?.(target) ?? true;
   const navigate = (target: Page) => {
+    if (target === activePage) return;
     if (!mayNavigate(target)) return;
     setActivePage(target);
   };
@@ -49,6 +52,12 @@ export function App() {
     setJournalTab('data');
     setActivePage('journal');
   };
+  const openBacktestWithStrategy = (strategyId: string) => {
+    if (!mayNavigate('backtest')) return;
+    setBacktestPreset({ strategyId });
+    setActivePage('backtest');
+  };
+  const consumeBacktestPreset = useCallback(() => setBacktestPreset(null), []);
 
   return (
     <div className="flex h-screen min-w-[1080px] overflow-hidden bg-canvas text-ink">
@@ -83,17 +92,6 @@ export function App() {
             );
           })}
 
-          <div className="my-4 border-t border-line" />
-          {disabledNavigation.map((item) => {
-            const Icon = item.icon;
-            return (
-              <button className="nav-item nav-item-disabled" type="button" disabled key={item.label}>
-                <Icon size={18} aria-hidden="true" />
-                <span className="min-w-0 flex-1 truncate text-left">{item.label}</span>
-                <span className="shrink-0 rounded-md bg-slate-100 px-1.5 py-1 text-[9px] font-semibold tracking-wide text-slate-400">Stage 3 开放</span>
-              </button>
-            );
-          })}
         </nav>
 
         <div className="mt-auto rounded-2xl border border-line bg-slate-50 p-4">
@@ -115,6 +113,8 @@ export function App() {
                 selectedRunId={selectedRunId}
                 onSelectedRunIdChange={setSelectedRunId}
                 onOpenStock={openStock}
+                backtestPreset={backtestPreset}
+                onConsumeBacktestPreset={consumeBacktestPreset}
               />
             )}
             {activePage === 'today' && (
@@ -132,6 +132,12 @@ export function App() {
                 onReturn={() => navigate(stockContext?.returnTo ?? 'today')}
                 onCreateJournalDraft={openJournalDraft}
                 onOpenStock={openStock}
+              />
+            )}
+            {activePage === 'strategies' && (
+              <StrategyStudioPage
+                onRegisterNavigationGuard={registerNavigationGuard}
+                onGoToBacktest={openBacktestWithStrategy}
               />
             )}
             {activePage === 'journal' && (

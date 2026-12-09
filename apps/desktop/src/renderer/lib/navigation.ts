@@ -1,4 +1,4 @@
-export type Page = 'backtest' | 'today' | 'stock' | 'journal';
+export type Page = 'backtest' | 'today' | 'stock' | 'strategies' | 'journal';
 
 export interface StockContext {
   tsCode: string;

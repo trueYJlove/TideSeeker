@@ -90,13 +90,26 @@ function defaultApi() {
   };
 }
 
-function renderPage(api = defaultApi(), onOpenStock?: (context: StockContext) => void) {
+function renderPage(
+  api = defaultApi(),
+  onOpenStock?: (context: StockContext) => void,
+  backtestPreset?: { strategyId: string } | null,
+  onConsumeBacktestPreset?: () => void,
+) {
   Object.defineProperty(window, 'tideseeker', {
     configurable: true,
     value: { api, engine: { getLifecycleState: vi.fn(), restart: vi.fn(), onLifecycleChange: vi.fn(() => () => {}) } },
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0, staleTime: 0 } } });
-  return { ...render(<QueryClientProvider client={client}><BacktestLabPage {...(onOpenStock ? { onOpenStock } : {})} /></QueryClientProvider>), api, client };
+  return {
+    ...render(<QueryClientProvider client={client}><BacktestLabPage
+      {...(onOpenStock ? { onOpenStock } : {})}
+      {...(backtestPreset ? { backtestPreset } : {})}
+      {...(onConsumeBacktestPreset ? { onConsumeBacktestPreset } : {})}
+    /></QueryClientProvider>),
+    api,
+    client,
+  };
 }
 
 beforeEach(() => {
@@ -108,6 +121,22 @@ afterEach(() => {
 });
 
 describe('BacktestLab chart diagnostics', () => {
+  it('consumes an incoming strategy preset and selects it for a new backtest', async () => {
+    const api = defaultApi();
+    api.listStrategies = vi.fn(async () => ({ data: {
+      items: [
+        { id: 'a_share_regime_v1', version: '1', is_builtin: true, is_active: true, content_hash: 'abc' },
+        { id: 'custom_alpha', version: '1', is_builtin: false, is_active: true, content_hash: 'def' },
+      ],
+      total: 2,
+    } }));
+    const onConsume = vi.fn();
+    renderPage(api, undefined, { strategyId: 'custom_alpha' }, onConsume);
+
+    expect(await screen.findByLabelText('策略')).toHaveProperty('value', 'custom_alpha');
+    await waitFor(() => expect(onConsume).toHaveBeenCalledOnce());
+  });
+
   it('shows a neutral label for the first nav point without a signal date or regime', () => {
     const point = { ...navItem('2025-01-02', null, 1, null), signal_date: null };
     const option = buildNavChartOption([point]);
