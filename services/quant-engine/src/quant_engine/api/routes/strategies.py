@@ -395,11 +395,17 @@ async def update_strategy(
             "Built-in strategies are immutable",
             {"reason": "BUILTIN_STRATEGY_IMMUTABLE"},
         )
-    config, content, digest = (
-        await to_thread(_normalise, payload.yaml_content, None)
-        if payload.yaml_content is not None
-        else (loaded.config, loaded.content, loaded.content_hash)
-    )
+    if payload.yaml_content is not None:
+        try:
+            config, content, digest = await to_thread(
+                _normalise, payload.yaml_content, None
+            )
+        except (ValidationError, ValueError, yaml.YAMLError) as error:
+            raise ApiError(
+                400, "INVALID_ARGUMENT", "Strategy configuration is invalid"
+            ) from error
+    else:
+        config, content, digest = loaded.config, loaded.content, loaded.content_hash
     if config.id != strategy_id:
         raise ApiError(400, "INVALID_ARGUMENT", "Strategy ID does not match its YAML")
     metadata = await to_thread(
