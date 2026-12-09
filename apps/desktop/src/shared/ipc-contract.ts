@@ -57,7 +57,7 @@ export interface ApiMethods {
     query?: QueryParams<Operation<'/api/v1/backtests/{run_id}/trades', 'get'>>,
   ): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/backtests/{run_id}/trades', 'get'>>>>;
   listDataSyncRuns(query?: QueryParams<Operation<'/api/v1/data/sync-runs', 'get'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/data/sync-runs', 'get'>>>>;
-  getDataSyncRun(runId: PathParams<Operation<'/api/v1/data/sync-runs/{run_id}', 'get'>>['run_id']): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/data/sync-runs/{run_id}', 'get'>>>>;
+  getDataSyncRun(runId: PathParams<Operation<'/api/v1/data/sync-runs/{run_id}', 'get'>>['run_id'], query?: QueryParams<Operation<'/api/v1/data/sync-runs/{run_id}', 'get'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/data/sync-runs/{run_id}', 'get'>>>>;
   listJournalTrades(query?: QueryParams<Operation<'/api/v1/journal/trades', 'get'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/journal/trades', 'get'>>>>;
   createJournalTrade(body: JsonRequest<Operation<'/api/v1/journal/trades', 'post'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/journal/trades', 'post'>>>>;
   updateJournalTrade(tradeId: PathParams<Operation<'/api/v1/journal/trades/{trade_id}', 'patch'>>['trade_id'], body: JsonRequest<Operation<'/api/v1/journal/trades/{trade_id}', 'patch'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/journal/trades/{trade_id}', 'patch'>>>>;

@@ -10,6 +10,7 @@ from math import isfinite
 from typing import Literal
 
 from quant_engine.data.base import DateRange, Row, as_date, number, required_date
+from quant_engine.data.sync_errors import MarketValidationError, ValidationCode
 
 Board = Literal["MAIN", "CHINEXT", "STAR", "BSE"]
 _MAIN_REGISTRATION = date(2023, 4, 10)
@@ -25,11 +26,11 @@ def normalize_code(value: str) -> str:
     if match is None:
         raise ValueError(f"Invalid A-share code: {value!r}")
     prefix, digits, suffix = match.groups()
-    if digits.startswith(("60", "68", "90")):
+    if digits.startswith(("600", "601", "603", "605", "688")):
         exchange = "SH"
-    elif digits.startswith(("00", "30", "20")):
+    elif digits.startswith(("00", "300", "301")):
         exchange = "SZ"
-    elif digits.startswith(("8", "4", "920")):
+    elif digits.startswith(("43", "83", "87", "88", "920")):
         exchange = "BJ"
     else:
         raise ValueError(f"Unsupported A-share code: {value!r}")
@@ -38,7 +39,16 @@ def normalize_code(value: str) -> str:
     return f"{digits}.{exchange}"
 
 
+def is_a_share_code(value: str) -> bool:
+    try:
+        normalize_code(value)
+    except ValueError:
+        return False
+    return True
+
+
 def board_for_code(code: str) -> Board:
+    code = normalize_code(code)
     if code.endswith(".BJ"):
         return "BSE"
     if code.startswith("68"):
@@ -113,8 +123,9 @@ def _validate_bar(row: Row) -> None:
     prices = {column: number(row.get(column)) for column in _PRICE_COLUMNS}
     for column, value in prices.items():
         if value is None or value < 0 or (value == 0 and column != "pre_close"):
-            raise ValueError(
-                f"Invalid {column} for {row['ts_code']} on {row['trade_date']}"
+            raise MarketValidationError(
+                ValidationCode.PRICE,
+                f"Invalid {column} for {row['ts_code']} on {row['trade_date']}",
             )
     opening, high, low, close = (
         prices[key] for key in ("open", "high", "low", "close")
@@ -122,8 +133,9 @@ def _validate_bar(row: Row) -> None:
     assert opening is not None and high is not None
     assert low is not None and close is not None
     if not (low <= opening <= high and low <= close <= high):
-        raise ValueError(
-            f"Invalid OHLC envelope for {row['ts_code']} on {row['trade_date']}"
+        raise MarketValidationError(
+            ValidationCode.PRICE,
+            f"Invalid OHLC envelope for {row['ts_code']} on {row['trade_date']}",
         )
     volume, amount = number(row.get("volume")), number(row.get("amount"))
     if (
@@ -132,8 +144,9 @@ def _validate_bar(row: Row) -> None:
         or amount is None
         or not low * 0.99 <= amount / volume <= high * 1.01
     ):
-        raise ValueError(
-            f"Invalid amount/volume for {row['ts_code']} on {row['trade_date']}"
+        raise MarketValidationError(
+            ValidationCode.UNITS,
+            f"Invalid amount/volume for {row['ts_code']} on {row['trade_date']}",
         )
 
 
@@ -163,11 +176,12 @@ def validate_adjustment_continuity(previous: Row, current: Row) -> None:
         <= ratio
         <= 1 + _ADJUSTMENT_REFERENCE_TOLERANCE
     ):
-        raise ValueError(
+        raise MarketValidationError(
+            ValidationCode.ADJUSTMENT,
             "Adjustment factor continuity failed for "
             f"{current.get('ts_code')} on {current.get('trade_date')}: "
             f"adjusted pre_close is {ratio:.6g} times the previous adjusted close "
-            f"({previous.get('trade_date')})"
+            f"({previous.get('trade_date')})",
         )
 
 

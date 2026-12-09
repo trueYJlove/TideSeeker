@@ -2,18 +2,47 @@
 
 from dataclasses import dataclass
 from datetime import date
+from functools import lru_cache
+from pathlib import Path
 
 import polars as pl
 
-from quant_engine.data.store import ParquetStore
+from quant_engine.data.store import ParquetStore, SnapshotReader
 from quant_engine.factors.registry import FactorRegistry
 from quant_engine.factors.scorer import CrossSectionalScorer
-from quant_engine.regime.classifier import MarketRegime, snapshot_market_regime
+from quant_engine.regime.classifier import MarketRegime, build_market_regime
 from quant_engine.strategy.schema import (
     REFERENCE_FILTER_FIELDS,
     StrategyConfig,
     SubStrategy,
 )
+
+
+def _derive_regime(read: SnapshotReader) -> pl.DataFrame:
+    # Keep the full calendar axis and replay the complete state machine once.
+    columns = {
+        "daily_bars": [
+            "ts_code",
+            "trade_date",
+            "close",
+            "pre_close",
+            "adj_factor",
+            "down_limit",
+            "amount",
+            "is_st",
+            "is_suspended",
+        ],
+        "index_daily": ["index_code", "trade_date", "close"],
+        "trade_calendar": ["trade_date"],
+    }
+    return build_market_regime(
+        lambda name: read.scan(name).select(columns[name]).collect()
+    ).select("trade_date", "confirmed_regime")
+
+
+@lru_cache(maxsize=4)
+def _generation_regime(directory: Path) -> pl.DataFrame:
+    return _derive_regime(SnapshotReader(directory))
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,44 +101,85 @@ class StrategyRouter:
     ) -> DailyScreen:
         """Return the full ranked pool using inputs known by this session's close."""
         with store.read_snapshot() as read:
-            current = snapshot_market_regime(read).filter(pl.col("trade_date") == day)
-            automatic = (
-                current.item(0, "confirmed_regime") if not current.is_empty() else None
+            return self.screen_snapshot(read, day, manual_override=manual_override)
+
+    def screen_snapshot(
+        self,
+        read: SnapshotReader,
+        day: date,
+        *,
+        manual_override: MarketRegime | str | None = None,
+    ) -> DailyScreen:
+        regimes = read.scan("market_regime_daily")
+        current = (
+            regimes.filter(pl.col("trade_date") == day)
+            .select("confirmed_regime")
+            .collect()
+        )
+        if current.is_empty() and regimes.limit(1).collect().is_empty():
+            fallback = (
+                _generation_regime(read.directory)
+                if read.immutable
+                else _derive_regime(read)
             )
-            decision = self.route(automatic, manual_override)
-            if decision is None or decision.sub_strategy.top_k == 0:
-                empty = pl.DataFrame(
-                    schema={
-                        "ts_code": pl.String,
-                        "trade_date": pl.Date,
-                        "rank_no": pl.Int32,
-                        "total_score": pl.Float64,
-                    }
-                )
-                return DailyScreen(decision, empty)
-            daily = read("daily_bars").filter(pl.col("trade_date") <= day)
-            factor_ids = [weight.id for weight in decision.sub_strategy.factors]
-            needs_pit = any(
-                self._registry.metadata(factor_id).requires_fundamental
-                for factor_id in factor_ids
+            current = fallback.filter(pl.col("trade_date") == day)
+        automatic = (
+            current.item(0, "confirmed_regime") if not current.is_empty() else None
+        )
+        decision = self.route(automatic, manual_override)
+        if decision is None or decision.sub_strategy.top_k == 0:
+            empty = pl.DataFrame(
+                schema={
+                    "ts_code": pl.String,
+                    "trade_date": pl.Date,
+                    "rank_no": pl.Int32,
+                    "total_score": pl.Float64,
+                }
             )
-            financial = (
-                read("financial_pit").filter(pl.col("effective_date") <= day)
-                if needs_pit
-                else None
-            )
-            valuation = (
-                read("valuation_daily").filter(pl.col("trade_date") <= day)
-                if needs_pit
-                else None
-            )
-            fields = sorted(
-                {rule.field for rule in self._strategy.universe_filters}
-                & REFERENCE_FILTER_FIELDS
-            )
-            reference = (
-                read("stock_basic").select("ts_code", *fields) if fields else None
-            )
+            return DailyScreen(decision, empty)
+        factor_ids = [weight.id for weight in decision.sub_strategy.factors]
+        window = self._registry.builtin_window(factor_ids)
+        daily = (
+            read.factor_history(day, window)
+            if window is not None
+            else read.scan("daily_bars", end=day)
+            .sort("ts_code", "trade_date")
+            .collect()
+        )
+        codes = daily["ts_code"].unique().to_list()
+        needs_pit = any(
+            self._registry.metadata(factor_id).requires_fundamental
+            for factor_id in factor_ids
+        )
+        financial = (
+            read.scan("financial_pit", end=day)
+            .filter(pl.col("ts_code").is_in(codes))
+            .collect()
+            if needs_pit
+            else None
+        )
+        first_date = daily["trade_date"].min()
+        assert first_date is None or isinstance(first_date, date)
+        valuation = (
+            read.scan("valuation_daily", start=first_date, end=day)
+            .filter(pl.col("ts_code").is_in(codes))
+            .select("ts_code", "trade_date", "pe_ttm")
+            .collect()
+            if needs_pit
+            else None
+        )
+        fields = sorted(
+            {rule.field for rule in self._strategy.universe_filters}
+            & REFERENCE_FILTER_FIELDS
+        )
+        reference = (
+            read.scan("stock_basic")
+            .filter(pl.col("ts_code").is_in(codes))
+            .select("ts_code", *fields)
+            .collect()
+            if fields
+            else None
+        )
 
         scored_day = self._registry.compute(
             daily, factor_ids, financial=financial, valuation=valuation

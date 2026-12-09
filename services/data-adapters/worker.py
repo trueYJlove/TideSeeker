@@ -2,8 +2,8 @@
 
 import json
 import math
+import os
 import sys
-from contextlib import redirect_stdout
 from datetime import date
 from importlib import import_module
 from types import ModuleType
@@ -70,7 +70,7 @@ def _bao_error(result: Any) -> dict[str, object]:
         kind = "disconnected"
     else:
         kind = "permanent"
-    return {"error": f"BaoStock {result.error_code}: {message}", "kind": kind}
+    return {"error": "BaoStock query failed", "kind": kind}
 
 
 def _json_cell(value: Any) -> Any:
@@ -106,18 +106,38 @@ def _handle(bao: BaoSession, request: dict[str, Any]) -> dict[str, object]:
 
 
 def main() -> None:
-    output = sys.stdout
     bao = BaoSession()
-    with redirect_stdout(sys.stderr):
+    sys.stdout.flush()
+    with os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8") as output:
+        os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
         try:
             for line in sys.stdin:
+                request_id = None
                 try:
-                    response = _handle(bao, json.loads(line))
-                    encoded = json.dumps(response, ensure_ascii=True, allow_nan=False)
-                except (TimeoutError, ConnectionError, OSError) as error:
-                    encoded = json.dumps({"error": str(error), "kind": "disconnected"})
-                except Exception as error:
-                    encoded = json.dumps({"error": str(error), "kind": "permanent"})
+                    request = json.loads(line)
+                    request_id = request["id"]
+                    response = _handle(bao, request)
+                    encoded = json.dumps(
+                        {"id": request_id, **response},
+                        ensure_ascii=True,
+                        allow_nan=False,
+                    )
+                except (TimeoutError, ConnectionError, OSError):
+                    encoded = json.dumps(
+                        {
+                            "id": request_id,
+                            "error": "Adapter disconnected",
+                            "kind": "disconnected",
+                        }
+                    )
+                except Exception:
+                    encoded = json.dumps(
+                        {
+                            "id": request_id,
+                            "error": "Adapter request failed",
+                            "kind": "permanent",
+                        }
+                    )
                 print(encoded, file=output, flush=True)
         finally:
             bao.close()

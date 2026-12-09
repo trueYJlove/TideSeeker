@@ -244,6 +244,12 @@ class FactorRegistry:
 
     def __init__(self) -> None:
         self._factors = {factor.meta.id: factor for factor in builtins()}
+        self._builtin_ids = frozenset(self._factors)
+
+    def builtin_window(self, ids: list[str]) -> int | None:
+        if not ids or not self._builtin_ids.issuperset(ids):
+            return None
+        return max(self.metadata(key).lookback_days for key in ids)
 
     def metadata(self, factor_id: str) -> FactorMeta:
         return self._factors[factor_id].meta
@@ -251,8 +257,10 @@ class FactorRegistry:
     def all_metadata(self) -> tuple[FactorMeta, ...]:
         return tuple(factor.meta for factor in self._factors.values())
 
-    def load_plugin(self, path: Path) -> FactorMeta:
-        factor = read_plugin(path)
+    def load_plugin(
+        self, path: Path, *, expected_sha256: str | None = None
+    ) -> FactorMeta:
+        factor = read_plugin(path, expected_sha256=expected_sha256)
         if factor.meta.id in self._factors:
             raise PluginValidationError(f"Factor already registered: {factor.meta.id}")
         _assert_causal(factor)

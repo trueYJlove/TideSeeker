@@ -11,6 +11,7 @@ from typing import Literal
 
 import yaml
 
+from quant_engine.data.sync_errors import public_sync_error
 from quant_engine.db.sqlite import transaction
 from quant_engine.strategy.router import DailyScreen
 from quant_engine.strategy.schema import BUILTIN_STRATEGIES, StrategyConfig
@@ -44,6 +45,14 @@ class ManualTrade:
     benchmark_source: Literal["UNKNOWN", "AUTO", "MANUAL"] = "UNKNOWN"
 
 
+def _public_sync_run(row: sqlite3.Row) -> dict[str, object]:
+    result = dict(row)
+    if row["provider"] == "local_parquet":
+        # Older run scopes contain the absolute source path used for resume.
+        result["sync_scope"] = str(row["sync_scope"]).split(":local_parquet:", 1)[0]
+    return result
+
+
 class WorkspaceRepository:
     def __init__(self, database_path: Path) -> None:
         self._path = database_path
@@ -62,7 +71,7 @@ class WorkspaceRepository:
                 (run_id,),
             )
             return {
-                **dict(row),
+                **_public_sync_run(row),
                 "checkpoints": {status: count for status, count in counts},
             }
 
@@ -85,7 +94,7 @@ class WorkspaceRepository:
             )
             items: list[dict[str, object]] = []
             for row in rows:
-                item = dict(row)
+                item = _public_sync_run(row)
                 counts = {
                     str(state): int(count)
                     for state, count in db.execute(
@@ -111,7 +120,9 @@ class WorkspaceRepository:
                 )
         return {"items": items, "total": total, "limit": limit, "offset": offset}
 
-    def sync_run_detail(self, run_id: str) -> dict[str, object] | None:
+    def sync_run_detail(
+        self, run_id: str, limit: int = 50, offset: int = 0
+    ) -> dict[str, object] | None:
         with transaction(self._path) as db:
             db.row_factory = sqlite3.Row
             row = db.execute(
@@ -119,17 +130,26 @@ class WorkspaceRepository:
             ).fetchone()
             if row is None:
                 return None
+            total = db.execute(
+                "SELECT COUNT(*) FROM sync_checkpoints WHERE run_id=?", (run_id,)
+            ).fetchone()[0]
             checkpoints = [
-                dict(checkpoint)
+                {
+                    **dict(checkpoint),
+                    "error_message": public_sync_error(checkpoint["error_message"]),
+                }
                 for checkpoint in db.execute(
                     """SELECT sync_scope, partition_key, status, rows_fetched,
                     retry_count, error_message FROM sync_checkpoints WHERE run_id=?
-                    ORDER BY sync_scope, partition_key""",
-                    (run_id,),
+                    ORDER BY sync_scope, partition_key LIMIT ? OFFSET ?""",
+                    (run_id, limit, offset),
                 )
             ]
             return {
-                **dict(row),
+                **_public_sync_run(row),
+                "total": total,
+                "limit": limit,
+                "offset": offset,
                 "has_delisted": bool(row["has_delisted"])
                 if row["has_delisted"] is not None
                 else None,
@@ -509,6 +529,18 @@ class WorkspaceRepository:
         job["params"] = json.loads(str(job.pop("params_json")))
         encoded_result = job.pop("result_json")
         job["result"] = json.loads(encoded_result) if encoded_result else None
+        if job["job_type"] == "SYNC":
+            result = job["result"]
+            if isinstance(result, dict) and isinstance(result.get("failures"), list):
+                for failure in result["failures"]:
+                    if isinstance(failure, dict):
+                        failure["message"] = public_sync_error(failure.get("message"))
+            if job["error_message"] not in (
+                None,
+                "ENGINE_RESTARTED",
+                "Job failed; see engine.log",
+            ):
+                job["error_message"] = "SYNC_FAILED"
         return job
 
     def fail_orphaned_jobs(self, reason: str) -> int:

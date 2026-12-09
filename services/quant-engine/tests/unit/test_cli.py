@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 from datetime import date, timedelta
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
@@ -152,6 +153,22 @@ def test_four_installed_commands_share_the_workspace_and_record_results(
     arguments = ("screen", "--date", dates[-1].isoformat(), "--override", "OSC_SMALL")
     rejected = _command(workspace, *arguments, "--strategy", str(spoof), expected=1)
     assert "uses a built-in ID" in rejected["error"]
+    plugin = canonical.parents[1] / "examples" / "custom_factor_template.py"
+    plugin_args = (*arguments, "--plugin", str(plugin))
+    assert (
+        "--trust-plugin-sha256"
+        in _command(workspace, *plugin_args, expected=1)["error"]
+    )
+    assert (
+        "mismatch"
+        in _command(
+            workspace, *plugin_args, "--trust-plugin-sha256", "0" * 64, expected=1
+        )["error"]
+    )
+    digest = sha256(plugin.read_bytes()).hexdigest()
+    assert _command(workspace, *plugin_args, "--trust-plugin-sha256", digest)[
+        "trusted_plugin_sha256"
+    ] == [digest]
     screen = _command(workspace, *arguments)
     assert screen["auto_regime"] == "BULL_LARGE"
     assert screen["effective_regime"] == "OSC_SMALL" and screen["is_manual_override"]
@@ -218,7 +235,11 @@ def test_sync_partial_returns_machine_readable_error_and_checkpoint(
         expected=1,
     )
     assert data["status"] == "PARTIAL" and data["run"]["checkpoints"]["FAILED"] == 1
-    assert "Missing local trading calendar" in data["failures"][0]["message"]
+    assert data["failures"][0]["message"] == "SYNC_PLAN_FAILED"
+    assert str(tmp_path) not in json.dumps(data)
+    with transaction(tmp_path / "workspace.db") as db:
+        scope = db.execute("SELECT sync_scope FROM data_sync_runs").fetchone()[0]
+        assert str(tmp_path) not in scope
 
 
 def test_manual_journal_repository_uses_distinct_user_records(tmp_path: Path) -> None:

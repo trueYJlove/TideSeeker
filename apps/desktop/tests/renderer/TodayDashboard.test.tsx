@@ -73,7 +73,7 @@ function renderDashboard(api = defaultApi()) {
 
 async function generateScreening() {
   const button = await screen.findByRole('button', { name: '生成候选清单' });
-  await waitFor(() => expect(button.disabled).toBe(false));
+  await waitFor(() => expect(button).toHaveProperty('disabled', false));
   fireEvent.click(button);
 }
 

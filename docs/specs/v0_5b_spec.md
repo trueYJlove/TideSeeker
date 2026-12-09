@@ -70,7 +70,7 @@ ALTER TABLE strategies ADD COLUMN updated_at TEXT;
 | 方法与路径 | `operation_id` | 核心职责与返回契约 |
 | :--- | :--- | :--- |
 | `GET /api/v1/data/sync-runs` | `listDataSyncRuns` | Query: `limit` (1–100, 默认 20), `offset` (>=0), `status?`。按 `ORDER BY created_at DESC, rowid DESC` 返回分页列表，每条含 `provider/sync_scope/status/pit_mode/st_mode/mv_mode/has_delisted/created_at` 与检查点聚合 `{ total, done, failed, pending }`。 |
-| `GET /api/v1/data/sync-runs/{run_id}` | `getDataSyncRun` | 返回单次同步运行详情 + `checkpoints` 明细列表（`sync_scope`, `partition_key`, `status`, `rows_fetched`, `retry_count`, `error_message`；不破坏既有 `sync_run()` 聚合字典辅助函数）。不存在返回 `404 RESOURCE_NOT_FOUND`。 |
+| `GET /api/v1/data/sync-runs/{run_id}` | `getDataSyncRun` | 支持 `limit`（1–100，默认 50）和 `offset`（默认 0），返回 `total/limit/offset`、单次同步运行详情 + 按范围和分区键排序的 `checkpoints` 明细列表（`sync_scope`, `partition_key`, `status`, `rows_fetched`, `retry_count`, `error_message`；失败摘要使用稳定的 `SYNC_*` 代码，旧记录中无法识别的明文映射为 `SYNC_FAILED`；保留既有 `sync_run()` 聚合字典辅助函数）。不存在返回 `404 RESOURCE_NOT_FOUND`。 |
 
 ### 3.2 人工交易复盘与候选标记（5 个）
 

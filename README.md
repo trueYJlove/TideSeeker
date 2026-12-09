@@ -163,3 +163,11 @@ pnpm --filter @tideseeker/desktop dev
 - **V0.1** 完成本地数据适配与增量 ETL、起点无关市场状态机、15 个内置因子与插件守卫、双层回测验证引擎及 CLI 和本地服务骨架。
 - **V0.5** 交付今日决策看板、个股归因详情、策略工坊、风格回测实验室、交易复盘与数据中心五个工作台页面。
 - **V1.0** 完善软排雷标签闭环、人机收益归因报告、图形化策略编辑器与跨平台轻量打包分发。
+
+### 桌面工具链与离线准备
+
+根目录固定 Node 24.22.3 与 pnpm 10.28.2。在联网的同平台机器安装这两个版本并运行 `pnpm fetch --frozen-lockfile`，将 `pnpm store path` 返回的目录、固定版本工具和仓库一起转移。离线运行 `pnpm install --offline --frozen-lockfile`。实际启动 Electron 还需要提前缓存目标平台和架构的 Electron 发行包。仅做类型检查、单测与构建时可设置 `ELECTRON_SKIP_BINARY_DOWNLOAD=1`。
+
+### CLI Python 因子信任边界
+
+先审阅本地插件，计算文件原始字节的 SHA-256。每个 `--plugin FILE` 依次配一个 `--trust-plugin-sha256 HEX`；可用 `sha256sum FILE` 或 PowerShell `Get-FileHash FILE -Algorithm SHA256` 核对。CLI 在同一份已核验字节上运行表达式检查和 120/90 交易日因果性回归，成功结果会列出受信摘要。插件与 CLI 共享进程权限；执行不受信 Python 需要另行设计进程隔离。桌面策略只使用内置因子。

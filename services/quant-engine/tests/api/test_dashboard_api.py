@@ -12,7 +12,7 @@ from quant_engine.api.jobs import ProgressCallback
 from quant_engine.config import initialize_workspace
 from quant_engine.data.base import DateRange
 from quant_engine.data.etl import IncrementalETL, SyncResult
-from quant_engine.data.store import ParquetStore
+from quant_engine.data.store import ParquetStore, SnapshotReader
 from quant_engine.db.sqlite import initialize_database, transaction
 from quant_engine.local_api import create_app
 
@@ -264,3 +264,27 @@ def test_dashboard_s1_endpoints_and_strict_errors(
         cleaned = client.get("/api/v1/regime/latest", headers=headers)
         assert cleaned.status_code == 200
         assert cleaned.json()["regime"]["confidence_score"] is None
+
+
+def test_coverage_poll_reuses_only_the_current_generation(
+    workspace: Path, daily_bars: pl.DataFrame, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from quant_engine.api.routes import data
+
+    config = initialize_workspace()
+    initialize_database(config.database_path)
+    store = ParquetStore(config.data_dir)
+    store.write("trade_calendar", daily_bars.select("trade_date").unique())
+    compute = data._coverage_tables
+    calls = 0
+
+    def count(read: SnapshotReader, mode: str | None) -> dict[str, object]:
+        nonlocal calls
+        calls += 1
+        return compute(read, mode)
+
+    monkeypatch.setattr(data, "_coverage_tables", count)
+    before = data._coverage(store, config.database_path)
+    assert data._coverage(store, config.database_path) == before and calls == 1
+    store.write("daily_bars", daily_bars, year=2025)
+    assert data._coverage(store, config.database_path) != before and calls == 2

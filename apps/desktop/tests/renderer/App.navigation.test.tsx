@@ -88,7 +88,7 @@ const snapshot: Snapshot = {
 const trade: Trade = {
   id: 3, ts_code: '600001.SH', entry_date: '2025-06-30', entry_price: 12, entry_shares: 100,
   exit_date: null, exit_price: null, exit_shares: null, model_rank_at_entry: null, regime_at_entry: null,
-  realized_return_pct: null, benchmark_topk_return_pct: null, snapshot_id: 42, note: null, created_at: null, updated_at: null, is_adj_corrected: false,
+  realized_return_pct: null, benchmark_topk_return_pct: null, snapshot_id: 42, note: null, created_at: null, realized_return_source: 'PENDING', benchmark_source: 'AUTO', updated_at: null, is_adj_corrected: false,
 };
 const emptyCoverage: components['schemas']['DataCoverageResponse'] = {
   calendar: { start: null, end: null, trading_sessions: 0 },

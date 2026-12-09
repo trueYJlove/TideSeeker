@@ -1,3 +1,4 @@
+import type { ApiMethods } from '../../src/shared/ipc-contract';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -102,14 +103,14 @@ function makeApi() {
         },
       };
     }),
-    createStrategy: vi.fn(async (request: components['schemas']['StrategyCreateRequest']) => ({
+    createStrategy: vi.fn<ApiMethods['createStrategy']>(async (request: components['schemas']['StrategyCreateRequest']) => ({
       data: {
         metadata: { ...metadata, id: request.id, is_builtin: false, is_active: request.is_active },
         yaml_content: request.yaml_content,
         parsed_config: { ...config, id: request.id },
       },
     })),
-    updateStrategy: vi.fn(async () => ({ data: { metadata } })),
+    updateStrategy: vi.fn<ApiMethods['updateStrategy']>(async () => ({ data: { metadata } })),
   };
   return api;
 }
@@ -232,9 +233,9 @@ describe('StrategyStudio', () => {
     expect(screen.getByRole('button', { name: '去回测实验室验证' })).toHaveProperty('disabled', true);
     expect(screen.getByText('该策略已停用，不能发起新的回测；启用后可继续验证。')).toBeTruthy();
 
-    api.updateStrategy = vi.fn(async () => ({
+    api.updateStrategy.mockResolvedValue({
       error: { code: 'CONFLICT', message: 'conflict', details: { reason: 'STRATEGY_INACTIVE' } },
-    }));
+    });
     fireEvent.click(screen.getByRole('button', { name: '启用策略' }));
     await waitFor(() => expect(api.updateStrategy).toHaveBeenCalledWith('custom_inactive', { is_active: true }));
     expect(await screen.findByText('该策略已停用，请先启用后再发起回测。')).toBeTruthy();
@@ -242,9 +243,9 @@ describe('StrategyStudio', () => {
 
   it('shows localized duplicate and immutable error reasons returned by the API', async () => {
     const duplicateApi = makeApi();
-    duplicateApi.createStrategy = vi.fn(async () => ({
+    duplicateApi.createStrategy.mockResolvedValue({
       error: { code: 'CONFLICT', message: 'already exists', details: { reason: 'STRATEGY_ALREADY_EXISTS' } },
-    }));
+    });
     renderPage(duplicateApi);
     await screen.findByRole('heading', { name: 'a_share_regime_v1' });
     fireEvent.click(screen.getByRole('button', { name: '复制为自定义策略' }));
@@ -255,9 +256,9 @@ describe('StrategyStudio', () => {
     cleanup();
 
     const immutableApi = makeApi();
-    immutableApi.updateStrategy = vi.fn(async () => ({
+    immutableApi.updateStrategy.mockResolvedValue({
       error: { code: 'FORBIDDEN', message: 'forbidden', details: { reason: 'BUILTIN_STRATEGY_IMMUTABLE' } },
-    }));
+    });
     renderPage(immutableApi);
     fireEvent.click(await screen.findByRole('button', { name: /custom_alpha/ }));
     await screen.findByRole('heading', { name: 'custom_alpha' });

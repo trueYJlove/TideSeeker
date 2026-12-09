@@ -116,8 +116,12 @@ def _strategy(
     repository: WorkspaceRepository,
 ) -> tuple[FactorRegistry, StrategyConfig, str, bool]:
     registry = FactorRegistry()
-    for plugin in args.plugin:
-        registry.load_plugin(plugin)
+    if len(args.plugin) != len(args.trust_plugin_sha256):
+        raise ValueError(
+            "Each --plugin requires its reviewed --trust-plugin-sha256 digest"
+        )
+    for plugin, digest in zip(args.plugin, args.trust_plugin_sha256, strict=True):
+        registry.load_plugin(plugin, expected_sha256=digest.lower())
     if re.fullmatch(FACTOR_ID_PATTERN, args.strategy):
         try:
             loaded = load_strategy(
@@ -168,6 +172,7 @@ def _screen(
     return 0, {
         "trade_date": day,
         "strategy": strategy.id,
+        **({"trusted_plugin_sha256": args.trust_plugin_sha256} if args.plugin else {}),
         "snapshot_id": snapshot_id,
         "auto_regime": decision.auto_regime if decision is not None else None,
         "effective_regime": decision.effective_regime if decision is not None else None,
@@ -220,6 +225,7 @@ def _backtest(
         ) from error
     return 0, {
         "run_id": result.run_id,
+        **({"trusted_plugin_sha256": args.trust_plugin_sha256} if args.plugin else {}),
         "artifact_dir": result.artifact_dir,
         "audit": audit,
     }
@@ -236,7 +242,15 @@ def _strategy_arguments(parser: argparse.ArgumentParser) -> None:
         type=Path,
         action="append",
         default=[],
-        help="local factor plugin path",
+        help="reviewed local Python factor, executed in the CLI process",
+    )
+
+    parser.add_argument(
+        "--trust-plugin-sha256",
+        action="append",
+        default=[],
+        metavar="DIGEST",
+        help="trust these exact plugin bytes (one digest per --plugin, in order)",
     )
 
 

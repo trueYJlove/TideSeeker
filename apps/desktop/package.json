@@ -6,7 +6,7 @@
   "main": "./out/main/main.js",
   "scripts": {
     "dev": "electron-vite dev",
-    "build": "electron-vite build",
+    "build": "electron-vite build && node --test scripts/check-renderer-policy.mjs",
     "preview": "electron-vite preview",
     "sync:openapi": "node scripts/sync-openapi.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",

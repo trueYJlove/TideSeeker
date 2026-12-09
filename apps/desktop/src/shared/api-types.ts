@@ -802,6 +802,12 @@ export interface components {
             has_delisted: boolean | null;
             /** Created At */
             created_at: string | null;
+            /** Total */
+            total: number;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
             /** Checkpoints */
             checkpoints: components["schemas"]["SyncCheckpointItem"][];
         };
@@ -2334,7 +2340,10 @@ export interface operations {
     };
     getDataSyncRun: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
             header?: never;
             path: {
                 run_id: string;

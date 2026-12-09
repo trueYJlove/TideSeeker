@@ -75,13 +75,14 @@ function TradeMetric({ label, value, note, tone }: { label: string; value: strin
   );
 }
 
-function SyncRunRow({ run, selected, detail, loading, error, onToggle }: {
+function SyncRunRow({ run, selected, detail, loading, error, onToggle, onPage }: {
   run: SyncRun;
   selected: boolean;
   detail: SyncRunDetail | undefined;
   loading: boolean;
   error: unknown;
   onToggle: () => void;
+  onPage: (offset: number) => void;
 }) {
   return (
     <>
@@ -95,7 +96,7 @@ function SyncRunRow({ run, selected, detail, loading, error, onToggle }: {
         <td className="whitespace-nowrap px-3 py-3">{run.provider}</td>
         <td className="whitespace-nowrap px-3 py-3 text-muted">{run.sync_scope}</td>
         <td className="px-3 py-3"><span className={`rounded-full px-2 py-1 text-[10px] font-semibold ${run.status === 'SUCCEEDED' ? 'bg-emerald-50 text-emerald-800' : run.status === 'FAILED' ? 'bg-rose-50 text-rose-800' : 'bg-amber-50 text-amber-900'}`}>{run.status}</span></td>
-        <td className="px-3 py-3 text-right tabular-nums">{formatNullableNumber(run.checkpoints.done, 0)}/{formatNullableNumber(run.checkpoints.total, 0)} 完成</td>
+        <td className="px-3 py-3 text-right tabular-nums">{formatNullableNumber(run.checkpoints.done, 0)}/{formatNullableNumber(run.checkpoints.total, 0)} 完成{run.checkpoints.failed > 0 && <span className="ml-2 text-rose-800">{run.checkpoints.failed} 失败</span>}</td>
       </tr>
       {selected && (
         <tr className="border-t border-line/70 bg-slate-50/60">
@@ -106,6 +107,11 @@ function SyncRunRow({ run, selected, detail, loading, error, onToggle }: {
                   <thead className="bg-slate-50 text-muted"><tr><th className="px-3 py-2">数据分区</th><th className="px-3 py-2">状态</th><th className="px-3 py-2 text-right">写入行数</th><th className="px-3 py-2 text-right">重试</th><th className="px-3 py-2">错误信息</th></tr></thead>
                   <tbody>{detail.checkpoints.map((item) => <tr className="border-t border-line/70" key={`${item.sync_scope}-${item.partition_key}`}><td className="px-3 py-2">{item.sync_scope} · {item.partition_key}</td><td className="px-3 py-2">{item.status}</td><td className="px-3 py-2 text-right tabular-nums">{formatNullableNumber(item.rows_fetched, 0)}</td><td className="px-3 py-2 text-right tabular-nums">{formatNullableNumber(item.retry_count, 0)}</td><td className="max-w-[420px] px-3 py-2 text-muted">{item.error_message ?? '—'}</td></tr>)}</tbody>
                 </table>
+                {detail.total > detail.limit && <nav aria-label="检查点分页" className="flex items-center gap-3 p-2">
+                  <button type="button" disabled={detail.offset === 0} onClick={() => onPage(Math.max(0, detail.offset - detail.limit))}>上一页</button>
+                  <span>{detail.offset + 1}–{detail.offset + detail.checkpoints.length} / {detail.total}</span>
+                  <button type="button" disabled={detail.offset + detail.limit >= detail.total} onClick={() => onPage(detail.offset + detail.limit)}>下一页</button>
+                </nav>}
               </div>
             ) : <p className="text-xs text-muted">此同步运行没有分区检查点。</p>}
           </td>
@@ -138,6 +144,7 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
   const [pageError, setPageError] = useState<ApiError | null>(null);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [checkpointOffset, setCheckpointOffset] = useState(0);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const consumedDraftRef = useRef<JournalDraft | null>(null);
 
@@ -172,8 +179,8 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
     retry: false,
   });
   const selectedRunQuery = useQuery({
-    queryKey: ['data-sync-run', selectedRunId],
-    queryFn: () => requireApiData(window.tideseeker.api.getDataSyncRun(selectedRunId ?? '')),
+    queryKey: ['data-sync-run', selectedRunId, checkpointOffset],
+    queryFn: () => requireApiData(window.tideseeker.api.getDataSyncRun(selectedRunId ?? '', { limit: 50, offset: checkpointOffset })),
     enabled: ready && activeTab === 'data' && selectedRunId !== null,
     retry: false,
   });
@@ -318,7 +325,10 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
     }
   };
 
-  const toggleRun = (runId: string) => setSelectedRunId((current) => current === runId ? null : runId);
+  const toggleRun = (runId: string) => {
+    setCheckpointOffset(0);
+    setSelectedRunId((current) => current === runId ? null : runId);
+  };
 
   return (
     <div className="mx-auto max-w-[1680px]">
@@ -417,7 +427,7 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
             <div className="rounded-2xl border border-line bg-white p-5 shadow-[0_8px_28px_rgba(29,45,50,0.035)]" aria-labelledby="sync-history-title">
               <div className="mb-3 flex items-center justify-between gap-3"><div><div className="flex items-center gap-2"><FileClock size={16} className="text-tide" aria-hidden="true" /><h2 className="text-sm font-semibold" id="sync-history-title">同步运行历史</h2></div><p className="mt-1 text-[11px] text-muted">展开记录查看分区、写入行数、重试次数与错误信息。</p></div><button className="icon-button" type="button" aria-label="刷新同步历史" onClick={() => void syncRunsQuery.refetch()} disabled={!ready}><RefreshCw size={15} aria-hidden="true" /></button></div>
               {syncRunsQuery.isLoading && ready ? <div className="flex min-h-36 items-center justify-center text-sm text-muted">读取同步历史…</div> : runs.length === 0 ? <div className="flex min-h-36 flex-col items-center justify-center rounded-xl border border-dashed border-line bg-slate-50 px-4 text-center" role="status"><p className="text-sm font-semibold text-ink">还没有同步运行记录</p><p className="mt-1 max-w-sm text-xs leading-5 text-muted">完成首次本地同步后，运行与分区核验结果会显示在这里。</p></div> : (
-                <div className="max-h-[440px] overflow-auto rounded-xl border border-line"><table className="w-full min-w-[600px] text-left text-[11px]"><thead className="sticky top-0 bg-slate-50 text-[10px] text-muted"><tr><th className="px-3 py-2.5">创建时间 / 详情</th><th className="px-3 py-2.5">来源</th><th className="px-3 py-2.5">范围</th><th className="px-3 py-2.5">状态</th><th className="px-3 py-2.5 text-right">检查点</th></tr></thead><tbody>{runs.map((run) => <SyncRunRow key={run.id} run={run} selected={selectedRunId === run.id} detail={selectedRunQuery.data} loading={selectedRunId === run.id && selectedRunQuery.isLoading} error={selectedRunId === run.id ? selectedRunQuery.error : null} onToggle={() => toggleRun(run.id)} />)}</tbody></table></div>
+                <div className="max-h-[440px] overflow-auto rounded-xl border border-line"><table className="w-full min-w-[600px] text-left text-[11px]"><thead className="sticky top-0 bg-slate-50 text-[10px] text-muted"><tr><th className="px-3 py-2.5">创建时间 / 详情</th><th className="px-3 py-2.5">来源</th><th className="px-3 py-2.5">范围</th><th className="px-3 py-2.5">状态</th><th className="px-3 py-2.5 text-right">检查点</th></tr></thead><tbody>{runs.map((run) => <SyncRunRow key={run.id} run={run} selected={selectedRunId === run.id} detail={selectedRunQuery.data} loading={selectedRunId === run.id && selectedRunQuery.isLoading} error={selectedRunId === run.id ? selectedRunQuery.error : null} onPage={setCheckpointOffset} onToggle={() => toggleRun(run.id)} />)}</tbody></table></div>
               )}
             </div>
           </section>

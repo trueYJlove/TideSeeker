@@ -128,9 +128,13 @@ class JobManager:
             if isinstance(error, SyncCancelled) or control.cancel_event.is_set():
                 self._finish(control, "CANCELLED", message="Job cancelled")
                 return
-            logging.getLogger("quant_engine.jobs").exception(
-                "Background job failed: %s", control.job_id
-            )
+            logger = logging.getLogger("quant_engine.jobs")
+            if control.job_type == "SYNC":
+                logger.error(
+                    "Sync job %s failed (%s)", control.job_id, type(error).__name__
+                )
+            else:
+                logger.exception("Background job failed: %s", control.job_id)
             self._finish(
                 control,
                 "FAILED",
@@ -241,7 +245,7 @@ class JobManager:
         if callable(abort):
             try:
                 abort()
-            except Exception:
-                logging.getLogger("quant_engine.jobs").exception(
-                    "Failed to abort a provider"
+            except Exception as error:
+                logging.getLogger("quant_engine.jobs").error(
+                    "Failed to abort a provider (%s)", type(error).__name__
                 )
