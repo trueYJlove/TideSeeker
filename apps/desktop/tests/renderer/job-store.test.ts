@@ -61,4 +61,27 @@ describe('GlobalJobStore transient request handling', () => {
     await vi.waitFor(() => expect(store.getSnapshot().jobs[0]?.status).toBe('SUCCEEDED'));
     store.dispose();
   });
+
+  it.each(['SUCCEEDED', 'FAILED', 'CANCELLED'] as const)(
+    'invalidates sync history when a sync reaches %s',
+    async (status) => {
+      const syncRunning: JobResponse = { ...runningJob, job_type: 'SYNC', status: 'RUNNING' };
+      const finished: JobResponse = { ...syncRunning, status };
+      setDesktopBridge({ getJob: vi.fn(async () => ({ data: finished })) });
+      const invalidate = vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue();
+      const store = new GlobalJobStore();
+      await new Promise((resolve) => setImmediate(resolve));
+      store.trackJob(syncRunning);
+
+      await vi.waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['data-sync-runs'] }));
+      if (status === 'SUCCEEDED') {
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['stock-bars'] });
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['stock-attribution'] });
+      } else {
+        expect(invalidate).not.toHaveBeenCalledWith({ queryKey: ['stock-bars'] });
+        expect(invalidate).not.toHaveBeenCalledWith({ queryKey: ['stock-attribution'] });
+      }
+      store.dispose();
+    },
+  );
 });

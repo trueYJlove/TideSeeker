@@ -1,48 +1,13 @@
 import type { EChartsOption } from 'echarts';
 import type { components } from '../../../shared/api-types';
 import { formatNullableNumber, formatPercent } from '../../../shared/formatters';
+import { buildRegimeSegments, escapeHtml, REGIME_COLORS } from '../../lib/chart-theme';
+import type { RegimeSegment, RegimeName } from '../../lib/chart-theme';
+
+export { buildRegimeSegments, escapeHtml, REGIME_COLORS } from '../../lib/chart-theme';
+export type { RegimeSegment } from '../../lib/chart-theme';
 
 export type NavPoint = components['schemas']['BacktestNavPoint'];
-export type RegimeSegment = {
-  regime: string;
-  startDate: string;
-  endDate: string;
-  startIndex: number;
-  endIndex: number;
-};
-
-const REGIME_COLORS: Record<string, string> = {
-  BULL_LARGE: 'rgba(194, 65, 75, 0.075)',
-  BULL_SMALL: 'rgba(249, 115, 22, 0.075)',
-  OSC_LARGE: 'rgba(217, 151, 40, 0.085)',
-  OSC_SMALL: 'rgba(13, 148, 136, 0.075)',
-  BEAR_RISK_OFF: 'rgba(22, 129, 93, 0.08)',
-};
-
-export function buildRegimeSegments(items: NavPoint[]): RegimeSegment[] {
-  const segments: RegimeSegment[] = [];
-  let start = -1;
-  let regime: string | null = null;
-
-  const closeSegment = (endIndex: number) => {
-    if (start < 0 || regime === null) return;
-    const first = items[start];
-    const last = items[endIndex];
-    if (!first || !last) return;
-    segments.push({ regime, startDate: first.trade_date, endDate: last.trade_date, startIndex: start, endIndex });
-  };
-
-  items.forEach((point, index) => {
-    const nextRegime = point.signal_regime;
-    if (nextRegime !== regime) {
-      closeSegment(index - 1);
-      regime = nextRegime;
-      start = nextRegime ? index : -1;
-    }
-  });
-  closeSegment(items.length - 1);
-  return segments;
-}
 
 function finiteValues(values: Array<number | null | undefined>): number[] {
   return values.filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
@@ -57,15 +22,20 @@ function paddedBounds(values: number[], fallbackMin: number, fallbackMax: number
   return [min - pad, max + pad];
 }
 
-type RegimeArea = [{ xAxis: string; itemStyle: { color: string } }, { xAxis: string }];
+type RegimeArea = [
+  { xAxis: number | string; itemStyle: { color: string } },
+  { xAxis: number | string },
+];
 
 function regimeAreaData(segments: RegimeSegment[]): RegimeArea[] {
   return segments.map((segment): RegimeArea => ([
     {
-      xAxis: segment.startDate,
-      itemStyle: { color: REGIME_COLORS[segment.regime] ?? 'rgba(102, 119, 124, 0.06)' },
+      xAxis: segment.startCoord,
+      itemStyle: {
+        color: REGIME_COLORS[segment.regime as RegimeName] ?? 'rgba(102, 119, 124, 0.06)',
+      },
     },
-    { xAxis: segment.endDate },
+    { xAxis: segment.endCoord },
   ]));
 }
 
@@ -101,13 +71,14 @@ export function buildNavChartOption(items: NavPoint[]): EChartsOption {
         const seriesLines = params.map((item) => {
           const raw = item.data;
           const numeric = typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
-          return `${String(item.seriesName ?? '')}：${numeric === null ? '—' : value(numeric, String(item.seriesName).includes('回撤'))}`;
+          const name = String(item.seriesName ?? '');
+          return `${escapeHtml(name)}：${numeric === null ? '—' : value(numeric, name.includes('回撤'))}`;
         });
         const regime = point.signal_regime ?? '暂无状态';
         return [
-          `执行日：${point.trade_date}`,
-          `信号日：${point.signal_date ?? '—'}`,
-          `生效信号状态：${regime}（该状态来自信号日收盘）`,
+          `执行日：${escapeHtml(point.trade_date)}`,
+          `信号日：${escapeHtml(point.signal_date ?? '—')}`,
+          `生效信号状态：${escapeHtml(regime)}（该状态来自信号日收盘）`,
           ...seriesLines,
         ].join('<br/>');
       },

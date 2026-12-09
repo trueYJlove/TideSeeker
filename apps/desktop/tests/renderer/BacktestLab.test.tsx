@@ -2,11 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { components } from '../../src/shared/api-types';
+import type { StockContext } from '../../src/renderer/lib/navigation';
 import { BacktestLabPage } from '../../src/renderer/pages/BacktestLab';
 import { buildNavChartOption, buildRegimeSegments, chartHasFiniteNav } from '../../src/renderer/pages/BacktestLab/chart-utils';
 
 const chartMocks = vi.hoisted(() => {
-  const chart = { setOption: vi.fn(), resize: vi.fn(), dispose: vi.fn(), isDisposed: vi.fn(() => false) };
+  const chart = { setOption: vi.fn(), clear: vi.fn(), resize: vi.fn(), dispose: vi.fn(), isDisposed: vi.fn(() => false) };
   return { chart, init: vi.fn(() => chart) };
 });
 
@@ -89,13 +90,13 @@ function defaultApi() {
   };
 }
 
-function renderPage(api = defaultApi()) {
+function renderPage(api = defaultApi(), onOpenStock?: (context: StockContext) => void) {
   Object.defineProperty(window, 'tideseeker', {
     configurable: true,
     value: { api, engine: { getLifecycleState: vi.fn(), restart: vi.fn(), onLifecycleChange: vi.fn(() => () => {}) } },
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0, staleTime: 0 } } });
-  return { ...render(<QueryClientProvider client={client}><BacktestLabPage /></QueryClientProvider>), api, client };
+  return { ...render(<QueryClientProvider client={client}><BacktestLabPage {...(onOpenStock ? { onOpenStock } : {})} /></QueryClientProvider>), api, client };
 }
 
 beforeEach(() => {
@@ -125,9 +126,14 @@ describe('BacktestLab chart diagnostics', () => {
       navItem('2025-02-03', 'BEAR_RISK_OFF', 1.02, 1.03),
     ];
     expect(buildRegimeSegments(sampled)).toEqual([
-      { regime: 'BULL_LARGE', startDate: '2025-01-02', endDate: '2025-01-10', startIndex: 0, endIndex: 1 },
-      { regime: 'OSC_SMALL', startDate: '2025-01-20', endDate: '2025-01-31', startIndex: 2, endIndex: 3 },
-      { regime: 'BEAR_RISK_OFF', startDate: '2025-02-03', endDate: '2025-02-03', startIndex: 4, endIndex: 4 },
+      { regime: 'BULL_LARGE', startDate: '2025-01-02', endDate: '2025-01-10', startIndex: 0, endIndex: 1, startCoord: 0, endCoord: 1.5 },
+      { regime: 'OSC_SMALL', startDate: '2025-01-20', endDate: '2025-01-31', startIndex: 2, endIndex: 3, startCoord: 1.5, endCoord: 3.5 },
+      { regime: 'BEAR_RISK_OFF', startDate: '2025-02-03', endDate: '2025-02-03', startIndex: 4, endIndex: 4, startCoord: 3.5, endCoord: 4 },
+    ]);
+    expect(buildRegimeSegments(sampled, { boundaryGap: true }).map(({ startCoord, endCoord }) => [startCoord, endCoord])).toEqual([
+      [-0.5, 1.5],
+      [1.5, 3.5],
+      [3.5, 4.5],
     ]);
     const option = buildNavChartOption(sampled);
     const chart = option as { series?: Array<{ markArea?: { data?: unknown[] } }> };
@@ -154,6 +160,17 @@ describe('BacktestLab chart diagnostics', () => {
     expect(Number.isFinite(singleChart.yAxis?.[0]?.min)).toBe(true);
     expect(Number.isFinite(singleChart.yAxis?.[0]?.max)).toBe(true);
     expect((singleChart.yAxis?.[0]?.max ?? 0) > (singleChart.yAxis?.[0]?.min ?? 0)).toBe(true);
+  });
+
+  it('escapes dynamic chart tooltip text', () => {
+    const option = buildNavChartOption([
+      { ...navItem('<img src=x>', '<script>alert(1)</script>', 1, 1), signal_date: '<b>signal</b>' },
+    ]);
+    const tooltip = option.tooltip as { formatter?: (input: unknown) => string };
+    const text = tooltip.formatter?.([{ axisValue: '<img src=x>', seriesName: '<svg>', data: 1 }]);
+    expect(text).toContain('&lt;img src=x&gt;');
+    expect(text).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(text).not.toContain('<script>');
   });
 
   it('uses distinct shade colors for all five regime variants', () => {
@@ -238,6 +255,16 @@ describe('BacktestLab workflow', () => {
     expect(screen.getByText('ROE 因子覆盖率偏低。')).toBeTruthy();
     expect(await screen.findByText('龙头科技')).toBeTruthy();
     expect(screen.getByText('估算总摩擦')).toBeTruthy();
+  });
+
+  it('opens the linked stock attribution context from a trade code', async () => {
+    const onOpenStock = vi.fn();
+    renderPage(defaultApi(), onOpenStock);
+    const code = await screen.findByRole('button', { name: '600001.SH' });
+    fireEvent.click(code);
+    expect(onOpenStock).toHaveBeenCalledWith({
+      tsCode: '600001.SH', strategyId: 'a_share_regime_v1', tradeDate: '2025-01-24', source: 'backtest', returnTo: 'backtest',
+    });
   });
 
   it('shows a dedicated card when the saved artifact directory is missing', async () => {

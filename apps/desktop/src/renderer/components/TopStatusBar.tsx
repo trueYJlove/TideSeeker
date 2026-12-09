@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Activity, AlertTriangle, ArrowDownToLine, RotateCw, X } from 'lucide-react';
+import { useState } from 'react';
+import { Activity, AlertTriangle, ArrowDownToLine, RotateCw } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { formatDateRange } from '../../shared/formatters';
 import { jobStore, useJobStore } from '../lib/job-store';
@@ -9,10 +9,9 @@ import { ErrorBanner } from './ErrorBanner';
 import { RegimeBadge } from './RegimeBadge';
 import { SyncDialog } from './SyncDialog';
 
-export function TopStatusBar() {
+export function TopStatusBar({ onOpenDataCenter }: { onOpenDataCenter: () => void }) {
   const { engine, syncBlocked, notice } = useJobStore();
   const [syncOpen, setSyncOpen] = useState(false);
-  const [coverageOpen, setCoverageOpen] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const ready = engine.status === 'READY';
 
@@ -67,17 +66,6 @@ export function TopStatusBar() {
 
   const queryError = health.error ?? system.error ?? coverage.error;
   const apiError = queryError instanceof ApiRequestError ? queryError.apiError : null;
-  const coverageError = coverage.error instanceof ApiRequestError ? coverage.error.apiError : null;
-
-  useEffect(() => {
-    if (!coverageOpen) return undefined;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setCoverageOpen(false);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [coverageOpen]);
-
   return (
     <>
       <header className="sticky top-0 z-20 border-b border-line bg-white/90 px-7 py-3.5 backdrop-blur-xl">
@@ -107,7 +95,7 @@ export function TopStatusBar() {
           </div>
 
           <div className="flex items-center gap-2">
-            <button className="button-secondary min-h-10" type="button" onClick={() => setCoverageOpen(true)} disabled={!ready}>
+            <button className="button-secondary min-h-10" type="button" onClick={onOpenDataCenter} disabled={!ready}>
               <span className="relative inline-flex" aria-hidden="true">
                 <AlertTriangle size={16} />
                 {warningCount > 0 && <span className="absolute -right-1.5 -top-1.5 flex size-4 items-center justify-center rounded-full bg-amber-500 text-[9px] font-bold text-white">{warningCount}</span>}
@@ -132,52 +120,9 @@ export function TopStatusBar() {
         onClose={() => setSyncOpen(false)}
         dateBounds={system.data?.market_date_bounds ?? null}
         tushareConfigured={system.data?.tushare_configured}
+        ready={ready}
         syncBlocked={syncBlocked}
       />
-
-      {coverageOpen && (
-        <div
-          className="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/35 p-5 backdrop-blur-[2px]"
-          role="presentation"
-          onMouseDown={(event) => { if (event.target === event.currentTarget) setCoverageOpen(false); }}
-        >
-          <section className="w-full max-w-2xl rounded-3xl border border-white/70 bg-white p-7 shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="coverage-title">
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <p className="text-xs font-semibold uppercase tracking-[0.16em] text-tide">数据健康</p>
-                <h2 className="mt-2 text-xl font-semibold text-ink" id="coverage-title">覆盖率与数据告警</h2>
-              </div>
-              <button className="icon-button" type="button" aria-label="关闭数据覆盖面板" onClick={() => setCoverageOpen(false)}>
-                <X size={18} aria-hidden="true" />
-              </button>
-            </div>
-            {coverage.isLoading ? (
-              <p className="mt-6 text-sm text-muted">正在读取引擎数据覆盖信息…</p>
-            ) : coverage.error ? (
-              <div className="mt-6"><ErrorBanner error={coverageError ?? { code: 'ENGINE_UNAVAILABLE', message: '无法读取数据覆盖信息。', details: null }} /></div>
-            ) : coverage.data?.warnings.length ? (
-              <ul className="mt-6 space-y-3">
-                {coverage.data.warnings.map((warning, index) => (
-                  <li className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4" key={`${warning.code}-${index}`}>
-                    <div className="flex items-center justify-between gap-3">
-                      <span className="text-sm font-semibold text-ink">{warning.code}</span>
-                      <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-medium text-warning">{warning.severity}</span>
-                    </div>
-                    <p className="mt-2 text-sm leading-5 text-muted">{warning.message}</p>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <div className="mt-6 rounded-2xl border border-emerald-200 bg-emerald-50 p-5 text-sm text-emerald-900" role="status">
-                当前数据覆盖接口没有返回告警。
-              </div>
-            )}
-            <div className="mt-6 flex justify-end border-t border-line pt-5">
-              <button className="button-secondary" type="button" onClick={() => setCoverageOpen(false)}>完成</button>
-            </div>
-          </section>
-        </div>
-      )}
     </>
   );
 }
