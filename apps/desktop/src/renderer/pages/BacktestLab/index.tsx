@@ -302,15 +302,19 @@ export function BacktestLabPage({
   selectedRunId: controlledSelectedRunId,
   onSelectedRunIdChange,
   onOpenStock,
+  backtestPreset,
+  onConsumeBacktestPreset,
 }: {
   selectedRunId?: string | null;
   onSelectedRunIdChange?: (runId: string | null) => void;
   onOpenStock?: (context: StockContext) => void;
+  backtestPreset?: { strategyId: string } | null;
+  onConsumeBacktestPreset?: () => void;
 } = {}) {
   const { engine, jobs } = useJobStore();
   const queryClient = useQueryClient();
   const ready = engine.status === 'READY';
-  const [strategyId, setStrategyId] = useState('a_share_regime_v1');
+  const [strategyId, setStrategyId] = useState(backtestPreset?.strategyId ?? 'a_share_regime_v1');
   const [start, setStart] = useState('');
   const [end, setEnd] = useState('');
   const [groups, setGroups] = useState<5 | 10>(5);
@@ -342,6 +346,13 @@ export function BacktestLabPage({
   const system = useQuery({ queryKey: ['system-status'], queryFn: () => requireApiData(window.tideseeker.api.getSystemStatus()), enabled: ready, retry: false });
   const strategies = useQuery({ queryKey: ['strategies'], queryFn: () => requireApiData(window.tideseeker.api.listStrategies()), enabled: ready, retry: false });
   const strategyItems = strategies.data?.items ?? [];
+  const presetStrategyId = backtestPreset?.strategyId ?? null;
+
+  useEffect(() => {
+    if (!presetStrategyId) return;
+    setStrategyId(presetStrategyId);
+    onConsumeBacktestPreset?.();
+  }, [onConsumeBacktestPreset, presetStrategyId]);
 
   useEffect(() => {
     if (didPrefillDates.current || !system.data?.market_date_bounds) return;
@@ -464,6 +475,7 @@ export function BacktestLabPage({
               <label className="field-label">策略
                 <select className="field-input" value={strategyId} onChange={(event) => setStrategyId(event.target.value)} disabled={!ready || strategyItems.length === 0}>
                   {strategyItems.length === 0 && <option value="a_share_regime_v1">读取策略列表…</option>}
+                  {!strategyItems.some((item) => item.id === strategyId) && <option value={strategyId}>{strategyId}</option>}
                   {strategyItems.map((item) => <option value={item.id} key={item.id}>{item.id}{item.is_builtin ? ' · 内置' : ''} · {item.version}</option>)}
                 </select>
               </label>

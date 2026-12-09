@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { components } from '../../src/shared/api-types';
-import type { StockContext } from '../../src/renderer/lib/navigation';
+import type { Page, StockContext } from '../../src/renderer/lib/navigation';
 import { App } from '../../src/renderer/App';
 import { TodayDashboardPage } from '../../src/renderer/pages/TodayDashboard';
 
@@ -23,14 +23,45 @@ vi.mock('../../src/renderer/components/SyncDialog', () => ({ SyncDialog: () => n
 vi.mock('../../src/renderer/pages/BacktestLab', async () => {
   const React = await import('react');
   return {
-    BacktestLabPage: ({ selectedRunId, onSelectedRunIdChange, onOpenStock }: {
+    BacktestLabPage: ({ selectedRunId, onSelectedRunIdChange, onOpenStock, backtestPreset, onConsumeBacktestPreset }: {
       selectedRunId?: string | null;
       onSelectedRunIdChange?: (runId: string | null) => void;
       onOpenStock?: (context: StockContext) => void;
-    }) => React.createElement('section', { 'aria-label': 'Mock backtest page' },
+      backtestPreset?: { strategyId: string } | null;
+      onConsumeBacktestPreset?: () => void;
+    }) => {
+      const presetId = backtestPreset?.strategyId ?? null;
+      const [strategyId, setStrategyId] = React.useState(presetId ?? 'a_share_regime_v1');
+      React.useEffect(() => {
+        if (!presetId) return;
+        setStrategyId(presetId);
+        onConsumeBacktestPreset?.();
+      }, [onConsumeBacktestPreset, presetId]);
+      return React.createElement('section', { 'aria-label': 'Mock backtest page' },
       React.createElement('p', { 'data-testid': 'selected-run' }, selectedRunId ?? 'none'),
+      React.createElement('p', { 'data-testid': 'selected-strategy' }, strategyId),
       React.createElement('button', { type: 'button', onClick: () => onSelectedRunIdChange?.('run-42') }, '选择运行'),
-      React.createElement('button', { type: 'button', onClick: () => onOpenStock?.({ tsCode: '600001.SH', strategyId: 'alpha', tradeDate: '2025-06-30', source: 'backtest', returnTo: 'backtest' }) }, '回测下钻')),
+      React.createElement('button', { type: 'button', onClick: () => onOpenStock?.({ tsCode: '600001.SH', strategyId: 'alpha', tradeDate: '2025-06-30', source: 'backtest', returnTo: 'backtest' }) }, '回测下钻'));
+    },
+  };
+});
+vi.mock('../../src/renderer/pages/StrategyStudio', async () => {
+  const React = await import('react');
+  return {
+    StrategyStudioPage: ({ onRegisterNavigationGuard, onGoToBacktest }: {
+      onRegisterNavigationGuard?: (guard: ((target: Page) => boolean) | null) => void;
+      onGoToBacktest?: (strategyId: string) => void;
+    }) => {
+      const [dirty, setDirty] = React.useState(false);
+      React.useEffect(() => {
+        onRegisterNavigationGuard?.((target) => !dirty || window.confirm('离开策略草稿前往 ' + target + '？'));
+        return () => onRegisterNavigationGuard?.(null);
+      }, [dirty, onRegisterNavigationGuard]);
+      return React.createElement('section', { 'aria-label': 'Mock strategy studio' },
+        React.createElement('p', { 'data-testid': 'strategy-dirty' }, dirty ? 'dirty' : 'clean'),
+        React.createElement('button', { type: 'button', onClick: () => setDirty(true) }, '标记草稿'),
+        React.createElement('button', { type: 'button', onClick: () => onGoToBacktest?.('custom_alpha') }, '去回测实验室验证'));
+    },
   };
 });
 vi.mock('../../src/renderer/pages/StockDetail', async () => {
@@ -101,7 +132,7 @@ function renderApp(api = defaultApi()) {
 }
 
 beforeEach(() => vi.clearAllMocks());
-afterEach(() => cleanup());
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('App navigation', () => {
   it('drills from a backtest trade into stock detail and restores the selected run on return', async () => {
@@ -130,12 +161,46 @@ describe('App navigation', () => {
     expect(screen.getByLabelText('历史快照')).toHaveProperty('value', '42');
   });
 
-  it('routes data coverage directly to the data tab and keeps the strategy workshop disabled', async () => {
+  it('routes data coverage directly to the data tab and unlocks the strategy workshop', async () => {
     renderApp();
+    const strategies = screen.getByRole('button', { name: '策略工坊' });
+    expect(strategies).toHaveProperty('disabled', false);
+    fireEvent.click(strategies);
+    expect(await screen.findByRole('region', { name: 'Mock strategy studio' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '数据覆盖' }));
     expect(await screen.findByRole('tab', { name: '本地数据中心' })).toHaveProperty('ariaSelected', 'true');
     expect(await screen.findByText('数据覆盖度')).toBeTruthy();
-    expect(screen.getByRole('button', { name: /策略工坊/ })).toHaveProperty('disabled', true);
+  });
+
+  it('guards sidebar and top-bar navigation while a strategy draft is dirty', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    renderApp();
+    fireEvent.click(screen.getByRole('button', { name: '策略工坊' }));
+    fireEvent.click(await screen.findByRole('button', { name: '标记草稿' }));
+    await waitFor(() => expect(screen.getByTestId('strategy-dirty').textContent).toBe('dirty'));
+
+    fireEvent.click(screen.getByRole('button', { name: '风格回测实验室' }));
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(screen.getByRole('region', { name: 'Mock strategy studio' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '数据覆盖' }));
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('region', { name: 'Mock strategy studio' })).toBeTruthy();
+
+    confirm.mockReturnValue(true);
+    fireEvent.click(screen.getByRole('button', { name: '数据覆盖' }));
+    expect(await screen.findByRole('tab', { name: '本地数据中心' })).toHaveProperty('ariaSelected', 'true');
+  });
+
+  it('passes a strategy preset to the backtest page once and clears it after consumption', async () => {
+    renderApp();
+    fireEvent.click(screen.getByRole('button', { name: '策略工坊' }));
+    fireEvent.click(await screen.findByRole('button', { name: '去回测实验室验证' }));
+    await waitFor(() => expect(screen.getByTestId('selected-strategy').textContent).toBe('custom_alpha'));
+
+    fireEvent.click(screen.getByRole('button', { name: '今日决策看板' }));
+    fireEvent.click(screen.getByRole('button', { name: '风格回测实验室' }));
+    expect(screen.getByTestId('selected-strategy').textContent).toBe('a_share_regime_v1');
   });
 
   it('stops candidate action clicks from opening the attribution drawer', async () => {
