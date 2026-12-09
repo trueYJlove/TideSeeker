@@ -340,7 +340,7 @@ def test_health_latency_during_two_concurrent_backtests(tmp_path: Path) -> None:
         assert max(timings) <= 50
 
 
-def test_export_openapi_cli_emits_all_seventeen_operations(tmp_path: Path) -> None:
+def test_export_openapi_cli_emits_all_thirty_operations(tmp_path: Path) -> None:
     workspace = tmp_path / "unused-workspace"
     command = shutil.which("quant-engine")
     assert command is not None
@@ -383,13 +383,26 @@ def test_export_openapi_cli_emits_all_seventeen_operations(tmp_path: Path) -> No
         "getBacktestNav",
         "getBacktestQuantiles",
         "listBacktestTrades",
+        "listDataSyncRuns",
+        "getDataSyncRun",
+        "listJournalTrades",
+        "createJournalTrade",
+        "updateJournalTrade",
+        "deleteJournalTrade",
+        "updateScreeningCandidate",
+        "getStockBars",
+        "getStockAttribution",
+        "getStrategyDetail",
+        "validateStrategy",
+        "createStrategy",
+        "updateStrategy",
     }
     components = schema["components"]["schemas"]
     for path_item in schema["paths"].values():
         for operation in path_item.values():
             operation_id = operation["operationId"]
             success_schemas = []
-            for status_code in ("200", "202"):
+            for status_code in ("200", "201", "202"):
                 response = operation["responses"].get(status_code)
                 if response is not None:
                     success_schemas.append(

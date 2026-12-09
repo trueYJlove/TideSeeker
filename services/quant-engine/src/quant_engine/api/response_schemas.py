@@ -5,6 +5,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from quant_engine.strategy.schema import StrategyConfig
+
 
 class ResponseModel(BaseModel):
     """Keep future and factor-specific fields while documenting stable fields."""
@@ -17,6 +19,7 @@ class ErrorInfo(ResponseModel):
         "INVALID_ARGUMENT",
         "UNAUTHORIZED",
         "FORBIDDEN_HOST",
+        "FORBIDDEN",
         "RESOURCE_NOT_FOUND",
         "ARTIFACT_MISSING",
         "CONFLICT",
@@ -34,7 +37,7 @@ class ErrorResponse(ResponseModel):
 API_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     400: {"model": ErrorResponse, "description": "Invalid argument"},
     401: {"model": ErrorResponse, "description": "Unauthorized"},
-    403: {"model": ErrorResponse, "description": "Forbidden host"},
+    403: {"model": ErrorResponse, "description": "Forbidden request"},
     404: {"model": ErrorResponse, "description": "Resource not found"},
     409: {"model": ErrorResponse, "description": "Conflict"},
     422: {"model": ErrorResponse, "description": "Request validation error"},
@@ -184,6 +187,8 @@ class ScreeningSnapshotsResponse(ResponseModel):
 
 
 class FactorAttribution(ResponseModel):
+    model_config = ConfigDict(extra="forbid")
+
     raw: float | None = None
     percentile: float | None = None
     contribution: float | None = None
@@ -208,11 +213,14 @@ class ScreeningSnapshotResponse(ScreeningSnapshotSummary):
 
 
 class StrategyMetadata(ResponseModel):
+    model_config = ConfigDict(extra="forbid")
+
     id: str
     version: str
     is_builtin: bool
     is_active: bool
     content_hash: str
+    updated_at: str | None = None
 
 
 class StrategiesResponse(ResponseModel):
@@ -331,3 +339,250 @@ class BacktestTradesResponse(ResponseModel):
     total: int
     limit: int
     offset: int
+
+
+class StrictResponseModel(BaseModel):
+    """Closed contract for newly introduced Local API responses."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class SyncCheckpointCounts(StrictResponseModel):
+    total: int
+    done: int
+    failed: int
+    pending: int
+
+
+class DataSyncRunItem(StrictResponseModel):
+    id: str
+    provider: str
+    sync_scope: str
+    status: str
+    pit_mode: str | None
+    st_mode: str | None
+    mv_mode: str | None
+    has_delisted: bool | None
+    created_at: str | None
+    checkpoints: SyncCheckpointCounts
+
+
+class DataSyncRunsResponse(StrictResponseModel):
+    items: list[DataSyncRunItem]
+    total: int
+    limit: int
+    offset: int
+
+
+class SyncCheckpointItem(StrictResponseModel):
+    sync_scope: str
+    partition_key: str
+    status: str
+    rows_fetched: int
+    retry_count: int
+    error_message: str | None
+
+
+class DataSyncRunDetailResponse(StrictResponseModel):
+    id: str
+    provider: str
+    sync_scope: str
+    status: str
+    pit_mode: str | None
+    st_mode: str | None
+    mv_mode: str | None
+    has_delisted: bool | None
+    created_at: str | None
+    checkpoints: list[SyncCheckpointItem]
+
+
+class JournalTradeItem(StrictResponseModel):
+    id: int
+    ts_code: str
+    entry_date: date
+    entry_price: float
+    entry_shares: int
+    exit_date: date | None
+    exit_price: float | None
+    exit_shares: int | None
+    model_rank_at_entry: int | None
+    regime_at_entry: str | None
+    realized_return_pct: float | None
+    benchmark_topk_return_pct: float | None
+    snapshot_id: int | None
+    note: str | None
+    created_at: str | None
+    updated_at: str | None
+    is_adj_corrected: bool
+
+
+class JournalSummary(StrictResponseModel):
+    total_trades: int
+    open_trades: int
+    closed_trades: int
+    win_rate: float | None
+    avg_realized_return_pct: float | None
+    avg_excess_return_pct: float | None
+
+
+class JournalTradesResponse(StrictResponseModel):
+    items: list[JournalTradeItem]
+    total: int
+    limit: int
+    offset: int
+    summary: JournalSummary
+
+
+class JournalTradeResponse(StrictResponseModel):
+    trade: JournalTradeItem
+
+
+class JournalTradeDeleteResponse(StrictResponseModel):
+    deleted: bool
+    id: int
+
+
+class CandidateUpdateResponse(StrictResponseModel):
+    snapshot_id: int
+    ts_code: str
+    rank_no: int
+    total_score: float
+    factor_breakdown: dict[str, FactorAttribution]
+    risk_tags: list[str]
+    user_action: Literal["WATCH", "BOUGHT", "SKIPPED"] | None
+    user_note: str | None
+
+
+class StockBarItem(StrictResponseModel):
+    trade_date: date
+    open: float | None
+    high: float | None
+    low: float | None
+    close: float | None
+    pre_close: float | None
+    adj_factor: float | None
+    up_limit: float | None
+    down_limit: float | None
+    pct_chg: float | None
+    volume: float | None
+    amount: float | None
+    turnover_rate: float | None
+    total_mv: float | None
+    circ_mv: float | None
+    is_st: bool
+    is_suspended: bool
+    confirmed_regime: str | None
+
+
+class StockBarsResponse(StrictResponseModel):
+    ts_code: str
+    adjust_mode: Literal["qfq", "hfq", "none"]
+    items: list[StockBarItem]
+
+
+class StockProfile(StrictResponseModel):
+    ts_code: str
+    name: str | None
+    exchange: str | None
+    board: str | None
+    industry_l1: str | None
+    list_date: date | None
+
+
+class FactorContributionItem(StrictResponseModel):
+    factor_id: str
+    raw_value: float | None
+    percentile: float | None
+    weight: float | None
+    contribution: float | None
+    excess_contribution: float | None
+
+
+class SnapshotAttribution(StrictResponseModel):
+    snapshot_id: int
+    strategy_id: str
+    trade_date: date
+    regime: str
+    rank_no: int
+    total_score: float
+    factors: list[FactorContributionItem]
+    risk_tags: list[str]
+    user_action: Literal["WATCH", "BOUGHT", "SKIPPED"] | None
+    user_note: str | None
+
+
+class RiskTag(StrictResponseModel):
+    code: str
+    severity: str
+    summary: str
+    ann_date: date | None
+    event_date: date | None
+
+
+class RecentAppearance(StrictResponseModel):
+    snapshot_id: int
+    trade_date: date
+    strategy_id: str
+    regime: str
+    rank_no: int
+    total_score: float
+
+
+class StockAttributionResponse(StrictResponseModel):
+    ts_code: str
+    profile: StockProfile | None
+    latest_bar: StockBarItem | None
+    snapshot_attribution: SnapshotAttribution | None
+    risk_tags: list[RiskTag]
+    recent_appearances: list[RecentAppearance]
+    related_trades: list[JournalTradeItem]
+
+
+class AvailableFactor(StrictResponseModel):
+    id: str
+    lookback_days: int
+    default_direction: Literal["asc", "desc"] | None
+    requires_fundamental: bool
+    display_name: str
+    category: str
+
+
+class UniverseFilterSchema(StrictResponseModel):
+    boolean_fields: list[str]
+    text_fields: list[str]
+    numeric_fields: list[str]
+    operators: list[str]
+    units: dict[str, str]
+    boards: list[str]
+
+
+class StrategyDetailResponse(StrictResponseModel):
+    metadata: StrategyMetadata
+    yaml_content: str
+    parsed_config: StrategyConfig
+    available_factors: list[AvailableFactor]
+    universe_filter_schema: UniverseFilterSchema
+
+
+class StrategyValidationError(StrictResponseModel):
+    loc: list[str | int]
+    code: str
+    message: str
+
+
+class StrategyValidationResponse(StrictResponseModel):
+    valid: bool
+    content_hash: str | None
+    parsed_config: StrategyConfig | None
+    normalized_yaml: str | None
+    errors: list[StrategyValidationError]
+
+
+class StrategyMutationResponse(StrictResponseModel):
+    metadata: StrategyMetadata
+    yaml_content: str
+    parsed_config: StrategyConfig
+
+
+class StrategyUpdateResponse(StrictResponseModel):
+    metadata: StrategyMetadata

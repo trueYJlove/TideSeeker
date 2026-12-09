@@ -306,6 +306,36 @@ class ParquetStore:
         with _STORAGE_LOCK.read_lock():
             return self._read(name)
 
+    def read_stock_bars(
+        self,
+        ts_code: str,
+        *,
+        start: date | None = None,
+        end: date | None = None,
+        limit: int | None = None,
+    ) -> pl.DataFrame:
+        """Read one stock's daily bars with Parquet predicate pushdown."""
+        if limit is not None and limit < 1:
+            raise ValueError("limit must be positive")
+        with _STORAGE_LOCK.read_lock():
+            table = _TABLES["daily_bars"]
+            paths = self._files("daily_bars", table)
+            for path in paths:
+                _check_parquet(path, table)
+            if not paths:
+                return pl.DataFrame(schema=table.schema)
+            query = pl.scan_parquet(paths, hive_partitioning=False).filter(
+                pl.col("ts_code") == ts_code
+            )
+            if start is not None:
+                query = query.filter(pl.col("trade_date") >= start)
+            if end is not None:
+                query = query.filter(pl.col("trade_date") <= end)
+            query = query.sort("trade_date", descending=True)
+            if limit is not None:
+                query = query.limit(limit)
+            return query.collect().sort("trade_date")
+
     def market_date_bounds(self) -> tuple[date, date] | None:
         """Find available trading dates without materializing the quote columns."""
         with _STORAGE_LOCK.read_lock():

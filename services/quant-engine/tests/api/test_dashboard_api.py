@@ -110,6 +110,19 @@ def test_dashboard_s1_endpoints_and_strict_errors(
         "getBacktestNav",
         "getBacktestQuantiles",
         "listBacktestTrades",
+        "listDataSyncRuns",
+        "getDataSyncRun",
+        "listJournalTrades",
+        "createJournalTrade",
+        "updateJournalTrade",
+        "deleteJournalTrade",
+        "updateScreeningCandidate",
+        "getStockBars",
+        "getStockAttribution",
+        "getStrategyDetail",
+        "validateStrategy",
+        "createStrategy",
+        "updateStrategy",
     }
     with TestClient(app, base_url="http://127.0.0.1:8765") as client:
         headers = {"X-Session-Token": token}
@@ -117,7 +130,7 @@ def test_dashboard_s1_endpoints_and_strict_errors(
             "status": "ok"
         }
         status_response = client.get("/api/v1/system/status", headers=headers)
-        assert status_response.json()["schema_version"] == 2
+        assert status_response.json()["schema_version"] == 3
         assert status_response.json()["workspace_dir"] == "<workspace>"
         assert str(workspace) not in status_response.text
         assert token not in status_response.text

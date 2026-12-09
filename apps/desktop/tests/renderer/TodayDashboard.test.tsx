@@ -46,7 +46,7 @@ const makeRun = (status: ScreeningRun['status'], snapshotId: number | null): Scr
 function defaultApi() {
   return {
     getSystemStatus: vi.fn(async () => ({ data: {
-      workspace_dir: '<workspace>', schema_version: 2, tushare_configured: false,
+      workspace_dir: '<workspace>', schema_version: 3, tushare_configured: false,
       market_date_bounds: { start: '2025-01-02', end: '2025-06-30' }, latest_regime_date: null,
       latest_regime: null, active_jobs_count: 0,
     } })),

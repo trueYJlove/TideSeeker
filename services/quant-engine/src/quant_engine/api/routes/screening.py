@@ -1,69 +1,38 @@
 """Today's screening run and persisted snapshot queries."""
 
-import re
 from asyncio import to_thread
 from datetime import date
 from pathlib import Path
 
 import polars as pl
-import yaml
 from fastapi import APIRouter, Query, Request
+from fastapi import Path as PathParam
 
 from quant_engine.api.errors import ApiError, StrictJSONResponse
 from quant_engine.api.response_schemas import (
     API_ERROR_RESPONSES,
+    CandidateUpdateResponse,
     ScreeningRunResponse,
     ScreeningSnapshotResponse,
     ScreeningSnapshotsResponse,
 )
-from quant_engine.api.schemas import ScreeningRunRequest
+from quant_engine.api.schemas import ScreeningCandidatePatchRequest, ScreeningRunRequest
+from quant_engine.api.strategy_service import load_strategy, validate_strategy_id
 from quant_engine.data.store import ParquetStore
 from quant_engine.db.repositories import WorkspaceRepository
 from quant_engine.factors.registry import FactorRegistry
 from quant_engine.regime.classifier import MarketRegime
 from quant_engine.strategy.router import StrategyRouter
-from quant_engine.strategy.schema import StrategyConfig, parse_strategy
+from quant_engine.strategy.schema import StrategyConfig
 
 router = APIRouter(prefix="/api/v1/screening", tags=["screening"])
-_STRATEGY_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 def _strategy(
     strategy_id: str, config_root: Path, repository: WorkspaceRepository
 ) -> tuple[FactorRegistry, StrategyConfig, str, bool]:
-    if not _STRATEGY_ID.fullmatch(strategy_id):
-        raise ApiError(400, "INVALID_ARGUMENT", "Invalid strategy_id")
-    builtin_dir = Path(__file__).resolve().parents[6] / "strategies" / "builtin"
-    candidates = (
-        (config_root / "strategies" / f"{strategy_id}.yaml", False),
-        (config_root / "strategies" / f"{strategy_id}.yml", False),
-        (builtin_dir / f"{strategy_id}.yaml", True),
-        (builtin_dir / f"{strategy_id}.yml", True),
-    )
-    path: Path | None = None
-    builtin = False
-    for candidate, is_builtin in candidates:
-        if candidate.is_file():
-            path, builtin = candidate, is_builtin
-            break
-    if path is not None:
-        content = path.read_text(encoding="utf-8-sig")
-    else:
-        record = repository.strategy(strategy_id)
-        content = (
-            str(record["yaml_content"]) if record and record.get("yaml_content") else ""
-        )
-        builtin = bool(record and record.get("is_builtin"))
-    if not content:
-        raise ApiError(404, "RESOURCE_NOT_FOUND", f"Strategy not found: {strategy_id}")
-    registry = FactorRegistry()
-    try:
-        strategy = parse_strategy(content, registry, source=f"{strategy_id}.yaml")
-    except (ValueError, yaml.YAMLError) as error:
-        raise ApiError(
-            400, "INVALID_ARGUMENT", "Strategy configuration is invalid"
-        ) from error
-    return registry, strategy, content, builtin
+    loaded = load_strategy(strategy_id, config_root, repository)
+    return loaded.registry, loaded.config, loaded.content, loaded.is_builtin
 
 
 def _screen(
@@ -157,6 +126,8 @@ async def list_screening_snapshots(
     limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
 ) -> dict[str, object]:
+    if strategy_id is not None:
+        validate_strategy_id(strategy_id)
     if start is not None and end is not None and end < start:
         raise ApiError(400, "INVALID_ARGUMENT", "end must be on or after start")
     repository = request.app.state.context.repository
@@ -232,7 +203,8 @@ def _snapshot_detail(
     responses=API_ERROR_RESPONSES,
 )
 async def get_screening_snapshot(
-    snapshot_id: int, request: Request
+    request: Request,
+    snapshot_id: int = PathParam(ge=1),
 ) -> dict[str, object]:
     context = request.app.state.context
     snapshot = await to_thread(
@@ -243,3 +215,28 @@ async def get_screening_snapshot(
             404, "RESOURCE_NOT_FOUND", f"Screening snapshot not found: {snapshot_id}"
         )
     return snapshot
+
+
+@router.patch(
+    "/snapshots/{snapshot_id}/candidates/{ts_code}",
+    operation_id="updateScreeningCandidate",
+    response_model=CandidateUpdateResponse,
+    response_class=StrictJSONResponse,
+    responses=API_ERROR_RESPONSES,
+)
+async def update_screening_candidate(
+    request: Request,
+    payload: ScreeningCandidatePatchRequest,
+    snapshot_id: int = PathParam(ge=1),
+    ts_code: str = PathParam(pattern=r"^[0-9]{6}\.(SH|SZ|BJ)$"),
+) -> dict[str, object]:
+    repository: WorkspaceRepository = request.app.state.context.repository
+    result = await to_thread(
+        repository.update_screening_candidate,
+        snapshot_id,
+        ts_code,
+        payload.model_dump(exclude_unset=True),
+    )
+    if result is None:
+        raise ApiError(404, "RESOURCE_NOT_FOUND", "Screening candidate not found")
+    return result

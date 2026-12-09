@@ -63,7 +63,7 @@ const trade: components['schemas']['BacktestTrade'] = {
 function defaultApi() {
   return {
     getSystemStatus: vi.fn(async () => ({ data: {
-      workspace_dir: 'workspace', schema_version: 2, tushare_configured: true,
+      workspace_dir: 'workspace', schema_version: 3, tushare_configured: true,
       market_date_bounds: { start: '2024-01-02', end: '2025-03-31' }, latest_regime_date: null,
       latest_regime: null, active_jobs_count: 0,
     } })),

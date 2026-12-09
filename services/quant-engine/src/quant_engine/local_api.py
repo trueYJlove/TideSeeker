@@ -25,8 +25,10 @@ from quant_engine.api.routes import (
     backtest,
     data,
     jobs,
+    journal,
     regime,
     screening,
+    stocks,
     strategies,
     system,
 )
@@ -39,8 +41,10 @@ _ROUTERS = (
     jobs.router,
     data.router,
     regime.router,
-    screening.router,
     strategies.router,
+    screening.router,
+    journal.router,
+    stocks.router,
     backtest.router,
 )
 
@@ -49,7 +53,7 @@ def create_openapi_app() -> FastAPI:
     """Build the route schema without initializing a workspace or executors."""
     app = FastAPI(
         title="TideSeeker Local API",
-        version="0.2.0",
+        version="0.3.0",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
@@ -84,7 +88,7 @@ def create_app(
 
     app = FastAPI(
         title="TideSeeker Local API",
-        version="0.2.0",
+        version="0.3.0",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,

@@ -17,4 +17,26 @@ export default tseslint.config(
       '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', caughtErrorsIgnorePattern: '^_' }],
     },
   },
+  {
+    files: ['src/renderer/**/*.{js,mjs,ts,tsx}'],
+    rules: {
+      'no-restricted-globals': [
+        'error',
+        { name: 'fetch', message: 'Use the typed preload API bridge.' },
+        { name: 'XMLHttpRequest', message: 'Use the typed preload API bridge.' },
+        { name: 'WebSocket', message: 'Renderer networking is disabled.' },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: "JSXAttribute[name.name='dangerouslySetInnerHTML']",
+          message: 'Render escaped text instead of injecting HTML.',
+        },
+        {
+          selector: "Property[key.name='dangerouslySetInnerHTML']",
+          message: 'Render escaped text instead of injecting HTML.',
+        },
+      ],
+    },
+  },
 );

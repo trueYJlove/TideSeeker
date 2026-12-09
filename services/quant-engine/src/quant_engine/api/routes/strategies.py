@@ -1,17 +1,93 @@
-"""Read-only strategy metadata endpoints."""
+"""Strategy metadata, validation and atomic local strategy editing endpoints."""
 
 from asyncio import to_thread
+from datetime import UTC, datetime
+from hashlib import sha256
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 
-from fastapi import APIRouter, Request
+import yaml
+from fastapi import APIRouter, Request, status
+from fastapi import Path as PathParam
+from pydantic import ValidationError
 
-from quant_engine.api.errors import StrictJSONResponse
+from quant_engine.api.errors import ApiError, StrictJSONResponse
 from quant_engine.api.response_schemas import (
     API_ERROR_RESPONSES,
+    AvailableFactor,
     StrategiesResponse,
+    StrategyDetailResponse,
+    StrategyMetadata,
+    StrategyMutationResponse,
+    StrategyUpdateResponse,
+    StrategyValidationResponse,
+    UniverseFilterSchema,
 )
+from quant_engine.api.schemas import (
+    StrategyCreateRequest,
+    StrategyUpdateRequest,
+    StrategyValidateRequest,
+)
+from quant_engine.api.strategy_service import (
+    STRATEGY_ID_PATTERN,
+    load_strategy,
+    validate_strategy_id,
+)
+from quant_engine.data.store import replace_staged_file
 from quant_engine.db.repositories import WorkspaceRepository
+from quant_engine.db.sqlite import transaction
+from quant_engine.factors.registry import FactorRegistry
+from quant_engine.strategy.schema import StrategyConfig, parse_strategy
 
 router = APIRouter(tags=["strategies"])
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _normalise(
+    yaml_content: str | None, parsed_config: StrategyConfig | None
+) -> tuple[StrategyConfig, str, str]:
+    if parsed_config is not None:
+        source = yaml.safe_dump(
+            parsed_config.model_dump(mode="python", exclude_none=True),
+            allow_unicode=True,
+            sort_keys=False,
+        )
+    elif yaml_content is not None:
+        source = yaml_content
+    else:
+        raise ValueError("Missing strategy input")
+    config = parse_strategy(source, FactorRegistry(), source="strategy")
+    if config.id == "validate":
+        raise ValueError("Reserved strategy ID")
+    normalized = yaml.safe_dump(
+        config.model_dump(mode="python", exclude_none=True),
+        allow_unicode=True,
+        sort_keys=False,
+    )
+    return config, normalized, sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def _validation_error(error: Exception) -> list[dict[str, object]]:
+    if isinstance(error, ValidationError):
+        return [
+            {
+                "loc": list(item.get("loc", ())),
+                "code": str(item.get("type", "validation_error")),
+                "message": "Invalid strategy configuration",
+            }
+            for item in error.errors(include_url=False)
+        ]
+    if isinstance(error, yaml.YAMLError):
+        return [{"loc": [], "code": "yaml_error", "message": "Invalid YAML syntax"}]
+    message = (
+        "Unknown or unsupported factor"
+        if "factor" in str(error).lower()
+        else "Invalid strategy configuration"
+    )
+    return [{"loc": [], "code": "strategy_error", "message": message}]
 
 
 @router.get(
@@ -25,3 +101,317 @@ async def list_strategies(request: Request) -> dict[str, object]:
     repository: WorkspaceRepository = request.app.state.context.repository
     items = await to_thread(repository.list_strategies)
     return {"items": items, "total": len(items)}
+
+
+@router.get(
+    "/api/v1/strategies/{strategy_id}",
+    operation_id="getStrategyDetail",
+    response_model=StrategyDetailResponse,
+    response_class=StrictJSONResponse,
+    responses=API_ERROR_RESPONSES,
+)
+async def get_strategy_detail(
+    request: Request,
+    strategy_id: str = PathParam(pattern=STRATEGY_ID_PATTERN),
+) -> dict[str, object]:
+    validate_strategy_id(strategy_id)
+    context = request.app.state.context
+    loaded = await to_thread(
+        load_strategy,
+        strategy_id,
+        context.config.root,
+        context.repository,
+        reject_inactive=False,
+    )
+    metadata = StrategyMetadata(
+        id=strategy_id,
+        version=loaded.config.version,
+        content_hash=loaded.content_hash,
+        is_builtin=loaded.is_builtin,
+        is_active=loaded.is_active,
+        updated_at=loaded.updated_at,
+    )
+    names = {
+        "rps_20d": ("20 日相对强度", "momentum"),
+        "trend_r2_slope_60d": ("趋势斜率", "momentum"),
+        "dist_high_60d": ("距 60 日高点", "momentum"),
+        "ret_5d": ("5 日收益", "reversal"),
+        "bias_20d": ("20 日乖离率", "reversal"),
+        "price_pos_20d": ("20 日价格位置", "reversal"),
+        "vol_ratio_5_20": ("量比", "volume"),
+        "turnover_20d": ("20 日换手率", "volume"),
+        "up_vol_ratio_20d": ("上涨成交占比", "volume"),
+        "vol_20d": ("20 日波动率", "volatility"),
+        "downside_vol_20d": ("下行波动率", "volatility"),
+        "max_dd_60d": ("60 日最大回撤", "volatility"),
+        "ep_ttm": ("盈利收益率", "fundamental"),
+        "roe_ttm": ("净资产收益率", "fundamental"),
+        "profit_yoy": ("净利润同比", "fundamental"),
+    }
+    factors = [
+        AvailableFactor(
+            id=meta.id,
+            lookback_days=meta.lookback_days,
+            default_direction=meta.default_direction,
+            requires_fundamental=meta.requires_fundamental,
+            display_name=names.get(meta.id, (meta.id, "other"))[0],
+            category=names.get(meta.id, (meta.id, "other"))[1],
+        )
+        for meta in loaded.registry.all_metadata()
+    ]
+    return {
+        "metadata": metadata,
+        "yaml_content": loaded.content,
+        "parsed_config": loaded.config,
+        "available_factors": factors,
+        "universe_filter_schema": UniverseFilterSchema(
+            boolean_fields=["is_st", "is_suspended"],
+            text_fields=["ts_code", "board", "exchange", "industry_l1"],
+            numeric_fields=[
+                "close",
+                "volume",
+                "amount",
+                "turnover_rate",
+                "total_mv",
+                "circ_mv",
+            ],
+            operators=["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in"],
+            units={
+                "close": "CNY/share",
+                "volume": "share",
+                "amount": "CNY",
+                "turnover_rate": "%",
+                "total_mv": "CNY",
+                "circ_mv": "CNY",
+            },
+            boards=["MAIN", "CHINEXT", "STAR", "BSE"],
+        ),
+    }
+
+
+@router.post(
+    "/api/v1/strategies/validate",
+    operation_id="validateStrategy",
+    response_model=StrategyValidationResponse,
+    response_class=StrictJSONResponse,
+    responses=API_ERROR_RESPONSES,
+)
+async def validate_strategy(payload: StrategyValidateRequest) -> dict[str, object]:
+    try:
+        config, normalized, digest = await to_thread(
+            _normalise, payload.yaml_content, payload.parsed_config
+        )
+    except (ValidationError, ValueError, yaml.YAMLError) as error:
+        return {
+            "valid": False,
+            "content_hash": None,
+            "parsed_config": None,
+            "normalized_yaml": None,
+            "errors": _validation_error(error),
+        }
+    return {
+        "valid": True,
+        "content_hash": digest,
+        "parsed_config": config,
+        "normalized_yaml": normalized,
+        "errors": [],
+    }
+
+
+def _strategy_file(config_root: Path, strategy_id: str) -> tuple[Path, Path]:
+    directory = config_root / "strategies"
+    directory.mkdir(parents=True, exist_ok=True)
+    resolved_directory = directory.resolve()
+    destination = (resolved_directory / f"{strategy_id}.yaml").resolve()
+    if destination.parent != resolved_directory:
+        raise ApiError(400, "INVALID_ARGUMENT", "Invalid strategy path")
+    return resolved_directory, destination
+
+
+def _write_strategy(
+    database_path: Path,
+    config_root: Path,
+    config: StrategyConfig,
+    content: str,
+    digest: str,
+    *,
+    is_active: bool,
+    create_only: bool,
+) -> StrategyMetadata:
+    directory, destination = _strategy_file(config_root, config.id)
+    old_content = destination.read_bytes() if destination.is_file() else None
+    with NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        dir=directory,
+        prefix=f".{config.id}.",
+        suffix=".tmp",
+        delete=False,
+    ) as stream:
+        staged = Path(stream.name)
+        stream.write(content)
+        stream.flush()
+    timestamp = _now()
+    published = False
+    try:
+        with transaction(database_path, immediate=True) as db:
+            existing = db.execute(
+                "SELECT is_builtin FROM strategies WHERE id=?", (config.id,)
+            ).fetchone()
+            if create_only and existing is not None:
+                raise ApiError(
+                    409,
+                    "CONFLICT",
+                    "Strategy already exists",
+                    {"reason": "STRATEGY_ALREADY_EXISTS"},
+                )
+            if existing is not None and bool(existing[0]):
+                raise ApiError(
+                    403,
+                    "FORBIDDEN",
+                    "Built-in strategies are immutable",
+                    {"reason": "BUILTIN_STRATEGY_IMMUTABLE"},
+                )
+            db.execute(
+                """INSERT INTO strategies
+                (id, version, yaml_content, content_hash, is_builtin, is_active,
+                 updated_at)
+                VALUES (?, ?, ?, ?, 0, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET version=excluded.version,
+                yaml_content=excluded.yaml_content, content_hash=excluded.content_hash,
+                is_active=excluded.is_active, updated_at=excluded.updated_at""",
+                (config.id, config.version, content, digest, is_active, timestamp),
+            )
+            replace_staged_file(staged, destination)
+            published = True
+    except Exception:
+        staged.unlink(missing_ok=True)
+        if published:
+            try:
+                if old_content is None:
+                    destination.unlink(missing_ok=True)
+                else:
+                    with NamedTemporaryFile(
+                        mode="wb",
+                        dir=directory,
+                        prefix=f".{config.id}.restore.",
+                        suffix=".tmp",
+                        delete=False,
+                    ) as restore_stream:
+                        restore = Path(restore_stream.name)
+                        restore_stream.write(old_content)
+                    replace_staged_file(restore, destination)
+            except OSError:
+                pass
+        raise
+    return StrategyMetadata(
+        id=config.id,
+        version=config.version,
+        content_hash=digest,
+        is_builtin=False,
+        is_active=is_active,
+        updated_at=timestamp,
+    )
+
+
+@router.post(
+    "/api/v1/strategies",
+    operation_id="createStrategy",
+    status_code=status.HTTP_201_CREATED,
+    response_model=StrategyMutationResponse,
+    response_class=StrictJSONResponse,
+    responses=API_ERROR_RESPONSES,
+)
+async def create_strategy(
+    payload: StrategyCreateRequest, request: Request
+) -> dict[str, object]:
+    validate_strategy_id(payload.id)
+    context = request.app.state.context
+    try:
+        config, content, digest = await to_thread(
+            _normalise, payload.yaml_content, None
+        )
+    except (ValidationError, ValueError, yaml.YAMLError) as error:
+        raise ApiError(
+            400, "INVALID_ARGUMENT", "Strategy configuration is invalid"
+        ) from error
+    if config.id != payload.id:
+        raise ApiError(400, "INVALID_ARGUMENT", "Strategy ID does not match its YAML")
+    workspace_dir = (context.config.root / "strategies").resolve()
+    builtin_dir = Path(__file__).resolve().parents[6] / "strategies" / "builtin"
+    candidates = (
+        workspace_dir / f"{payload.id}.yaml",
+        workspace_dir / f"{payload.id}.yml",
+        builtin_dir / f"{payload.id}.yaml",
+        builtin_dir / f"{payload.id}.yml",
+    )
+    if context.repository.strategy(payload.id) is not None or any(
+        candidate.is_file() for candidate in candidates
+    ):
+        raise ApiError(
+            409,
+            "CONFLICT",
+            "Strategy already exists",
+            {"reason": "STRATEGY_ALREADY_EXISTS"},
+        )
+    metadata = await to_thread(
+        _write_strategy,
+        context.config.database_path,
+        context.config.root,
+        config,
+        content,
+        digest,
+        is_active=payload.is_active,
+        create_only=True,
+    )
+    return {"metadata": metadata, "yaml_content": content, "parsed_config": config}
+
+
+@router.put(
+    "/api/v1/strategies/{strategy_id}",
+    operation_id="updateStrategy",
+    response_model=StrategyUpdateResponse,
+    response_class=StrictJSONResponse,
+    responses=API_ERROR_RESPONSES,
+)
+async def update_strategy(
+    request: Request,
+    payload: StrategyUpdateRequest,
+    strategy_id: str = PathParam(pattern=STRATEGY_ID_PATTERN),
+) -> dict[str, object]:
+    validate_strategy_id(strategy_id)
+    context = request.app.state.context
+    loaded = await to_thread(
+        load_strategy,
+        strategy_id,
+        context.config.root,
+        context.repository,
+        reject_inactive=False,
+    )
+    if loaded.is_builtin:
+        raise ApiError(
+            403,
+            "FORBIDDEN",
+            "Built-in strategies are immutable",
+            {"reason": "BUILTIN_STRATEGY_IMMUTABLE"},
+        )
+    config, content, digest = (
+        await to_thread(_normalise, payload.yaml_content, None)
+        if payload.yaml_content is not None
+        else (loaded.config, loaded.content, loaded.content_hash)
+    )
+    if config.id != strategy_id:
+        raise ApiError(400, "INVALID_ARGUMENT", "Strategy ID does not match its YAML")
+    metadata = await to_thread(
+        _write_strategy,
+        context.config.database_path,
+        context.config.root,
+        config,
+        content,
+        digest,
+        is_active=payload.is_active
+        if payload.is_active is not None
+        else loaded.is_active,
+        create_only=False,
+    )
+    return {"metadata": metadata}

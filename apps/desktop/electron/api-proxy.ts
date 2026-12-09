@@ -21,11 +21,21 @@ const apiResponseError: ApiError = {
   details: null,
 };
 
+const invalidArgumentError: ApiError = {
+  code: 'INVALID_ARGUMENT',
+  message: '请求参数无效。',
+  details: null,
+};
+
+const strategyIdPattern = /^[a-z][a-z0-9_]{2,47}$/;
+const tsCodePattern = /^[0-9]{6}\.(SH|SZ|BJ)$/;
+const maxYamlBytes = 256 * 1024;
+
 function queryString(query?: object): string {
   if (!query) return '';
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(query)) {
-    if (value === undefined || value === null) continue;
+    if (value === undefined || value === null || value === '') continue;
     params.set(key, String(value));
   }
   const serialized = params.toString();
@@ -44,15 +54,68 @@ function apiError(): ApiResult<never> {
   return { error: { ...apiResponseError } };
 }
 
+function invalidArgument(): ApiResult<never> {
+  return { error: { ...invalidArgumentError } };
+}
+
 function isTimeoutError(error: unknown): boolean {
   if (!error || typeof error !== 'object' || !('name' in error)) return false;
   return error.name === 'TimeoutError' || error.name === 'AbortError';
 }
 
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
+}
+
+function isStrategyId(value: unknown): value is string {
+  return typeof value === 'string' && value !== 'validate' && strategyIdPattern.test(value);
+}
+
+function isTsCode(value: unknown): value is string {
+  return typeof value === 'string' && tsCodePattern.test(value);
+}
+
+function hasYamlSize(body: unknown): boolean {
+  if (!body || typeof body !== 'object' || !('yaml_content' in body)) return true;
+  const yamlContent = body.yaml_content;
+  return typeof yamlContent !== 'string' || new TextEncoder().encode(yamlContent).byteLength <= maxYamlBytes;
+}
+
+function hasSafeStrategyId(body: unknown): boolean {
+  if (!body || typeof body !== 'object') return true;
+  if ('id' in body && typeof body.id === 'string' && !isStrategyId(body.id)) return false;
+  if (
+    'parsed_config' in body
+    && body.parsed_config
+    && typeof body.parsed_config === 'object'
+    && 'id' in body.parsed_config
+    && typeof body.parsed_config.id === 'string'
+    && !isStrategyId(body.parsed_config.id)
+  ) return false;
+  return true;
+}
+
+function safeStrategyBody(body: unknown): boolean {
+  return hasYamlSize(body) && hasSafeStrategyId(body);
+}
+
+function queryHasSafeAttributionParams(query?: object): boolean {
+  if (!query) return true;
+  if ('strategy_id' in query) {
+    const strategyId = (query as { strategy_id?: unknown }).strategy_id;
+    if (strategyId != null && !isStrategyId(strategyId)) return false;
+  }
+  if ('snapshot_id' in query) {
+    const snapshotId = (query as { snapshot_id?: unknown }).snapshot_id;
+    if (snapshotId != null && !isPositiveInteger(snapshotId)) return false;
+  }
+  return true;
+}
+
 async function apiRequest<T>(
   engine: EngineManager,
   fetcher: Fetcher,
-  method: 'GET' | 'POST',
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   path: string,
   body?: unknown,
   timeoutMs = 15_000,
@@ -107,7 +170,9 @@ export function createApiProxy(
     getLatestRegime: () => apiRequest(engine, fetcher, 'GET', '/api/v1/regime/latest'),
     runScreening: (body) => apiRequest(engine, fetcher, 'POST', '/api/v1/screening/run', body, 60_000),
     listScreeningSnapshots: (query) => apiRequest(engine, fetcher, 'GET', `/api/v1/screening/snapshots${queryString(query)}`),
-    getScreeningSnapshot: (snapshotId) => apiRequest(engine, fetcher, 'GET', `/api/v1/screening/snapshots/${encodeURIComponent(snapshotId)}`),
+    getScreeningSnapshot: (snapshotId) => isPositiveInteger(snapshotId)
+      ? apiRequest(engine, fetcher, 'GET', `/api/v1/screening/snapshots/${encodeURIComponent(snapshotId)}`)
+      : Promise.resolve(invalidArgument()),
     listStrategies: () => apiRequest(engine, fetcher, 'GET', '/api/v1/strategies'),
     startBacktest: (body) => apiRequest(engine, fetcher, 'POST', '/api/v1/backtests', body),
     listBacktests: (query) => apiRequest(engine, fetcher, 'GET', `/api/v1/backtests${queryString(query)}`),
@@ -115,5 +180,36 @@ export function createApiProxy(
     getBacktestNav: (runId, query) => apiRequest(engine, fetcher, 'GET', `/api/v1/backtests/${encodeURIComponent(runId)}/nav${queryString(query)}`, undefined, 60_000),
     getBacktestQuantiles: (runId, query) => apiRequest(engine, fetcher, 'GET', `/api/v1/backtests/${encodeURIComponent(runId)}/quantiles${queryString(query)}`),
     listBacktestTrades: (runId, query) => apiRequest(engine, fetcher, 'GET', `/api/v1/backtests/${encodeURIComponent(runId)}/trades${queryString(query)}`, undefined, 60_000),
+    listDataSyncRuns: (query) => apiRequest(engine, fetcher, 'GET', `/api/v1/data/sync-runs${queryString(query)}`),
+    getDataSyncRun: (runId) => apiRequest(engine, fetcher, 'GET', `/api/v1/data/sync-runs/${encodeURIComponent(runId)}`, undefined, 60_000),
+    listJournalTrades: (query) => apiRequest(engine, fetcher, 'GET', `/api/v1/journal/trades${queryString(query)}`),
+    createJournalTrade: (body) => apiRequest(engine, fetcher, 'POST', '/api/v1/journal/trades', body),
+    updateJournalTrade: (tradeId, body) => isPositiveInteger(tradeId)
+      ? apiRequest(engine, fetcher, 'PATCH', `/api/v1/journal/trades/${tradeId}`, body)
+      : Promise.resolve(invalidArgument()),
+    deleteJournalTrade: (tradeId) => isPositiveInteger(tradeId)
+      ? apiRequest(engine, fetcher, 'DELETE', `/api/v1/journal/trades/${tradeId}`)
+      : Promise.resolve(invalidArgument()),
+    updateScreeningCandidate: (snapshotId, tsCode, body) => isPositiveInteger(snapshotId) && isTsCode(tsCode)
+      ? apiRequest(engine, fetcher, 'PATCH', `/api/v1/screening/snapshots/${snapshotId}/candidates/${encodeURIComponent(tsCode)}`, body)
+      : Promise.resolve(invalidArgument()),
+    getStockBars: (tsCode, query) => isTsCode(tsCode)
+      ? apiRequest(engine, fetcher, 'GET', `/api/v1/stocks/${encodeURIComponent(tsCode)}/bars${queryString(query)}`, undefined, 60_000)
+      : Promise.resolve(invalidArgument()),
+    getStockAttribution: (tsCode, query) => isTsCode(tsCode) && queryHasSafeAttributionParams(query)
+      ? apiRequest(engine, fetcher, 'GET', `/api/v1/stocks/${encodeURIComponent(tsCode)}/attribution${queryString(query)}`, undefined, 60_000)
+      : Promise.resolve(invalidArgument()),
+    getStrategyDetail: (strategyId) => isStrategyId(strategyId)
+      ? apiRequest(engine, fetcher, 'GET', `/api/v1/strategies/${encodeURIComponent(strategyId)}`)
+      : Promise.resolve(invalidArgument()),
+    validateStrategy: (body) => safeStrategyBody(body)
+      ? apiRequest(engine, fetcher, 'POST', '/api/v1/strategies/validate', body)
+      : Promise.resolve(invalidArgument()),
+    createStrategy: (body) => safeStrategyBody(body)
+      ? apiRequest(engine, fetcher, 'POST', '/api/v1/strategies', body)
+      : Promise.resolve(invalidArgument()),
+    updateStrategy: (strategyId, body) => isStrategyId(strategyId) && safeStrategyBody(body)
+      ? apiRequest(engine, fetcher, 'PUT', `/api/v1/strategies/${encodeURIComponent(strategyId)}`, body)
+      : Promise.resolve(invalidArgument()),
   };
 }

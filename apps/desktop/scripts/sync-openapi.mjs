@@ -40,14 +40,25 @@ function assertConcreteResponses(document) {
     'startDataSync', 'getLatestRegime', 'runScreening', 'listScreeningSnapshots',
     'getScreeningSnapshot', 'listStrategies', 'startBacktest', 'listBacktests',
     'getBacktestDetail', 'getBacktestNav', 'getBacktestQuantiles', 'listBacktestTrades',
+    'listDataSyncRuns', 'getDataSyncRun', 'listJournalTrades', 'createJournalTrade',
+    'updateJournalTrade', 'deleteJournalTrade', 'updateScreeningCandidate',
+    'getStockBars', 'getStockAttribution', 'getStrategyDetail', 'validateStrategy',
+    'createStrategy', 'updateStrategy',
   ];
+  const closedOperations = new Set([
+    'listDataSyncRuns', 'getDataSyncRun', 'listJournalTrades', 'createJournalTrade',
+    'updateJournalTrade', 'deleteJournalTrade', 'updateScreeningCandidate',
+    'getStockBars', 'getStockAttribution', 'getStrategyDetail', 'validateStrategy',
+    'createStrategy', 'updateStrategy',
+  ]);
+  const createdOperations = new Set(['createJournalTrade', 'createStrategy']);
   const found = new Set();
   for (const pathItem of Object.values(document.paths ?? {})) {
     for (const operation of Object.values(pathItem ?? {})) {
       if (!operation || typeof operation !== 'object' || !('operationId' in operation)) continue;
       found.add(operation.operationId);
       const responses = operation.responses ?? {};
-      const success = responses['200'] ?? responses['202'];
+      const success = responses['200'] ?? responses['201'] ?? responses['202'];
       const schema = success?.content?.['application/json']?.schema;
       if (!schema || typeof schema !== 'object' || !('$ref' in schema)) {
         throw new Error(`${operation.operationId} has no concrete success response schema`);
@@ -55,6 +66,15 @@ function assertConcreteResponses(document) {
       const schemaName = schema.$ref.split('/').at(-1);
       if (!schemaName || !document.components?.schemas?.[schemaName]?.properties) {
         throw new Error(`${operation.operationId} response schema has no concrete fields`);
+      }
+      if (
+        closedOperations.has(operation.operationId)
+        && document.components.schemas[schemaName].additionalProperties !== false
+      ) {
+        throw new Error(`${operation.operationId} response schema must be closed`);
+      }
+      if (createdOperations.has(operation.operationId) && !responses['201']) {
+        throw new Error(`${operation.operationId} must declare HTTP 201`);
       }
     }
   }
@@ -73,4 +93,4 @@ if (generated.includes('Record<string, unknown>')) {
 }
 mkdirSync(dirname(outputPath), { recursive: true });
 writeFileSync(outputPath, generated, 'utf8');
-console.log(`Generated 17 concrete API operation types at ${outputPath}`);
+console.log(`Generated 30 concrete API operation types at ${outputPath}`);

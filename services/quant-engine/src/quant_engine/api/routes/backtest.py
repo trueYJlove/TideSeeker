@@ -27,6 +27,7 @@ from quant_engine.api.response_schemas import (
 )
 from quant_engine.api.routes.screening import _strategy
 from quant_engine.api.schemas import BacktestRequest
+from quant_engine.api.strategy_service import validate_strategy_id
 from quant_engine.backtest.portfolio import PortfolioSettings
 from quant_engine.backtest.run import run_backtest
 from quant_engine.data.store import ParquetStore
@@ -412,6 +413,8 @@ async def list_backtests(
     limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
 ) -> dict[str, object]:
+    if strategy_id is not None:
+        validate_strategy_id(strategy_id)
     repository: WorkspaceRepository = request.app.state.context.repository
     return await to_thread(repository.list_backtest_runs, strategy_id, limit, offset)
 

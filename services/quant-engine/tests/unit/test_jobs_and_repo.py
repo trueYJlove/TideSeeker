@@ -23,12 +23,12 @@ from quant_engine.db.repositories import WorkspaceRepository
 from quant_engine.db.sqlite import _MIGRATIONS, initialize_database, transaction
 
 
-def test_v0_v2_and_v1_v2_migrations_backfill_idempotently(workspace: Path) -> None:
+def test_v0_v3_and_v1_v3_migrations_backfill_idempotently(workspace: Path) -> None:
     path = workspace / "workspace.db"
     initialize_database(path)
     initialize_database(path)
     with transaction(path) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (2,)
+        assert db.execute("PRAGMA user_version").fetchone() == (3,)
         assert db.execute(
             "SELECT name FROM sqlite_schema WHERE name='background_jobs'"
         ).fetchone() == ("background_jobs",)
@@ -58,7 +58,7 @@ def test_v0_v2_and_v1_v2_migrations_backfill_idempotently(workspace: Path) -> No
     initialize_database(legacy)
     initialize_database(legacy)
     with transaction(legacy) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (2,)
+        assert db.execute("PRAGMA user_version").fetchone() == (3,)
         assert db.execute(
             "SELECT strategy_id, start_date, end_date, created_at FROM backtest_runs"
         ).fetchone() == ("a_share_regime_v1", "2025-01-01", "2025-03-01", None)

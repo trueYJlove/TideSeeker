@@ -113,6 +113,20 @@ _MIGRATIONS = (
         "CREATE INDEX idx_backtest_runs_strategy_created "
         "ON backtest_runs (strategy_id, created_at DESC)",
     ),
+    (
+        "ALTER TABLE trade_journal ADD COLUMN snapshot_id INTEGER "
+        "REFERENCES daily_screening_snapshots(id) ON DELETE SET NULL",
+        "ALTER TABLE trade_journal ADD COLUMN note TEXT",
+        "ALTER TABLE trade_journal ADD COLUMN created_at TEXT",
+        "ALTER TABLE trade_journal ADD COLUMN updated_at TEXT",
+        "CREATE INDEX idx_trade_journal_entry_date "
+        "ON trade_journal (entry_date DESC, id DESC)",
+        "CREATE INDEX idx_trade_journal_ts_code "
+        "ON trade_journal (ts_code, entry_date DESC)",
+        "CREATE INDEX idx_trade_journal_snapshot_id "
+        "ON trade_journal (snapshot_id)",
+        "ALTER TABLE strategies ADD COLUMN updated_at TEXT",
+    ),
 )
 
 

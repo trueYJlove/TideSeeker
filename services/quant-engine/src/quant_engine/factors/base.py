@@ -10,7 +10,7 @@ Direction = Literal["asc", "desc"]
 KEY_COLUMNS = ("ts_code", "trade_date")
 ASSET = "ts_code"
 EPSILON = 1e-12
-FACTOR_ID_PATTERN = r"^[a-z][a-z0-9_]*$"
+FACTOR_ID_PATTERN = r"^[a-z][a-z0-9_]{2,47}$"
 
 
 @dataclass(frozen=True, slots=True)
