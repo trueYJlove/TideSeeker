@@ -5,6 +5,7 @@ import re
 import sqlite3
 from asyncio import to_thread
 from datetime import UTC, date, datetime
+from typing import Literal
 
 from fastapi import APIRouter, Path, Query, Request, status
 
@@ -28,24 +29,8 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
-def _trade_fields(row: dict[str, object], store: ParquetStore) -> dict[str, object]:
-    corrected = False
-    if row.get("exit_date") is not None:
-        entry_date = date.fromisoformat(str(row["entry_date"]))
-        exit_date = date.fromisoformat(str(row["exit_date"]))
-        bars = store.read_stock_bars(
-            str(row["ts_code"]), start=entry_date, end=exit_date
-        )
-        factors = {
-            bar["trade_date"]: bar["adj_factor"]
-            for bar in bars.iter_rows(named=True)
-            if bar["trade_date"] in (entry_date, exit_date)
-            and isinstance(bar["adj_factor"], (int, float))
-            and math.isfinite(float(bar["adj_factor"]))
-            and float(bar["adj_factor"]) > 0
-        }
-        corrected = len(factors) == 2
-    return {**row, "is_adj_corrected": corrected}
+def _trade_fields(row: dict[str, object]) -> dict[str, object]:
+    return {**row, "is_adj_corrected": row["realized_return_source"] == "ADJUSTED"}
 
 
 def _realized_return(
@@ -55,9 +40,9 @@ def _realized_return(
     entry_price: float,
     exit_date: date | None,
     exit_price: float | None,
-) -> tuple[float | None, bool]:
+) -> tuple[float | None, Literal["PENDING", "RAW", "ADJUSTED"]]:
     if exit_date is None or exit_price is None:
-        return None, False
+        return None, "PENDING"
     bars = store.read_stock_bars(ts_code, start=entry_date, end=exit_date)
     factors = {
         bar["trade_date"]: bar["adj_factor"]
@@ -71,8 +56,8 @@ def _realized_return(
         result = (exit_price * float(factors[exit_date])) / (
             entry_price * float(factors[entry_date])
         ) - 1.0
-        return result, True
-    return exit_price / entry_price - 1.0, False
+        return result, "ADJUSTED"
+    return exit_price / entry_price - 1.0, "RAW"
 
 
 def _benchmark_return(
@@ -107,10 +92,6 @@ def _benchmark_return(
             - 1.0
         )
     return sum(returns) / len(returns) if returns else None
-
-
-def _item(row: dict[str, object], store: ParquetStore) -> dict[str, object]:
-    return _trade_fields(row, store)
 
 
 @router.get(
@@ -167,7 +148,7 @@ async def list_journal_trades(
                 dict(row)
                 for row in db.execute(f"SELECT * FROM trade_journal{where}", params)
             ]
-        items = [_item(row, context.store) for row in rows]
+        items = [_trade_fields(row) for row in rows]
         closed = [row for row in all_rows if row["exit_date"] is not None]
         returns = [
             float(row["realized_return_pct"])
@@ -219,6 +200,9 @@ async def create_journal_trade(
         rank: int | None = None
         regime: str | None = None
         benchmark = payload.benchmark_topk_return_pct
+        benchmark_source: Literal["AUTO", "MANUAL"] = (
+            "AUTO" if benchmark is None else "MANUAL"
+        )
         if payload.snapshot_id is not None:
             with transaction(context.config.database_path) as db:
                 db.row_factory = sqlite3.Row
@@ -257,7 +241,7 @@ async def create_journal_trade(
                     payload.entry_date,
                     payload.exit_date,
                 )
-        realized, _ = _realized_return(
+        realized, realized_source = _realized_return(
             context.store,
             payload.ts_code,
             payload.entry_date,
@@ -279,6 +263,8 @@ async def create_journal_trade(
                 regime_at_entry=regime,
                 realized_return_pct=realized,
                 benchmark_topk_return_pct=benchmark,
+                benchmark_source=benchmark_source,
+                realized_return_source=realized_source,
                 snapshot_id=payload.snapshot_id,
                 note=payload.note,
                 created_at=now,
@@ -287,7 +273,7 @@ async def create_journal_trade(
         )
         row = context.repository.journal_trade(trade_id)
         assert row is not None
-        return {"trade": _item(row, context.store)}
+        return {"trade": _trade_fields(row)}
 
     return await to_thread(create)
 
@@ -330,44 +316,27 @@ async def update_journal_trade(
             raise ApiError(
                 400, "INVALID_ARGUMENT", "Partial closes must be separate trades"
             )
-        realized, _ = _realized_return(
-            context.store,
-            str(old["ts_code"]),
-            entry_date,
-            float(old["entry_price"]),
-            exit_date,
-            float(exit_price) if exit_price is not None else None,
-        )
-        values["exit_date"] = (
-            exit_date.isoformat() if isinstance(exit_date, date) else None
-        )
-        values["exit_price"] = exit_price
-        values["exit_shares"] = exit_shares
-        values["realized_return_pct"] = realized
-        if "benchmark_topk_return_pct" not in payload.model_fields_set:
+        exit_text = exit_date.isoformat() if isinstance(exit_date, date) else None
+        exit_changed = exit_text != old["exit_date"]
+        if exit_changed or exit_price != old["exit_price"]:
+            realized, realized_source = _realized_return(
+                context.store,
+                str(old["ts_code"]),
+                entry_date,
+                float(old["entry_price"]),
+                exit_date,
+                float(exit_price) if exit_price is not None else None,
+            )
+            values["realized_return_pct"] = realized
+            values["realized_return_source"] = realized_source
+        values["exit_date"] = exit_text
+        if "benchmark_topk_return_pct" in payload.model_fields_set:
+            values["benchmark_source"] = (
+                "MANUAL" if payload.benchmark_topk_return_pct is not None else "AUTO"
+            )
+        source = values.get("benchmark_source", old["benchmark_source"])
+        if source == "AUTO" and (exit_changed or "benchmark_source" in values):
             snapshot_id = old.get("snapshot_id")
-            previous_benchmark = old.get("benchmark_topk_return_pct")
-            previous_exit = old.get("exit_date")
-            automatic_value = (
-                _benchmark_return(
-                    context.repository,
-                    context.store,
-                    int(snapshot_id),
-                    entry_date,
-                    date.fromisoformat(str(previous_exit)),
-                )
-                if snapshot_id is not None and previous_exit is not None
-                else None
-            )
-            is_automatic = previous_benchmark is None or (
-                automatic_value is not None
-                and math.isclose(
-                    float(previous_benchmark),
-                    automatic_value,
-                    rel_tol=0.0,
-                    abs_tol=1e-12,
-                )
-            )
             values["benchmark_topk_return_pct"] = (
                 _benchmark_return(
                     context.repository,
@@ -376,23 +345,27 @@ async def update_journal_trade(
                     entry_date,
                     exit_date,
                 )
-                if is_automatic
-                and snapshot_id is not None
-                and isinstance(exit_date, date)
+                if snapshot_id is not None and isinstance(exit_date, date)
                 else None
-                if is_automatic
-                else previous_benchmark
             )
         values["updated_at"] = _now()
         assignments = ", ".join(f"{key}=?" for key in values)
         with transaction(context.config.database_path, immediate=True) as db:
+            db.row_factory = sqlite3.Row
+            current = db.execute(
+                "SELECT * FROM trade_journal WHERE id=?", (trade_id,)
+            ).fetchone()
+            if current is None:
+                raise ApiError(404, "RESOURCE_NOT_FOUND", "Journal trade not found")
+            if dict(current) != old:
+                raise ApiError(409, "CONFLICT", "Journal trade changed during update")
             db.execute(
                 f"UPDATE trade_journal SET {assignments} WHERE id=?",
                 [*values.values(), trade_id],
             )
         result = context.repository.journal_trade(trade_id)
         assert result is not None
-        return {"trade": _item(result, context.store)}
+        return {"trade": _trade_fields(result)}
 
     return await to_thread(update)
 

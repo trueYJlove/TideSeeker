@@ -115,6 +115,10 @@ function SyncRunRow({ run, selected, detail, loading, error, onToggle }: {
   );
 }
 
+function formatCoveragePercent(value: number | null | undefined): string {
+  return typeof value === 'number' && Number.isFinite(value) ? formatNullableNumber(value) + '%' : '—';
+}
+
 function CoverageTile({ label, value, detail }: { label: string; value: string; detail: string }) {
   return <div className="rounded-xl border border-line bg-white p-4"><div className="text-[10px] font-semibold uppercase tracking-wide text-muted">{label}</div><div className="mt-2 text-sm font-semibold text-ink">{value}</div><div className="mt-1 text-[11px] leading-5 text-muted">{detail}</div></div>;
 }
@@ -376,7 +380,7 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
                       <td className={`whitespace-nowrap px-3 py-3 font-semibold tabular-nums ${changeTone(trade.realized_return_pct)}`}>{formatPercent(trade.realized_return_pct)}</td>
                       <td className={`whitespace-nowrap px-3 py-3 tabular-nums ${changeTone(trade.realized_return_pct !== null && trade.benchmark_topk_return_pct !== null ? trade.realized_return_pct - trade.benchmark_topk_return_pct : null)}`}>{trade.realized_return_pct !== null && trade.benchmark_topk_return_pct !== null ? formatPercent(trade.realized_return_pct - trade.benchmark_topk_return_pct) : '—'}</td>
                       <td className="whitespace-nowrap px-3 py-3">{trade.model_rank_at_entry === null ? '—' : `#${trade.model_rank_at_entry}`}<div className="mt-1 text-muted">{regimeLabel(trade.regime_at_entry)}</div></td>
-                      <td className="px-3 py-3">{trade.is_adj_corrected ? <span className="rounded-md bg-emerald-50 px-2 py-1 text-[10px] font-semibold text-emerald-800">已复权修正</span> : <span className="text-muted">裸价</span>}</td>
+                      <td className="px-3 py-3">{trade.is_adj_corrected ? <span className="rounded-md bg-emerald-50 px-2 py-1 text-[10px] font-semibold text-emerald-800">已复权修正</span> : <span className="text-muted">{trade.realized_return_source === 'UNKNOWN' ? '口径未知' : trade.realized_return_source === 'RAW' ? '裸价' : '—'}</span>}</td>
                       <td className="max-w-[180px] truncate px-3 py-3 text-muted" title={trade.note ?? undefined}>{trade.note ?? '—'}</td>
                       <td className="whitespace-nowrap px-3 py-2"><div className="flex gap-1"><button className="button-secondary !min-h-8 !px-2.5 text-[10px]" type="button" onClick={() => openEditForm(trade)} disabled={!ready}>{trade.exit_date ? '编辑' : '平仓 / 编辑'}</button><button className="icon-button !min-h-8 !min-w-8 text-rose-700" type="button" aria-label={`删除 ${trade.ts_code} 交易记录`} onClick={() => setDeleteTrade(trade)} disabled={!ready}><Trash2 size={14} aria-hidden="true" /></button></div></td>
                     </tr>
@@ -394,10 +398,10 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
             {coverageQuery.isLoading && ready ? <div className="mt-4 flex min-h-24 items-center justify-center text-sm text-muted">读取本地数据覆盖…</div> : coverage ? (
               <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
                 <CoverageTile label="交易日历" value={`${formatNullableNumber(coverage.calendar.trading_sessions, 0)} 个交易日`} detail={formatDateRange({ start: coverage.calendar.start, end: coverage.calendar.end })} />
-                <CoverageTile label="日线行情" value={`${formatNullableNumber(coverage.daily_bars.valid_stock_count, 0)} 只标的`} detail={`${formatDateRange({ start: coverage.daily_bars.start, end: coverage.daily_bars.end })} · 覆盖 ${formatPercent(coverage.daily_bars.coverage_pct)}`} />
+                <CoverageTile label="日线行情" value={`${formatNullableNumber(coverage.daily_bars.valid_stock_count, 0)} 只标的`} detail={`${formatDateRange({ start: coverage.daily_bars.start, end: coverage.daily_bars.end })} · 覆盖 ${formatCoveragePercent(coverage.daily_bars.coverage_pct)}`} />
                 <CoverageTile label="指数行情" value={`${Object.keys(coverage.index_daily).length} 个指数`} detail={`${formatNullableNumber(Object.values(coverage.index_daily).reduce((sum, item) => sum + item.covered_sessions, 0), 0)} 个已覆盖交易日`} />
-                <CoverageTile label="估值日线" value={`${formatNullableNumber(coverage.valuation_daily.covered_sessions, 0)} 个交易日`} detail={`覆盖 ${formatPercent(coverage.valuation_daily.coverage_pct)}`} />
-                <CoverageTile label="财报 PIT" value={`${formatNullableNumber(coverage.financial_pit.covered_sessions, 0)} 个交易日`} detail={`${coverage.financial_pit.pit_mode ?? '暂无 PIT 模式'} · 覆盖 ${formatPercent(coverage.financial_pit.coverage_pct)}`} />
+                <CoverageTile label="估值日线" value={`${formatNullableNumber(coverage.valuation_daily.covered_sessions, 0)} 个交易日`} detail={`覆盖 ${formatCoveragePercent(coverage.valuation_daily.coverage_pct)}`} />
+                <CoverageTile label="财报 PIT" value={`${formatNullableNumber(coverage.financial_pit.covered_sessions, 0)} 个交易日`} detail={`${coverage.financial_pit.pit_mode ?? '暂无 PIT 模式'} · 覆盖 ${formatCoveragePercent(coverage.financial_pit.coverage_pct)}`} />
               </div>
             ) : !ready ? <div className="mt-4 rounded-xl border border-dashed border-line bg-slate-50 p-5 text-sm text-muted">引擎连接后将显示行情、日历、指数与估值覆盖情况。</div> : <div className="mt-4 rounded-xl border border-dashed border-line bg-slate-50 p-5 text-sm text-muted">本地暂无覆盖数据。选择数据源和区间后，可在下方发起首次同步。</div>}
             {coverage && coverage.daily_bars.valid_stock_count === 0 && coverage.calendar.trading_sessions === 0 && <p className="mt-3 rounded-lg bg-tide-soft/60 px-3 py-2 text-xs text-ink" role="status">本机工作区尚无行情数据；可从“增量同步”开始建立本地数据。</p>}

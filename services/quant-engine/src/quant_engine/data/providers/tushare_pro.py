@@ -1,4 +1,4 @@
-"""Tushare Pro adapter using its HTTP API directly."""
+"""Tushare Pro adapter using its HTTPS API directly."""
 
 from datetime import date
 from threading import Lock
@@ -17,6 +17,7 @@ from quant_engine.data.base import (
     ProviderError,
     Row,
     TransientProviderError,
+    Value,
     as_date,
     date_text,
     number,
@@ -33,26 +34,26 @@ class TushareProProvider(BaseDataProvider):
     name = "tushare_pro"
     capabilities = ProviderCapabilities("by_date", 4, 180)
 
-    def __init__(self, token: str, client: httpx.Client | None = None) -> None:
+    def __init__(self, token: str) -> None:
         super().__init__()
         if not token.strip():
             raise ValueError("TUSHARE_TOKEN is required")
         self._token = token
-        self._client = client
-        self._owns_client = client is None
+        self._client: httpx.Client | None = None
         self._client_lock = Lock()
         self._reference: list[Row] | None = None
 
     def _query(self, api: str, fields: str, **params: str) -> list[Row]:
         with self._client_lock:
             if self._client is None:
-                self._client = httpx.Client(timeout=30.0)
+                self._client = httpx.Client(timeout=30.0, verify=True, trust_env=False)
             client = self._client
 
         def fetch() -> list[Row]:
             try:
                 response = client.post(
-                    "http://api.tushare.pro",
+                    "https://api.tushare.pro",
+                    follow_redirects=False,
                     json={
                         "api_name": api,
                         "token": self._token,
@@ -225,14 +226,20 @@ class TushareProProvider(BaseDataProvider):
             "ann_date,f_ann_date,end_date,report_type,total_hldr_eqy_exc_min_int",
             **params,
         )
-        equity = {
-            (
+        equity: dict[tuple[Value, Value, Value], float | None] = {}
+        for row in balance:
+            if str(row["report_type"]) not in _CONSOLIDATED:
+                continue
+            key = (
                 row["end_date"],
                 row["f_ann_date"] or row["ann_date"],
                 row["report_type"],
-            ): number(row["total_hldr_eqy_exc_min_int"])
-            for row in balance
-        }
+            )
+            value = number(row["total_hldr_eqy_exc_min_int"])
+            if equity.setdefault(key, value) != value:
+                raise ProviderError(
+                    f"Conflicting Tushare balance disclosures for {code}"
+                )
         income = self._query(
             "income", "ann_date,f_ann_date,end_date,report_type,n_income_attr", **params
         )
@@ -296,6 +303,6 @@ class TushareProProvider(BaseDataProvider):
         raise ProviderError(f"Unsupported Tushare partition: {partition}")
 
     def close(self) -> None:
-        if self._owns_client and self._client is not None:
+        if self._client is not None:
             self._client.close()
             self._client = None

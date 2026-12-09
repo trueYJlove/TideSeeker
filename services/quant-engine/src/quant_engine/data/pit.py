@@ -6,7 +6,7 @@ from datetime import date
 
 import polars as pl
 
-from quant_engine.data.base import Row, as_date, number, required_date
+from quant_engine.data.base import Row, Value, as_date, number, required_date
 
 _QUARTER_ENDS = ((3, 31), (6, 30), (9, 30), (12, 31))
 _REPORT_TYPES = ("Q1", "H1", "Q3", "FY")
@@ -16,16 +16,30 @@ def report_type(period: date) -> str:
     return _REPORT_TYPES[_QUARTER_ENDS.index((period.month, period.day))]
 
 
+def _announcement_day(period: date, announcement: date | None) -> date:
+    if announcement is not None:
+        return announcement
+    deadline = {3: (5, 1), 6: (9, 1), 9: (11, 1), 12: (5, 1)}[period.month]
+    return date(period.year + int(period.month == 12), *deadline)
+
+
 def effective_date(
     period: date, announcement: date | None, calendar: tuple[date, ...]
 ) -> date | None:
-    if announcement is None:
-        deadline = {3: (5, 1), 6: (9, 1), 9: (11, 1), 12: (5, 1)}[period.month]
-        announcement = date(period.year + int(period.month == 12), *deadline)
+    announcement = _announcement_day(period, announcement)
     if not calendar or announcement < calendar[0]:
-        return None
+        raise ValueError(f"Trading calendar does not cover announcement {announcement}")
     index = bisect_right(calendar, announcement)
     return calendar[index] if index < len(calendar) else None
+
+
+def _opening_provenance(period: date, row: Row, versions: dict[date, Row]) -> Row:
+    if "equity_begin_is_derived" in row and row["equity_begin_is_derived"] is None:
+        begin = row.get("equity_begin")
+        annual = versions.get(date(period.year - 1, 12, 31), {})
+        if begin is None or begin != annual.get("equity_end"):
+            return dict(row, equity_begin_is_derived=begin is None)
+    return row
 
 
 def _rollup(period: date, row: Row, versions: dict[date, Row]) -> Row:
@@ -41,62 +55,123 @@ def _rollup(period: date, row: Row, versions: dict[date, Row]) -> Row:
     else:
         ttm = None
     begin = row.get("equity_begin")
-    if begin is None:
+    derived = row.get("equity_begin_is_derived", begin is None)
+    if begin is None or derived:
         begin = previous_fy.get("equity_end")
+    elif derived is None and previous_fy.get("equity_end") != begin:
+        # A legacy opening equal to the annual equity at publication could
+        # have been either disclosed or inferred. A restatement separates
+        # those outcomes, so ROE is unavailable until disclosures are rebuilt.
+        begin = None
     return dict(
-        row, net_profit_ttm=ttm, net_profit_cum_ly=prior_year, equity_begin=begin
+        row,
+        net_profit_ttm=ttm,
+        net_profit_cum_ly=prior_year,
+        equity_begin=begin,
+        equity_begin_is_derived=derived,
+    )
+
+
+def _same_disclosure(left: Row, right: Row) -> bool:
+    def opening(row: Row) -> Value:
+        return None if row.get("equity_begin_is_derived") else row.get("equity_begin")
+
+    if any(
+        left.get(field) != right.get(field)
+        for field in ("equity_end", "net_profit_cum", "net_profit_quarter")
+    ):
+        return False
+    # A legacy replay cannot establish provenance if its persisted opening already
+    # combines raw and inferred values. Keep the original on a compatible replay.
+    return opening(left) == opening(right) or (
+        "equity_begin_is_derived" in left
+        and left["equity_begin_is_derived"] is None
+        and right.get("equity_begin") is None
     )
 
 
 def build_financial_pit(
-    incoming: Iterable[Row], history: Iterable[Row], calendar: tuple[date, ...]
+    incoming: Iterable[Row],
+    history: Iterable[Row],
+    calendar: tuple[date, ...],
+    *,
+    history_start: date | None = None,
+    sample_end: date | None = None,
 ) -> list[Row]:
     """Replay report announcements in visible order and retain earlier versions."""
-    events: dict[tuple[str, date, date, date | None], Row] = {}
+    events: dict[tuple[str, date, date | None, int | None], Row] = {}
+
+    def add(row: Row) -> None:
+        period = required_date(row["report_period"])
+        ann = as_date(row.get("ann_date"))
+        seq = row.get("revision_seq")
+        if seq is not None and (type(seq) is not int or seq < 0):
+            raise ValueError("Financial revision_seq must be a nonnegative integer")
+        key = (str(row["ts_code"]), period, ann, seq)
+        old = events.get(key)
+        if old is not None and not _same_disclosure(old, row):
+            raise ValueError(
+                f"Conflicting financial disclosures without unique order: {key}"
+            )
+        events.setdefault(key, row)
+
     for row in history:
-        key = (
-            str(row["ts_code"]),
-            required_date(row["report_period"]),
-            required_date(row["effective_date"]),
-            as_date(row.get("ann_date")),
-        )
-        events[key] = row
-    new_events: dict[tuple[str, date, date, date | None], Row] = {}
+        add(row)
     for row in incoming:
         period = required_date(row["report_period"])
         ann = as_date(row.get("ann_date"))
+        announced = _announcement_day(period, ann)
+        if history_start is not None and announced < history_start:
+            continue
+        if sample_end is not None and announced >= sample_end:
+            continue
         available = effective_date(period, ann, calendar)
         if available is None:
+            if sample_end is not None:
+                raise ValueError(
+                    f"Missing trading session after announcement {announced}"
+                )
             continue
-        key = (str(row["ts_code"]), period, available, ann)
-        stamped = dict(
-            row,
-            report_type=report_type(period),
-            effective_date=available.isoformat(),
-            is_statutory_fallback=ann is None,
-        )
-        if key in new_events and new_events[key] != stamped:
-            raise ValueError(
-                f"Conflicting report versions with the same announcement: {key}"
+        if sample_end is not None and available > sample_end:
+            continue
+        add(
+            dict(
+                row,
+                report_type=report_type(period),
+                effective_date=available.isoformat(),
+                is_statutory_fallback=ann is None,
             )
-        new_events[key] = stamped
+        )
 
-    # Preserve the values first published for each announcement date.
-    for key, row in new_events.items():
-        events.setdefault(key, row)
+    groups: dict[tuple[str, date, date | None], set[int | None]] = {}
+    for code, period, ann, seq in events:
+        groups.setdefault((code, period, ann), set()).add(seq)
+    for key, sequences in groups.items():
+        if len(sequences) > 1 and None in sequences:
+            raise ValueError(
+                f"Financial disclosures lack a common revision order: {key}"
+            )
 
     result: list[Row] = []
     versions: dict[date, Row] = {}
     quarters: dict[date, float] = {}
     symbol = ""
-    for code, period, available, ann in sorted(
-        events, key=lambda item: (item[0], item[2], item[1], item[3] or date.min)
+    for event in sorted(
+        events.values(),
+        key=lambda row: (
+            str(row["ts_code"]),
+            required_date(row["effective_date"]),
+            required_date(row["report_period"]),
+            as_date(row.get("ann_date")) or date.min,
+            int(row.get("revision_seq") or 0),
+        ),
     ):
+        code, period = str(event["ts_code"]), required_date(event["report_period"])
         if code != symbol:
             versions.clear()
             quarters.clear()
             symbol = code
-        row = events[(code, period, available, ann)]
+        row = _opening_provenance(period, event, versions)
         quarter = number(row.get("net_profit_quarter"))
         if quarter is not None:
             quarters[period] = quarter
@@ -134,14 +209,15 @@ def join_financial_asof(daily: pl.DataFrame, financial: pl.DataFrame) -> pl.Data
     snapshots: dict[tuple[str, date], Row] = {}
     versions: dict[date, Row] = {}
     symbol = ""
-    for raw in financial.sort(
-        ["ts_code", "effective_date", "report_period", "ann_date"]
-    ).iter_rows(named=True):
+    order = ["ts_code", "effective_date", "report_period", "ann_date"]
+    if "revision_seq" in financial.columns:
+        order.append("revision_seq")
+    for raw in financial.sort(order).iter_rows(named=True):
         code, day, period = raw["ts_code"], raw["effective_date"], raw["report_period"]
         if code != symbol:
             versions.clear()
             symbol = code
-        versions[period] = raw
+        versions[period] = _opening_provenance(period, raw, versions)
         latest = max(versions)
         snapshots[(code, day)] = dict(
             _rollup(latest, versions[latest], versions), effective_date=day

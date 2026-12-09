@@ -8,7 +8,7 @@ import polars as pl
 from quant_engine.data.store import ParquetStore
 from quant_engine.factors.registry import FactorRegistry
 from quant_engine.factors.scorer import CrossSectionalScorer
-from quant_engine.regime.classifier import MarketRegime
+from quant_engine.regime.classifier import MarketRegime, snapshot_market_regime
 from quant_engine.strategy.schema import (
     REFERENCE_FILTER_FIELDS,
     StrategyConfig,
@@ -72,7 +72,7 @@ class StrategyRouter:
     ) -> DailyScreen:
         """Return the full ranked pool using inputs known by this session's close."""
         with store.read_snapshot() as read:
-            current = read("market_regime_daily").filter(pl.col("trade_date") == day)
+            current = snapshot_market_regime(read).filter(pl.col("trade_date") == day)
             automatic = (
                 current.item(0, "confirmed_regime") if not current.is_empty() else None
             )

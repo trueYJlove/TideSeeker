@@ -6,7 +6,6 @@ from typing import Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from quant_engine.factors.base import FACTOR_ID_PATTERN
-from quant_engine.strategy.schema import StrategyConfig
 
 
 class _StrictModel(BaseModel):
@@ -107,9 +106,38 @@ class ScreeningCandidatePatchRequest(_StrictModel):
         return self
 
 
+class _StrategyInputModel(_StrictModel):
+    model_config = ConfigDict(strict=True)
+
+
+class StrategyUniverseFilterInput(_StrategyInputModel):
+    field: str
+    op: Literal["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in"]
+    value: bool | str | int | float | list[str]
+
+
+class StrategyFactorInput(_StrategyInputModel):
+    id: str
+    weight: float
+    direction: Literal["asc", "desc"] | None = None
+
+
+class StrategyBranchInput(_StrategyInputModel):
+    top_k: int
+    factors: list[StrategyFactorInput] = Field(default_factory=list)
+
+
+class StrategyConfigInput(_StrategyInputModel):
+    id: str
+    version: str
+    universe_filters: list[StrategyUniverseFilterInput] = Field(default_factory=list)
+    sub_strategies: dict[str, StrategyBranchInput]
+    routes: dict[str, str]
+
+
 class StrategyValidateRequest(_StrictModel):
     yaml_content: str | None = Field(default=None, max_length=262144)
-    parsed_config: StrategyConfig | None = None
+    parsed_config: StrategyConfigInput | None = None
 
     @model_validator(mode="after")
     def require_one_input(self) -> Self:

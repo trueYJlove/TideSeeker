@@ -134,6 +134,21 @@ describe('TodayDashboard', () => {
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['screening-snapshots', 'a_share_regime_v1'] });
   });
 
+  it('refreshes detail when a rerun reuses the snapshot ID', async () => {
+    const api = defaultApi();
+    api.runScreening.mockResolvedValue({ data: makeRun('ok', 42) });
+    api.getScreeningSnapshot.mockResolvedValueOnce({ data: snapshot }).mockResolvedValue({
+      data: { ...snapshot, candidates: [{ ...candidate, ts_code: '600002.SH', name: 'Replacement' }] },
+    });
+    renderDashboard(api);
+    await generateScreening();
+    expect(await screen.findByText(candidate.name!)).toBeTruthy();
+    await generateScreening();
+    expect(await screen.findByText('Replacement')).toBeTruthy();
+    expect(screen.queryByText(candidate.name!)).toBeNull();
+    expect(api.getScreeningSnapshot).toHaveBeenCalledTimes(2);
+  });
+
   it('shows the no_regime boundary and offers a manual-override path', async () => {
     const api = defaultApi();
     api.runScreening.mockResolvedValue({ data: makeRun('no_regime', null) } as never);

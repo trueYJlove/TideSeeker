@@ -304,7 +304,7 @@ export function TodayDashboardPage({
     enabled: ready && selectedSnapshotId !== null,
     retry: false,
   });
-  const snapshot: Snapshot | undefined = snapshotQuery.data;
+  const snapshot: Snapshot | undefined = snapshotQuery.isError ? undefined : snapshotQuery.data;
   const regime = regimeQuery.data?.regime ?? null;
   const error = screeningError
     ?? (regimeQuery.error instanceof ApiRequestError ? regimeQuery.error.apiError : null)
@@ -348,6 +348,9 @@ export function TodayDashboardPage({
       setScreeningStatus(response.status);
       setSelectedCandidate(null);
       if (response.status === 'ok' && response.snapshot_id !== null) {
+        await queryClient.invalidateQueries({
+          queryKey: ['screening-snapshot', response.snapshot_id], exact: true, refetchType: 'all',
+        }, { throwOnError: true });
         setSelectedSnapshotId(response.snapshot_id);
         await queryClient.invalidateQueries({ queryKey: ['screening-snapshots', strategyId] });
       } else {

@@ -2,6 +2,7 @@
 
 import json
 import shutil
+import sqlite3
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -37,7 +38,7 @@ from quant_engine.data.providers._rows import portable_row
 from quant_engine.data.providers.baostock import BaoStockProvider
 from quant_engine.data.store import ParquetStore, replace_staged_file
 from quant_engine.db.sqlite import initialize_database, transaction
-from quant_engine.regime.classifier import refresh_market_regime
+from quant_engine.regime.classifier import build_market_regime
 
 _SYNC_LOCK = Lock()
 _STAGED_SCHEMA = {
@@ -548,7 +549,8 @@ class IncrementalETL:
         new_calendar = pl.DataFrame(
             {"trade_date": calendar}, schema=self.store.schema("trade_calendar")
         )
-        yield "trade_calendar", _merge(persisted, new_calendar, ["trade_date"]), None
+        merged_calendar = _merge(persisted, new_calendar, ["trade_date"])
+        yield "trade_calendar", merged_calendar, None
 
         intervals = _merge(
             read("st_intervals"),
@@ -559,12 +561,31 @@ class IncrementalETL:
             yield "st_intervals", intervals, None
         reports = read("financial_pit")
         if incoming.get("financial_reports"):
+            published_sessions = tuple(merged_calendar["trade_date"].sort().to_list())
+            index_dates = set(read("index_daily")["trade_date"].to_list())
+            index_dates.update(
+                required_date(row["trade_date"])
+                for table in ("index_daily", "daily_bars")
+                for row in incoming.get(table, ())
+            )
+            covered = set(published_sessions)
+            missing = sorted(
+                day
+                for day in index_dates - covered
+                if window.history_start <= day <= window.end
+            )
+            if missing:
+                raise ValueError(
+                    f"Trading calendar omits observed session {missing[0]}"
+                )
             reports = self._frame(
                 "financial_pit",
                 build_financial_pit(
                     incoming["financial_reports"],
                     _portable(reports),
-                    calendar,
+                    published_sessions,
+                    history_start=window.history_start,
+                    sample_end=window.end,
                 ),
             )
             modes.pit = (
@@ -608,6 +629,13 @@ class IncrementalETL:
                     _merge(read(name), self._frame(name, incoming[name]), keys),
                     None,
                 )
+
+        if (
+            "daily_bars" in incoming
+            or "index_daily" in incoming
+            or not persisted.equals(merged_calendar)
+        ):
+            yield "market_regime_daily", build_market_regime(read), None
 
     def _sync(
         self,
@@ -698,9 +726,7 @@ class IncrementalETL:
             self.store.apply_updates(
                 lambda read: self._updates(read, incoming, calendar, window, modes)
             )
-            if "daily_bars" in incoming or "index_daily" in incoming:
-                refresh_market_regime(self.store)
-        except (ValueError, OSError, pl.exceptions.PolarsError) as error:
+        except (ValueError, OSError, sqlite3.Error, pl.exceptions.PolarsError) as error:
             publication = Partition("publish", "workspace")
             self._stage(
                 run_id, directory, 0, [_Fetched(publication, None, 0, str(error))]

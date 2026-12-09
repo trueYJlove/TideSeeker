@@ -1,6 +1,7 @@
 """Workspace Parquet contracts and read-only DuckDB views."""
 
 import os
+import shutil
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -10,11 +11,14 @@ from os import replace as atomic_replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import sleep
+from typing import Protocol
+from uuid import UUID, uuid4
 
 import duckdb
 import polars as pl
 
 from quant_engine.concurrency import StorageRWLock
+from quant_engine.db.sqlite import transaction
 
 _IS_WINDOWS = os.name == "nt"
 _SCHEMA_VERSION = "1"
@@ -101,6 +105,8 @@ _TABLES = {
                 "net_profit_cum_ly": pl.Float64,
                 "equity_begin": pl.Float64,
                 "equity_end": pl.Float64,
+                "equity_begin_is_derived": pl.Boolean,
+                "revision_seq": pl.Int64,
             }
         ),
         ("ts_code", "effective_date", "report_period"),
@@ -165,12 +171,37 @@ _TABLES = {
     ),
 }
 
+_PIT_OPTIONAL_COLUMNS = {
+    "equity_begin_is_derived": pl.Boolean,
+    "revision_seq": pl.Int64,
+}
+
+
+def _compatible_pit_schema(schema: pl.Schema, table: _Table) -> bool:
+    return table == _TABLES["financial_pit"] and schema == pl.Schema(
+        {
+            key: dtype
+            for key, dtype in table.schema.items()
+            if key not in _PIT_OPTIONAL_COLUMNS or key in schema
+        }
+    )
+
+
+def _upgrade_pit_frame(frame: pl.DataFrame) -> pl.DataFrame:
+    return frame.with_columns(
+        pl.lit(None, dtype=dtype).alias(name)
+        for name, dtype in _PIT_OPTIONAL_COLUMNS.items()
+        if name not in frame.columns
+    )
+
+
 _DUCKDB_TYPES = {
     pl.String: "VARCHAR",
     pl.Date: "DATE",
     pl.Float64: "DOUBLE",
     pl.Boolean: "BOOLEAN",
     pl.Int32: "INTEGER",
+    pl.Int64: "BIGINT",
 }
 
 
@@ -201,8 +232,29 @@ def _check_parquet(path: Path, table: _Table) -> None:
     version = pl.read_parquet_metadata(path).get("schema_version")
     if version != _SCHEMA_VERSION:
         raise ValueError(f"Unexpected schema_version {version!r} in {path}")
-    if pl.read_parquet_schema(path) != table.schema:
+    schema = pl.read_parquet_schema(path)
+    if _compatible_pit_schema(pl.Schema(schema), table):
+        return
+    if schema != table.schema:
         raise ValueError(f"Unexpected Parquet schema in {path}")
+
+
+def published_directory(data_dir: Path) -> Path:
+    """Pin the active generation, including an original flat workspace."""
+    try:
+        identifier = (data_dir / "CURRENT").read_text(encoding="ascii")
+    except FileNotFoundError:
+        return data_dir
+    if UUID(identifier).hex != identifier:
+        raise ValueError("Invalid market generation identifier")
+    directory = data_dir / ".generations" / identifier
+    if not directory.is_dir():
+        raise ValueError("Published market generation is missing")
+    return directory
+
+
+class SnapshotReader(Protocol):
+    def __call__(self, name: str, *, start: date | None = None) -> pl.DataFrame: ...
 
 
 class ParquetStore:
@@ -224,6 +276,8 @@ class ParquetStore:
         self, name: str, frame: pl.DataFrame, year: int | None, staged: Path
     ) -> Path:
         table = _TABLES[name]
+        if name == "financial_pit" and _compatible_pit_schema(frame.schema, table):
+            frame = _upgrade_pit_frame(frame)
         if dict(frame.schema) != dict(table.schema):
             raise ValueError(f"Unexpected schema for {name}")
         for key in table.sort_by:
@@ -251,12 +305,7 @@ class ParquetStore:
 
     def write(self, name: str, frame: pl.DataFrame, *, year: int | None = None) -> None:
         """Validate and atomically replace a table or one daily-bars partition."""
-        staging = self._data_dir / ".staging"
-        staging.mkdir(parents=True, exist_ok=True)
-        with TemporaryDirectory(prefix="run_", dir=staging) as directory:
-            staged = Path(directory) / "part.parquet.tmp"
-            destination = self._stage(name, frame, year, staged)
-            publish_staged_file(staged, destination, _STORAGE_LOCK)
+        self.apply_updates(lambda read: [(name, frame, year)])
 
     def apply_updates(
         self,
@@ -265,19 +314,52 @@ class ParquetStore:
             Iterable[tuple[str, pl.DataFrame, int | None]],
         ],
     ) -> None:
-        """Read, prepare and publish a group of complete files under one write lock."""
+        """Build a private generation and switch readers with one atomic rename."""
         staging = self._data_dir / ".staging"
         staging.mkdir(parents=True, exist_ok=True)
-        with (
-            _STORAGE_LOCK.write_lock(),
-            TemporaryDirectory(prefix="publish_", dir=staging) as directory,
-        ):
-            files = []
-            for sequence, (name, frame, year) in enumerate(build(self._read)):
-                staged = Path(directory) / f"{sequence}.part.parquet.tmp"
-                files.append((staged, self._stage(name, frame, year, staged)))
-            for staged, destination in files:
-                replace_staged_file(staged, destination)
+        with _STORAGE_LOCK.read_lock():
+            baseline = published_directory(self._data_dir)
+        with TemporaryDirectory(prefix="publish_", dir=staging) as temp:
+            previous = ParquetStore(baseline)
+            identifier = uuid4().hex
+            directory = self._data_dir / ".generations" / identifier
+            directory.mkdir(parents=True)
+            candidate = ParquetStore(directory)
+            switch_attempted = False
+            try:
+                for name, table in _TABLES.items():
+                    for source in previous._files(name, table):
+                        target = directory / source.relative_to(previous._data_dir)
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        try:
+                            os.link(source, target)
+                        except OSError:
+                            shutil.copyfile(source, target)
+                # Later updates can read all previously staged partitions, including
+                # unchanged years, to derive state against this exact generation.
+                for sequence, (name, frame, year) in enumerate(build(candidate._read)):
+                    staged = Path(temp) / f"{sequence}.parquet"
+                    destination = candidate._stage(name, frame, year, staged)
+                    replace_staged_file(staged, destination)
+                pointer = Path(temp) / "CURRENT"
+                pointer.write_text(identifier, encoding="ascii")
+                with (
+                    transaction(self._data_dir / ".publication.sqlite", immediate=True),
+                    _STORAGE_LOCK.write_lock(),
+                ):
+                    if published_directory(self._data_dir) != baseline:
+                        raise ValueError(
+                            "Market generation changed during preparation; "
+                            "retry publication"
+                        )
+                    switch_attempted = True
+                    replace_staged_file(pointer, self._data_dir / "CURRENT")
+            except Exception:
+                # Keep the candidate after an uncertain switch. Another process may
+                # already have pinned it even if CURRENT has since advanced.
+                if not switch_attempted:
+                    shutil.rmtree(directory)
+                raise
 
     def _read(self, name: str, *, start: date | None = None) -> pl.DataFrame:
         table = _TABLES[name]
@@ -299,12 +381,15 @@ class ParquetStore:
                 .sort(table.sort_by)
                 .collect()
             )
-        return pl.read_parquet(paths, hive_partitioning=False).sort(table.sort_by)
+        frame = pl.read_parquet(paths, hive_partitioning=False).sort(table.sort_by)
+        if name == "financial_pit" and _compatible_pit_schema(frame.schema, table):
+            frame = _upgrade_pit_frame(frame)
+        return frame
 
     def read(self, name: str) -> pl.DataFrame:
         """Read all published partitions in the specified sort order."""
         with _STORAGE_LOCK.read_lock():
-            return self._read(name)
+            return ParquetStore(published_directory(self._data_dir))._read(name)
 
     def read_stock_bars(
         self,
@@ -319,7 +404,9 @@ class ParquetStore:
             raise ValueError("limit must be positive")
         with _STORAGE_LOCK.read_lock():
             table = _TABLES["daily_bars"]
-            paths = self._files("daily_bars", table)
+            paths = ParquetStore(published_directory(self._data_dir))._files(
+                "daily_bars", table
+            )
             for path in paths:
                 _check_parquet(path, table)
             if not paths:
@@ -340,7 +427,9 @@ class ParquetStore:
         """Find available trading dates without materializing the quote columns."""
         with _STORAGE_LOCK.read_lock():
             table = _TABLES["daily_bars"]
-            paths = self._files("daily_bars", table)
+            paths = ParquetStore(published_directory(self._data_dir))._files(
+                "daily_bars", table
+            )
             if not paths:
                 return None
             for path in paths:
@@ -359,25 +448,33 @@ class ParquetStore:
             return None
 
     @contextmanager
-    def read_snapshot(
-        self, *, start: date | None = None
-    ) -> Iterator[Callable[[str], pl.DataFrame]]:
+    def read_snapshot(self, *, start: date | None = None) -> Iterator[SnapshotReader]:
         """Read a set of tables from one consistent workspace publication."""
         with _STORAGE_LOCK.read_lock():
-            yield partial(self._read, start=start)
+            pinned = ParquetStore(published_directory(self._data_dir))
+            yield partial(pinned._read, start=start)
 
     @contextmanager
     def duckdb_views(self) -> Iterator[duckdb.DuckDBPyConnection]:
         """Keep the referenced files stable for the lifetime of the view session."""
         with _STORAGE_LOCK.read_lock(), duckdb.connect() as connection:
+            pinned = ParquetStore(published_directory(self._data_dir))
             for name, table in _TABLES.items():
-                paths = self._files(name, table)
+                paths = pinned._files(name, table)
                 for path in paths:
                     _check_parquet(path, table)
                 if paths:
                     relation = connection.from_parquet(
                         [str(path) for path in paths], hive_partitioning=False
                     )
+                    if name == "financial_pit":
+                        missing = [
+                            f"CAST(NULL AS {_DUCKDB_TYPES[dtype]}) AS {column}"
+                            for column, dtype in _PIT_OPTIONAL_COLUMNS.items()
+                            if column not in relation.columns
+                        ]
+                        if missing:
+                            relation = relation.project(", ".join(["*", *missing]))
                 else:
                     columns = ", ".join(
                         f"CAST(NULL AS {_DUCKDB_TYPES[dtype.base_type()]}) AS {column}"

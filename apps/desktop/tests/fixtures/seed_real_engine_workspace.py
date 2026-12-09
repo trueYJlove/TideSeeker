@@ -122,6 +122,8 @@ def main() -> None:
                     profit * 0.82,
                     85_000_000.0 + asset * 3_000_000,
                     95_000_000.0 + asset * 4_000_000,
+                    False,
+                    None,
                 )
             )
     store.write(

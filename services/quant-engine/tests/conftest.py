@@ -53,6 +53,8 @@ def financial_pit() -> pl.DataFrame:
             "net_profit_cum_ly": [100.0, 200.0],
             "equity_begin": [1000.0, 2000.0],
             "equity_end": [1100.0, 2200.0],
+            "equity_begin_is_derived": [False, False],
+            "revision_seq": pl.Series([None, None], dtype=pl.Int64),
         }
     )
 

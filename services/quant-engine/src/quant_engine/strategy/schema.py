@@ -14,6 +14,8 @@ from quant_engine.factors.base import FACTOR_ID_PATTERN, Direction
 from quant_engine.factors.registry import FactorRegistry
 from quant_engine.regime.classifier import MarketRegime
 
+BUILTIN_STRATEGIES = Path(__file__).resolve().parents[5] / "strategies" / "builtin"
+
 _BOOL_FIELDS = {"is_st", "is_suspended"}
 REFERENCE_FILTER_FIELDS = {"board", "exchange", "industry_l1"}
 _TEXT_FIELDS = {"ts_code", *REFERENCE_FILTER_FIELDS}

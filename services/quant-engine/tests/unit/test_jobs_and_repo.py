@@ -23,12 +23,12 @@ from quant_engine.db.repositories import WorkspaceRepository
 from quant_engine.db.sqlite import _MIGRATIONS, initialize_database, transaction
 
 
-def test_v0_v3_and_v1_v3_migrations_backfill_idempotently(workspace: Path) -> None:
+def test_v0_and_v1_migrations_backfill_idempotently(workspace: Path) -> None:
     path = workspace / "workspace.db"
     initialize_database(path)
     initialize_database(path)
     with transaction(path) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (3,)
+        assert db.execute("PRAGMA user_version").fetchone() == (5,)
         assert db.execute(
             "SELECT name FROM sqlite_schema WHERE name='background_jobs'"
         ).fetchone() == ("background_jobs",)
@@ -58,10 +58,45 @@ def test_v0_v3_and_v1_v3_migrations_backfill_idempotently(workspace: Path) -> No
     initialize_database(legacy)
     initialize_database(legacy)
     with transaction(legacy) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (3,)
+        assert db.execute("PRAGMA user_version").fetchone() == (5,)
         assert db.execute(
             "SELECT strategy_id, start_date, end_date, created_at FROM backtest_runs"
         ).fetchone() == ("a_share_regime_v1", "2025-01-01", "2025-03-01", None)
+
+
+def test_v3_migration_preserves_annotated_members(workspace: Path) -> None:
+    path = workspace / "upgrade.db"
+    with transaction(path, immediate=True) as db:
+        for migration in _MIGRATIONS[:3]:
+            for statement in migration:
+                db.execute(statement)
+        db.execute("PRAGMA user_version=3")
+        db.execute("""INSERT INTO strategies
+            (id, version, yaml_content, content_hash, is_builtin, is_active)
+            VALUES ('demo','1','{}','hash',0,1)""")
+        db.execute("""INSERT INTO daily_screening_snapshots
+            (id,trade_date,strategy_id,auto_regime,effective_regime,is_manual_override,universe_size)
+            VALUES (1,'2025-06-03','demo','OSC_LARGE','OSC_LARGE',0,1)""")
+        db.execute("""INSERT INTO screening_candidates VALUES
+            (1,'000001.SZ',1,70,'{}','[]','WATCH','old note')""")
+        db.execute("""INSERT INTO trade_journal
+            (ts_code, entry_date, entry_price, entry_shares, realized_return_pct,
+             benchmark_topk_return_pct)
+            VALUES ('000001.SZ', '2025-06-03', 10, 100, -0.5, 0.1)""")
+    initialize_database(path)
+    initialize_database(path)
+    with transaction(path) as db:
+        assert (
+            db.execute("""SELECT realized_return_pct, benchmark_topk_return_pct,
+            realized_return_source, benchmark_source FROM trade_journal""").fetchone()
+            == (-0.5, 0.1, "UNKNOWN", "UNKNOWN")
+        )
+        assert db.execute("SELECT * FROM screening_annotations").fetchall() == [
+            (1, "000001.SZ", "WATCH", "old note")
+        ]
+        assert db.execute("SELECT ts_code FROM screening_candidates").fetchall() == [
+            ("000001.SZ",)
+        ]
 
 
 def test_job_repository_restart_and_sync_slot(workspace: Path) -> None:

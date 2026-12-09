@@ -11,7 +11,11 @@ from quant_engine.api.errors import ApiError
 from quant_engine.db.repositories import WorkspaceRepository
 from quant_engine.factors.base import FACTOR_ID_PATTERN
 from quant_engine.factors.registry import FactorRegistry
-from quant_engine.strategy.schema import StrategyConfig, parse_strategy
+from quant_engine.strategy.schema import (
+    BUILTIN_STRATEGIES,
+    StrategyConfig,
+    parse_strategy,
+)
 
 STRATEGY_ID_PATTERN = FACTOR_ID_PATTERN
 _STRATEGY_ID = re.compile(STRATEGY_ID_PATTERN)
@@ -33,9 +37,9 @@ def validate_strategy_id(strategy_id: str) -> None:
         raise ApiError(400, "INVALID_ARGUMENT", "Invalid strategy_id")
 
 
-def _path(directory: Path, strategy_id: str) -> Path:
+def _path(directory: Path, strategy_id: str, suffix: str = ".yaml") -> Path:
     resolved_directory = directory.resolve()
-    candidate = (resolved_directory / f"{strategy_id}.yaml").resolve()
+    candidate = (resolved_directory / f"{strategy_id}{suffix}").resolve()
     if candidate.parent != resolved_directory:
         raise ApiError(400, "INVALID_ARGUMENT", "Invalid strategy path")
     return candidate
@@ -47,33 +51,30 @@ def load_strategy(
     repository: WorkspaceRepository,
     *,
     reject_inactive: bool = True,
+    registry: FactorRegistry | None = None,
 ) -> LoadedStrategy:
     validate_strategy_id(strategy_id)
     record = repository.strategy(strategy_id)
-    builtin_dir = Path(__file__).resolve().parents[5] / "strategies" / "builtin"
-    builtin_path = _path(builtin_dir, strategy_id)
-    workspace_dir = config_root / "strategies"
-    workspace_path = _path(workspace_dir, strategy_id)
-    builtin = builtin_path.is_file() or bool(record and record.get("is_builtin"))
-    if builtin:
-        content = (
-            builtin_path.read_text(encoding="utf-8-sig")
-            if builtin_path.is_file()
-            else str(record.get("yaml_content", ""))
-            if record
-            else ""
-        )
+    builtin_path = _path(BUILTIN_STRATEGIES, strategy_id)
+    bundled = builtin_path.is_file()
+    builtin = bundled or bool(record and record.get("is_builtin"))
+    if bundled:
+        content = builtin_path.read_text(encoding="utf-8-sig")
+    elif record and (builtin or record.get("yaml_content")):
+        content = str(record.get("yaml_content", ""))
     else:
+        workspace_dir = config_root / "strategies"
+        workspace_path = _path(workspace_dir, strategy_id)
+        if not workspace_path.is_file():
+            workspace_path = _path(workspace_dir, strategy_id, ".yml")
         content = (
-            str(record.get("yaml_content", ""))
-            if record and record.get("yaml_content")
-            else workspace_path.read_text(encoding="utf-8-sig")
+            workspace_path.read_text(encoding="utf-8-sig")
             if workspace_path.is_file()
             else ""
         )
     if not content:
         raise ApiError(404, "RESOURCE_NOT_FOUND", "Strategy not found")
-    active = bool(record.get("is_active", True)) if record else True
+    active = bundled or record is None or bool(record.get("is_active", True))
     if reject_inactive and not active:
         raise ApiError(
             409,
@@ -81,7 +82,7 @@ def load_strategy(
             "The strategy is inactive",
             {"reason": "STRATEGY_INACTIVE"},
         )
-    registry = FactorRegistry()
+    registry = registry or FactorRegistry()
     try:
         config = parse_strategy(content, registry, source="strategy")
     except (ValueError, yaml.YAMLError) as error:

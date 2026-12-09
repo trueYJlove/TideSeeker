@@ -24,6 +24,7 @@ from quant_engine.api.response_schemas import (
     UniverseFilterSchema,
 )
 from quant_engine.api.schemas import (
+    StrategyConfigInput,
     StrategyCreateRequest,
     StrategyUpdateRequest,
     StrategyValidateRequest,
@@ -37,7 +38,11 @@ from quant_engine.data.store import replace_staged_file
 from quant_engine.db.repositories import WorkspaceRepository
 from quant_engine.db.sqlite import transaction
 from quant_engine.factors.registry import FactorRegistry
-from quant_engine.strategy.schema import StrategyConfig, parse_strategy
+from quant_engine.strategy.schema import (
+    BUILTIN_STRATEGIES,
+    StrategyConfig,
+    parse_strategy,
+)
 
 router = APIRouter(tags=["strategies"])
 
@@ -47,7 +52,7 @@ def _now() -> str:
 
 
 def _normalise(
-    yaml_content: str | None, parsed_config: StrategyConfig | None
+    yaml_content: str | None, parsed_config: StrategyConfigInput | None
 ) -> tuple[StrategyConfig, str, str]:
     if parsed_config is not None:
         source = yaml.safe_dump(
@@ -314,6 +319,39 @@ def _write_strategy(
     )
 
 
+def _create_strategy(
+    repository: WorkspaceRepository,
+    database_path: Path,
+    config_root: Path,
+    config: StrategyConfig,
+    content: str,
+    digest: str,
+    *,
+    is_active: bool,
+) -> StrategyMetadata:
+    workspace_dir = (config_root / "strategies").resolve()
+    if repository.strategy(config.id) is not None or any(
+        (directory / f"{config.id}{suffix}").is_file()
+        for directory in (workspace_dir, BUILTIN_STRATEGIES)
+        for suffix in (".yaml", ".yml")
+    ):
+        raise ApiError(
+            409,
+            "CONFLICT",
+            "Strategy already exists",
+            {"reason": "STRATEGY_ALREADY_EXISTS"},
+        )
+    return _write_strategy(
+        database_path,
+        config_root,
+        config,
+        content,
+        digest,
+        is_active=is_active,
+        create_only=True,
+    )
+
+
 @router.post(
     "/api/v1/strategies",
     operation_id="createStrategy",
@@ -337,32 +375,15 @@ async def create_strategy(
         ) from error
     if config.id != payload.id:
         raise ApiError(400, "INVALID_ARGUMENT", "Strategy ID does not match its YAML")
-    workspace_dir = (context.config.root / "strategies").resolve()
-    builtin_dir = Path(__file__).resolve().parents[6] / "strategies" / "builtin"
-    candidates = (
-        workspace_dir / f"{payload.id}.yaml",
-        workspace_dir / f"{payload.id}.yml",
-        builtin_dir / f"{payload.id}.yaml",
-        builtin_dir / f"{payload.id}.yml",
-    )
-    if context.repository.strategy(payload.id) is not None or any(
-        candidate.is_file() for candidate in candidates
-    ):
-        raise ApiError(
-            409,
-            "CONFLICT",
-            "Strategy already exists",
-            {"reason": "STRATEGY_ALREADY_EXISTS"},
-        )
     metadata = await to_thread(
-        _write_strategy,
+        _create_strategy,
+        context.repository,
         context.config.database_path,
         context.config.root,
         config,
         content,
         digest,
         is_active=payload.is_active,
-        create_only=True,
     )
     return {"metadata": metadata, "yaml_content": content, "parsed_config": config}
 

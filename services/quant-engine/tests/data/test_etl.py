@@ -1,3 +1,6 @@
+import os
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
@@ -10,6 +13,7 @@ import pytest
 from polars.testing import assert_frame_equal
 
 from quant_engine.config import initialize_workspace
+from quant_engine.data import store as storage
 from quant_engine.data.base import (
     BaseDataProvider,
     Batch,
@@ -190,6 +194,101 @@ def test_resume_after_half_the_checkpoints_under_reader_lock(
         assert modes.fetchone() == ("EXACT_ANN_DATE", "DERIVED_PE_TTM")
 
 
+@pytest.mark.parametrize(
+    "fault", ["second_file", "derived", "restart_before_switch", "restart_after_switch"]
+)
+def test_publication_fault_and_restart_preserve_market_generation(
+    workspace: Path,
+    daily_bars: pl.DataFrame,
+    stock_basic: pl.DataFrame,
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str,
+) -> None:
+    config = initialize_workspace()
+    etl = IncrementalETL(config)
+    # A flat pre-generation workspace stays readable throughout its first publication.
+    old_day = date(2024, 12, 31)
+    calendar_file = config.data_dir / "reference/trade_calendar.parquet"
+    calendar_file.parent.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({"trade_date": [old_day]}).write_parquet(
+        calendar_file, metadata={"schema_version": "1"}
+    )
+    source = Source(daily_bars, stock_basic)
+    run_id = str(uuid4())
+    if fault.startswith("restart"):
+        daily_bars.write_parquet(workspace / "input-bars.parquet")
+        stock_basic.write_parquet(workspace / "input-stocks.parquet")
+        child = """
+import os
+import sys
+from pathlib import Path
+import polars as pl
+from test_etl import Source, _WINDOW
+from quant_engine.config import initialize_workspace
+from quant_engine.data import store
+from quant_engine.data.etl import IncrementalETL
+config = initialize_workspace()
+replace = store.replace_staged_file
+def stop_at_pointer(source, target):
+    if target.name == 'CURRENT' and sys.argv[2] == 'restart_before_switch':
+        os._exit(72)
+    replace(source, target)
+    if target.name == 'CURRENT':
+        os._exit(73)
+store.replace_staged_file = stop_at_pointer
+source = Source(pl.read_parquet(config.root / 'input-bars.parquet'),
+                pl.read_parquet(config.root / 'input-stocks.parquet'))
+IncrementalETL(config).sync(_WINDOW, source, run_id=sys.argv[1])
+"""
+        env = os.environ.copy()
+        env["PYTHONPATH"] = os.pathsep.join(
+            [str(Path(__file__).parent), env.get("PYTHONPATH", "")]
+        )
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", child, run_id, fault], env=env, timeout=40
+        )
+        assert result.returncode == (72 if fault == "restart_before_switch" else 73)
+    else:
+        calls = 0
+        original = storage.replace_staged_file
+
+        def fail_second(staged: Path, target: Path) -> None:
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise OSError("publication fault")
+            original(staged, target)
+
+        def fail_derived(read: Any) -> None:
+            assert read("daily_bars").height == 3
+            raise ValueError("derived refresh failed")
+
+        with monkeypatch.context() as patch:
+            if fault == "second_file":
+                patch.setattr(storage, "replace_staged_file", fail_second)
+            else:
+                patch.setattr("quant_engine.data.etl.build_market_regime", fail_derived)
+            assert etl.sync(_WINDOW, source, run_id=run_id).status == "PARTIAL"
+    reopened = IncrementalETL(config)
+
+    def assert_view(new: bool) -> None:
+        with reopened.store.read_snapshot() as read:
+            dates = read("daily_bars")["trade_date"].to_list()
+            assert dates == (list(_CALENDAR[1:]) if new else [])
+            assert read("market_regime_daily")["trade_date"].to_list() == dates
+            assert read("trade_calendar")["trade_date"].to_list() == [
+                old_day,
+                *(list(_CALENDAR) if new else []),
+            ]
+            assert read("stock_basic").height == int(new)
+
+    assert_view(fault == "restart_after_switch")
+    source.calls.clear()
+    assert reopened.sync(_WINDOW, source, run_id=run_id).status == "DONE"
+    assert not source.calls
+    assert_view(True)
+
+
 def test_permanent_error_is_checkpointed_and_publication_waits(
     workspace: Path,
     daily_bars: pl.DataFrame,
@@ -277,6 +376,62 @@ def test_local_parquet_provider_uses_separate_source_and_merges_incrementally(
     ]
     assert etl.store.read("stock_basic")["is_delisted"].to_list() == [False, True]
     assert_frame_equal(pl.read_parquet(bars), daily_bars.head(2))
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("close", 120.0), ("open", 98.0), ("low", 0.0), ("high", float("inf"))],
+)
+def test_invalid_traded_ohlc_blocks_publication(
+    workspace: Path,
+    daily_bars: pl.DataFrame,
+    stock_basic: pl.DataFrame,
+    field: str,
+    value: float,
+) -> None:
+    etl = IncrementalETL(initialize_workspace())
+    source = Source(daily_bars, stock_basic)
+    bad_bar = source._bars["2025-06-03"]
+    bad_bar[field] = str(value)
+    result = etl.sync(_WINDOW, source)
+    assert result.status == "PARTIAL"
+    assert result.failures[0][0] == Partition("publish", "workspace")
+    assert (
+        "OHLC envelope" in result.failures[0][1]
+        or f"Invalid {field}" in result.failures[0][1]
+    )
+    assert etl.store.read("daily_bars").is_empty()
+    assert etl.store.read("stock_basic").is_empty()
+
+
+@pytest.mark.parametrize("fault", ["calendar", "conflicting_revision"])
+def test_bad_financial_input_preserves_generation(
+    workspace: Path, daily_bars: pl.DataFrame, stock_basic: pl.DataFrame, fault: str
+) -> None:
+    etl = IncrementalETL(initialize_workspace())
+    regular = etl.sync(_WINDOW, Source(daily_bars, stock_basic))
+    assert regular.status == "DONE", regular.failures
+    before = etl.store.read("financial_pit")
+
+    class BadDisclosure(Source):
+        def fetch(self, partition: Partition, window: DateRange) -> Batch:
+            batch = super().fetch(partition, window)
+            if "financial_reports" in batch:
+                record = batch["financial_reports"][0]
+                if fault == "calendar":
+                    record["ann_date"] = "2025-06-01"
+                else:
+                    record["net_profit_cum"] = 999.0
+            return batch
+
+    result = etl.sync(
+        _WINDOW, BadDisclosure(daily_bars, stock_basic), run_id=str(uuid4())
+    )
+    assert result.status == "PARTIAL"
+    assert result.failures[0][0] == Partition("publish", "workspace")
+    expected = "calendar" if fault == "calendar" else "without unique order"
+    assert expected in result.failures[0][1]
+    assert_frame_equal(etl.store.read("financial_pit"), before)
 
 
 def test_invalid_units_block_all_publication(

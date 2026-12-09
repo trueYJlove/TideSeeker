@@ -13,7 +13,7 @@ import yaml
 
 from quant_engine.db.sqlite import transaction
 from quant_engine.strategy.router import DailyScreen
-from quant_engine.strategy.schema import StrategyConfig
+from quant_engine.strategy.schema import BUILTIN_STRATEGIES, StrategyConfig
 
 JobType = Literal["SYNC", "BACKTEST"]
 JobStatus = Literal["QUEUED", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED"]
@@ -40,6 +40,8 @@ class ManualTrade:
     note: str | None = None
     created_at: str | None = None
     updated_at: str | None = None
+    realized_return_source: Literal["UNKNOWN", "PENDING", "RAW", "ADJUSTED"] = "UNKNOWN"
+    benchmark_source: Literal["UNKNOWN", "AUTO", "MANUAL"] = "UNKNOWN"
 
 
 class WorkspaceRepository:
@@ -241,6 +243,7 @@ class WorkspaceRepository:
             candidates = db.execute(
                 """SELECT ts_code, rank_no, total_score, factor_breakdown_json,
                 risk_tags_json, user_action, user_note FROM screening_candidates
+                LEFT JOIN screening_annotations USING (snapshot_id, ts_code)
                 WHERE snapshot_id=? ORDER BY rank_no, ts_code""",
                 (snapshot_id,),
             )
@@ -267,12 +270,20 @@ class WorkspaceRepository:
         columns = {"user_action", "user_note"}
         if not values or set(values) - columns:
             raise ValueError("Only candidate review fields can be updated")
-        assignments = ", ".join(f"{column}=?" for column in values)
+        assignments = ", ".join(f"{column}=excluded.{column}" for column in values)
         with transaction(self._path, immediate=True) as db:
             cursor = db.execute(
-                f"UPDATE screening_candidates SET {assignments} "
-                "WHERE snapshot_id=? AND ts_code=?",
-                [*values.values(), snapshot_id, ts_code],
+                f"""INSERT INTO screening_annotations
+                (snapshot_id, ts_code, user_action, user_note)
+                SELECT snapshot_id, ts_code, ?, ? FROM screening_candidates
+                WHERE snapshot_id=? AND ts_code=?
+                ON CONFLICT(snapshot_id, ts_code) DO UPDATE SET {assignments}""",
+                (
+                    values.get("user_action"),
+                    values.get("user_note"),
+                    snapshot_id,
+                    ts_code,
+                ),
             )
             if cursor.rowcount == 0:
                 return None
@@ -280,7 +291,9 @@ class WorkspaceRepository:
             row = db.execute(
                 """SELECT snapshot_id, ts_code, rank_no, total_score,
                 factor_breakdown_json, risk_tags_json, user_action, user_note
-                FROM screening_candidates WHERE snapshot_id=? AND ts_code=?""",
+                FROM screening_candidates
+                LEFT JOIN screening_annotations USING (snapshot_id, ts_code)
+                WHERE snapshot_id=? AND ts_code=?""",
                 (snapshot_id, ts_code),
             ).fetchone()
             assert row is not None
@@ -337,9 +350,12 @@ class WorkspaceRepository:
             row = db.execute(
                 f"""SELECT s.id AS snapshot_id, s.trade_date, s.strategy_id,
                 s.effective_regime, s.is_manual_override, c.rank_no, c.total_score,
-                c.factor_breakdown_json, c.risk_tags_json, c.user_action, c.user_note
+                s.strategy_version, s.strategy_hash, s.factor_weights_json,
+                c.factor_breakdown_json, c.risk_tags_json, a.user_action, a.user_note
                 FROM daily_screening_snapshots s
                 JOIN screening_candidates c ON c.snapshot_id=s.id
+                LEFT JOIN screening_annotations a
+                ON a.snapshot_id=s.id AND a.ts_code=c.ts_code
                 WHERE {" AND ".join(clauses)} ORDER BY {order} LIMIT 1""",
                 parameters,
             ).fetchone()
@@ -543,6 +559,11 @@ class WorkspaceRepository:
         decision = screen.route
         if decision is None:
             return None
+        canonical = BUILTIN_STRATEGIES / f"{strategy.id}.yaml"
+        if canonical.is_file() and (
+            not is_builtin or yaml_content != canonical.read_text(encoding="utf-8-sig")
+        ):
+            raise ValueError("Bundled strategy must use its canonical configuration")
         digest = sha256(yaml_content.encode("utf-8")).hexdigest()
         updated_at = _utc_now()
         candidates = []
@@ -564,6 +585,11 @@ class WorkspaceRepository:
                 )
             )
         with transaction(self._path, immediate=True) as db:
+            registered = db.execute(
+                "SELECT is_builtin FROM strategies WHERE id=?", (strategy.id,)
+            ).fetchone()
+            if registered and registered[0] and not is_builtin:
+                raise ValueError("Cannot overwrite a built-in strategy")
             db.execute(
                 """INSERT INTO strategies
                 (id, version, yaml_content, content_hash, is_builtin, is_active,
@@ -584,13 +610,17 @@ class WorkspaceRepository:
             row = db.execute(
                 """INSERT INTO daily_screening_snapshots
                 (trade_date, strategy_id, auto_regime, effective_regime,
-                 is_manual_override, active_sub_strategy, universe_size)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                 is_manual_override, active_sub_strategy, universe_size,
+                 strategy_version, strategy_hash, factor_weights_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(trade_date, strategy_id, effective_regime) DO UPDATE SET
                 auto_regime=excluded.auto_regime,
                 is_manual_override=excluded.is_manual_override,
                 active_sub_strategy=excluded.active_sub_strategy,
-                universe_size=excluded.universe_size
+                universe_size=excluded.universe_size,
+                strategy_version=excluded.strategy_version,
+                strategy_hash=excluded.strategy_hash,
+                factor_weights_json=excluded.factor_weights_json
                 RETURNING id""",
                 (
                     day.isoformat(),
@@ -600,6 +630,11 @@ class WorkspaceRepository:
                     decision.is_manual_override,
                     decision.active_sub_strategy,
                     screen.ranking.height,
+                    strategy.version,
+                    digest,
+                    json.dumps(
+                        {spec.id: spec.weight for spec in decision.sub_strategy.factors}
+                    ),
                 ),
             ).fetchone()
             assert row is not None
@@ -614,15 +649,13 @@ class WorkspaceRepository:
                 [(snapshot_id, *candidate) for candidate in candidates],
             )
             selected = {candidate[0] for candidate in candidates}
-            unreviewed = db.execute(
-                """SELECT ts_code FROM screening_candidates
-                WHERE snapshot_id=? AND user_action IS NULL AND user_note IS NULL""",
+            members = db.execute(
+                "SELECT ts_code FROM screening_candidates WHERE snapshot_id=?",
                 (snapshot_id,),
             ).fetchall()
             db.executemany(
-                """DELETE FROM screening_candidates WHERE snapshot_id=? AND ts_code=?
-                AND user_action IS NULL AND user_note IS NULL""",
-                [(snapshot_id, code) for (code,) in unreviewed if code not in selected],
+                "DELETE FROM screening_candidates WHERE snapshot_id=? AND ts_code=?",
+                [(snapshot_id, code) for (code,) in members if code not in selected],
             )
             return snapshot_id
 
@@ -633,8 +666,9 @@ class WorkspaceRepository:
                 """INSERT INTO trade_journal
                 (ts_code, entry_date, entry_price, entry_shares, exit_date, exit_price,
                  exit_shares, model_rank_at_entry, regime_at_entry, realized_return_pct,
-                 benchmark_topk_return_pct, snapshot_id, note, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                 benchmark_topk_return_pct, snapshot_id, note, created_at, updated_at,
+                 realized_return_source, benchmark_source)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     trade.ts_code,
                     trade.entry_date.isoformat(),
@@ -653,6 +687,8 @@ class WorkspaceRepository:
                     trade.note,
                     trade.created_at or timestamp,
                     trade.updated_at or timestamp,
+                    trade.realized_return_source,
+                    trade.benchmark_source,
                 ),
             )
             assert result.lastrowid is not None

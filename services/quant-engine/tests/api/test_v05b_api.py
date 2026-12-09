@@ -1,7 +1,10 @@
+import asyncio
 import json
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
+from threading import Event, get_ident
 
+import httpx
 import polars as pl
 import pytest
 import yaml
@@ -9,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from quant_engine.config import initialize_workspace
 from quant_engine.data.store import ParquetStore
+from quant_engine.db.repositories import WorkspaceRepository
 from quant_engine.db.sqlite import initialize_database, transaction
 from quant_engine.local_api import create_app
 
@@ -19,6 +23,313 @@ def _strategy_yaml(strategy_id: str) -> str:
     document = yaml.safe_load(source.read_text(encoding="utf-8"))
     document["id"] = strategy_id
     return yaml.safe_dump(document, allow_unicode=True, sort_keys=False)
+
+
+def test_same_snapshot_rerun_separates_notes_from_members_and_benchmark(
+    workspace: Path, daily_bars: pl.DataFrame, stock_basic: pl.DataFrame
+) -> None:
+    config = initialize_workspace()
+    store = ParquetStore(config.data_dir)
+    store.write("stock_basic", stock_basic)
+    first, second = "000001.SZ", "000002.SZ"
+    signal = date(2025, 6, 3)
+    last = signal + timedelta(days=1)
+    seed = daily_bars.row(0, named=True)
+    rows = [
+        dict(
+            seed,
+            ts_code=code,
+            trade_date=signal + timedelta(days=i),
+            close=(90 if code == second else 110) if i == 1 else 100,
+        )
+        for code in (first, second)
+        for i in range(-6, 2)
+    ]
+    store.write(
+        "daily_bars", pl.DataFrame(rows, schema=store.schema("daily_bars")), year=2025
+    )
+    strategy = yaml.safe_load(_strategy_yaml("top_one"))
+    strategy["routes"] = dict.fromkeys(strategy["routes"], "one")
+    strategy["sub_strategies"] = {
+        "one": {"top_k": 1, "factors": [{"id": "ret_5d", "weight": 1.0}]}
+    }
+
+    def content(code: str) -> str:
+        return yaml.safe_dump(
+            dict(
+                strategy,
+                universe_filters=[{"field": "ts_code", "op": "eq", "value": code}],
+            )
+        )
+
+    token = "synthetic-session"
+    with TestClient(
+        create_app(8766, token, config),
+        base_url="http://127.0.0.1:8766",
+        headers={"X-Session-Token": token},
+    ) as client:
+        strategies = "/api/v1/strategies"
+        assert (
+            client.post(
+                strategies, json={"id": "top_one", "yaml_content": content(first)}
+            ).status_code
+            == 201
+        )
+        run = {
+            "strategy_id": "top_one",
+            "trade_date": signal.isoformat(),
+            "manual_override": "OSC_LARGE",
+        }
+
+        def screen() -> int:
+            response = client.post("/api/v1/screening/run", json=run)
+            assert response.status_code == 200, response.text
+            return int(response.json()["snapshot_id"])
+
+        snapshot = screen()
+        detail = f"/api/v1/screening/snapshots/{snapshot}"
+        assert (
+            client.patch(
+                f"{detail}/candidates/{first}", json={"user_note": "original note"}
+            ).status_code
+            == 200
+        )
+        assert (
+            client.put(
+                f"{strategies}/top_one", json={"yaml_content": content(second)}
+            ).status_code
+            == 200
+        )
+        assert screen() == snapshot
+        assert [r["ts_code"] for r in client.get(detail).json()["candidates"]] == [
+            second
+        ]
+        trade = client.post(
+            "/api/v1/journal/trades",
+            json={
+                "ts_code": second,
+                "snapshot_id": snapshot,
+                "entry_date": signal.isoformat(),
+                "exit_date": last.isoformat(),
+                "entry_price": 100,
+                "exit_price": 90,
+                "entry_shares": 100,
+                "exit_shares": 100,
+            },
+        )
+        assert trade.status_code == 201, trade.text
+        assert trade.json()["trade"]["benchmark_topk_return_pct"] == pytest.approx(
+            -0.10
+        )
+        assert (
+            client.put(
+                f"{strategies}/top_one", json={"yaml_content": content(first)}
+            ).status_code
+            == 200
+        )
+        assert screen() == snapshot
+        assert (
+            client.get(detail).json()["candidates"][0]["user_note"] == "original note"
+        )
+
+        path = f"/api/v1/stocks/{first}/attribution?snapshot_id={snapshot}"
+        original = client.get(path).json()["snapshot_attribution"]
+        assert original["weight_source"] == "SNAPSHOT"
+        assert original["strategy_hash"]
+        changed = yaml.safe_load(content(first))
+        changed["version"] = "2"
+        changed["sub_strategies"]["one"]["factors"] = [
+            {"id": "ret_5d", "weight": 0.5},
+            {"id": "bias_20d", "weight": 0.5},
+        ]
+        assert (
+            client.put(
+                f"{strategies}/top_one", json={"yaml_content": yaml.safe_dump(changed)}
+            ).status_code
+            == 200
+        )
+        assert client.get(path).json()["snapshot_attribution"] == original
+
+        trade_id = trade.json()["trade"]["id"]
+        manual = client.patch(
+            f"/api/v1/journal/trades/{trade_id}",
+            json={
+                "benchmark_topk_return_pct": trade.json()["trade"][
+                    "benchmark_topk_return_pct"
+                ],
+            },
+        ).json()["trade"]
+        assert manual["benchmark_source"] == "MANUAL"
+        changed_exit = client.patch(
+            f"/api/v1/journal/trades/{trade_id}",
+            json={
+                "exit_date": signal.isoformat(),
+                "exit_price": 100,
+            },
+        ).json()["trade"]
+        assert (
+            changed_exit["benchmark_topk_return_pct"]
+            == manual["benchmark_topk_return_pct"]
+        )
+        assert changed_exit["benchmark_source"] == "MANUAL"
+
+
+def test_journal_retains_original_return_basis_after_market_sync(
+    workspace: Path, daily_bars: pl.DataFrame
+) -> None:
+    config = initialize_workspace()
+    store = ParquetStore(config.data_dir)
+    store.write("daily_bars", daily_bars.head(1), year=2025)
+    token = "synthetic-return-basis"
+    with TestClient(
+        create_app(8766, token, config),
+        base_url="http://127.0.0.1:8766",
+        headers={"X-Session-Token": token},
+    ) as client:
+        path = "/api/v1/journal/trades"
+        new_trade = client.post(path, json={
+            "ts_code": "000001.SZ",
+            "entry_date": "2025-06-03",
+            "exit_date": "2025-06-04",
+            "entry_price": 100,
+            "exit_price": 50,
+            "entry_shares": 100,
+            "exit_shares": 100,
+        })
+        assert new_trade.status_code == 201
+        original = new_trade.json()["trade"]
+        assert original["realized_return_pct"] == -0.5
+        assert original["realized_return_source"] == "RAW"
+        store.write("daily_bars", daily_bars.head(2), year=2025)
+        trade_path = f"{path}/{original['id']}"
+        note = client.patch(trade_path, json={"note": "after sync"}).json()["trade"]
+        listed = client.get(path).json()["items"][0]
+        for row in (note, listed):
+            assert row["realized_return_pct"] == -0.5
+            assert row["is_adj_corrected"] is False
+            assert row["realized_return_source"] == "RAW"
+        edited = client.patch(trade_path, json={"exit_price": 55}).json()["trade"]
+        assert edited["realized_return_pct"] == pytest.approx(0.1)
+        assert edited["is_adj_corrected"] is True
+        assert edited["realized_return_source"] == "ADJUSTED"
+
+
+def test_historical_attribution_without_bar_has_no_future_status(
+    workspace: Path, daily_bars: pl.DataFrame
+) -> None:
+    config = initialize_workspace()
+    today = date(2025, 6, 5)
+    store = ParquetStore(config.data_dir)
+    store.write(
+        "daily_bars",
+        daily_bars.tail(1).with_columns(is_st=pl.lit(True)),
+        year=2025,
+    )
+    token = "synthetic-history"
+    with TestClient(
+        create_app(8766, token, config),
+        base_url="http://127.0.0.1:8766",
+        headers={"X-Session-Token": token},
+    ) as client:
+        path = "/api/v1/stocks/000001.SZ/attribution"
+        missing = client.get(
+            path, params={"strategy_id": "seed", "trade_date": "2025-06-04"}
+        )
+        assert missing.status_code == 200
+        data = missing.json()
+        assert data["risk_tags"] == []
+        assert data["latest_bar"]["trade_date"] == today.isoformat()
+        assert data["latest_bar"]["is_st"] is True
+        assert data["latest_bar"]["is_suspended"] is True
+
+        exact = client.get(path, params={"trade_date": today.isoformat()}).json()
+        assert {tag["code"] for tag in exact["risk_tags"]} == {"ST", "SUSPENDED"}
+        assert {tag["event_date"] for tag in exact["risk_tags"]} == {today.isoformat()}
+
+
+def test_strategy_validation_distinguishes_shape_and_business_rules(
+    workspace: Path,
+) -> None:
+    config = initialize_workspace()
+    token = "synthetic-strategy"
+    with TestClient(
+        create_app(8766, token, config),
+        base_url="http://127.0.0.1:8766",
+        headers={"X-Session-Token": token},
+    ) as client:
+        path = "/api/v1/strategies/validate"
+        strategy = yaml.safe_load(_strategy_yaml("shape_test"))
+        assert client.post(path, json={"parsed_config": strategy}).json()["valid"]
+        branch, branch_config = next(
+            (key, value)
+            for key, value in strategy["sub_strategies"].items()
+            if value["factors"]
+        )
+        branch_config["factors"][0]["weight"] += 0.01
+        structured = client.post(path, json={"parsed_config": strategy})
+        yaml_result = client.post(path, json={"yaml_content": yaml.safe_dump(strategy)})
+        assert structured.status_code == yaml_result.status_code == 200
+        assert structured.json() == yaml_result.json()
+        assert structured.json()["valid"] is False
+        assert structured.json()["errors"][0]["loc"][:2] == ["sub_strategies", branch]
+        branch_config["top_k"] = "10"
+        assert client.post(path, json={"parsed_config": strategy}).status_code == 422
+        del branch_config["top_k"]
+        assert client.post(path, json={"parsed_config": strategy}).status_code == 422
+
+
+def test_strategy_create_check_allows_concurrent_health(
+    workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = initialize_workspace()
+    initialize_database(config.database_path)
+    token = "synthetic-create"
+    app = create_app(8766, token, config)
+    entered, release = Event(), Event()
+    original = WorkspaceRepository.strategy
+    strategy_id = "slow_check"
+    content = _strategy_yaml(strategy_id)
+
+    async def probe() -> None:
+        loop_thread = get_ident()
+
+        def slow_check(
+            repository: WorkspaceRepository, key: str
+        ) -> dict[str, object] | None:
+            if key == strategy_id:
+                assert get_ident() != loop_thread
+                entered.set()
+                assert release.wait(5)
+            return original(repository, key)
+
+        monkeypatch.setattr(WorkspaceRepository, "strategy", slow_check)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://127.0.0.1:8766",
+            headers={"X-Session-Token": token},
+        ) as client:
+            path = "/api/v1/strategies"
+            payload = {"id": strategy_id, "yaml_content": content}
+            first = asyncio.create_task(client.post(path, json=payload))
+            second = asyncio.create_task(client.post(path, json=payload))
+            try:
+                assert await asyncio.to_thread(entered.wait, 3)
+                health = await client.get("/api/v1/system/health")
+                assert health.status_code == 200
+                assert not first.done() and not second.done()
+            finally:
+                release.set()
+                responses = await asyncio.gather(first, second)
+            assert sorted(response.status_code for response in responses) == [201, 409]
+            builtin_id = "a_share_regime_v1"
+            builtin = await client.post(
+                path,
+                json={"id": builtin_id, "yaml_content": _strategy_yaml(builtin_id)},
+            )
+            assert builtin.status_code == 409
+
+    asyncio.run(probe())
 
 
 def test_v05b_local_api_contract_and_research_endpoints(
@@ -78,8 +389,8 @@ def test_v05b_local_api_contract_and_research_endpoints(
         db.execute(
             """INSERT INTO screening_candidates
             (snapshot_id, ts_code, rank_no, total_score, factor_breakdown_json,
-             risk_tags_json, user_action, user_note)
-            VALUES (?, '000001.SZ', 1, 80.0, ?, '[]', NULL, NULL)""",
+             risk_tags_json)
+            VALUES (?, '000001.SZ', 1, 80.0, ?, '[]')""",
             (
                 snapshot,
                 json.dumps(

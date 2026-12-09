@@ -206,15 +206,20 @@ def classify_market(observations: pl.DataFrame) -> pl.DataFrame:
     )
 
 
+def build_market_regime(read: Callable[[str], pl.DataFrame]) -> pl.DataFrame:
+    observations = compute_indicators(
+        read("daily_bars"), read("index_daily"), read("trade_calendar")
+    )
+    return classify_market(observations)
+
+
+def snapshot_market_regime(read: Callable[[str], pl.DataFrame]) -> pl.DataFrame:
+    daily = read("market_regime_daily")
+    return build_market_regime(read) if daily.is_empty() else daily
+
+
 def refresh_market_regime(store: ParquetStore) -> None:
     """Recompute the derived table from one locked workspace snapshot."""
-
-    def rebuild(
-        read: Callable[[str], pl.DataFrame],
-    ) -> list[tuple[str, pl.DataFrame, int | None]]:
-        observations = compute_indicators(
-            read("daily_bars"), read("index_daily"), read("trade_calendar")
-        )
-        return [("market_regime_daily", classify_market(observations), None)]
-
-    store.apply_updates(rebuild)
+    store.apply_updates(
+        lambda read: [("market_regime_daily", build_market_regime(read), None)]
+    )

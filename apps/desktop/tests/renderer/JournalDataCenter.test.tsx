@@ -99,6 +99,19 @@ describe('JournalDataCenter', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it('displays data coverage in percentage points', async () => {
+    const api = defaultApi();
+    const data = coverage();
+    data.valuation_daily.coverage_pct = 50;
+    data.financial_pit.coverage_pct = 100;
+    api.getDataCoverage.mockResolvedValue({ data });
+    renderPage(api, { activeTab: 'data' });
+    const section = await screen.findByRole('region', { name: '数据覆盖度' });
+    expect(await within(section).findByText(/覆盖 0%$/)).toBeTruthy();
+    expect(within(section).getByText(/覆盖 50%$/)).toBeTruthy();
+    expect(within(section).getByText(/覆盖 100%$/)).toBeTruthy();
+  });
+
   it('creates a trade, rejects a half close, and records a complete close', async () => {
     const api = defaultApi();
     renderPage(api);

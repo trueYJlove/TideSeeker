@@ -1,8 +1,9 @@
 // @vitest-environment node
 import { spawn as nodeSpawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams, SpawnOptions } from 'node:child_process';
-import { mkdtemp, rename, rm } from 'node:fs/promises';
+import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -71,9 +72,71 @@ function realPythonInvocation(repoRoot: string, workspace: string): { command: s
 describe('real quant_engine.main desktop IPC E2E', () => {
   afterEach(() => ipcHandlers.clear());
 
+  it.each(['shutdown', 'unexpected', 'deadline'] as const)(
+    'stops an owned Python engine when its wrapper exits first (%s)',
+    async (mode) => {
+      const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
+      const tempRoot = resolve(tmpdir());
+      const workspace = await mkdtemp(resolve(tempRoot, 'tideseeker-wrapper-'));
+      const wrapperPath = resolve(workspace, 'launcher.cjs');
+      // Deliberately disable the engine stdin watcher so closure proves the
+      // independent ownership channel worked, even if the wrapper closed its pipes.
+      const engine = [
+        'from quant_engine import local_api',
+        'local_api._watch_parent = lambda *_: None',
+        'from quant_engine.main import main',
+        'raise SystemExit(main())',
+      ].join('; ');
+      await writeFile(wrapperPath, [
+        'const { spawn } = require("node:child_process");',
+        'const [mode, command, engine] = process.argv.slice(2);',
+        'const child = spawn(command, ["-c", engine], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });',
+        'child.stdout.pipe(process.stdout, { end: false });',
+        'child.stderr.pipe(process.stderr, { end: false });',
+        'child.on("error", (error) => { console.error(error.code); process.exit(1); });',
+        'child.on("exit", (code) => process.exit(code ?? 1));',
+        'if (mode === "shutdown") process.stdin.on("end", () => process.exit(0));',
+        'process.stdin.resume();',
+      ].join('\n'), 'utf8');
+      const observed: { wrapper: ChildProcessWithoutNullStreams | null; enginePid: number } = { wrapper: null, enginePid: 0 };
+      const spawnProcess: SpawnProcess = (command, _args, options) => {
+        const wrapper = nodeSpawn('node', [wrapperPath, mode, command, engine], {
+          ...options, env: { ...options.env, QUANT_WORKSPACE_DIR: workspace },
+        }) as ChildProcessWithoutNullStreams;
+        observed.wrapper = wrapper;
+        let buffer = '';
+        wrapper.stdout.on('data', (data: Buffer) => {
+          buffer = (buffer + data.toString()).slice(-4096);
+          const ready = buffer.match(/"event": "ENGINE_READY"[^\r\n]*?"pid": (\d+)/);
+          if (ready?.[1]) observed.enginePid = Number(ready[1]);
+        });
+        return wrapper;
+      };
+      const manager = new EngineManager({ repoRoot, spawnProcess, startupTimeoutMs: 15_000, shutdownTimeoutMs: 1_000 });
+      try {
+        const lifecycle = await manager.start();
+        expect(lifecycle.status, lifecycle.message ?? undefined).toBe('READY');
+        expect(observed.enginePid).toBeGreaterThan(0);
+        expect(observed.enginePid).not.toBe(observed.wrapper?.pid);
+        if (mode === 'unexpected') {
+          observed.wrapper?.kill();
+          await vi.waitFor(() => expect(manager.getLifecycleState().status).toBe('FAILED'));
+        } else {
+          await manager.shutdown(mode === 'deadline' ? 100 : undefined);
+          expect(manager.getLifecycleState().status).toBe('STOPPED');
+        }
+        await vi.waitFor(() => expect(pidIsRunning(observed.enginePid)).toBe(false));
+      } finally {
+        await manager.shutdown();
+        await rm(workspace, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
   it('serves dashboard, backtest, screening and clean shutdown over the real engine process', async () => {
     const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
-    const workspace = await mkdtemp(resolve(repoRoot, '.tideseeker-real-engine-'));
+    const workspace = await mkdtemp(resolve(tmpdir(), 'tideseeker-real-engine-'));
     const previousWorkspace = process.env.QUANT_WORKSPACE_DIR;
     const invocation = realPythonInvocation(repoRoot, workspace);
     let seedStdout = '';

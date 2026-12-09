@@ -1,6 +1,8 @@
 from datetime import date
+from pathlib import Path
 
 import polars as pl
+import pytest
 
 from quant_engine.data.base import Row, as_date
 from quant_engine.data.pit import (
@@ -8,6 +10,8 @@ from quant_engine.data.pit import (
     earnings_yield,
     join_financial_asof,
 )
+from quant_engine.data.store import ParquetStore
+from quant_engine.factors.registry import FactorRegistry
 
 
 def _event(period: str, announced: str | None, value: float) -> Row:
@@ -63,6 +67,85 @@ def test_announcements_and_statutory_dates_remain_invisible_until_next_session()
     assert _aligned(fallback, list(calendar))["net_profit_ttm"].to_list() == [
         None
     ] * 4 + [100, 100]
+
+
+@pytest.mark.parametrize("disclosed", [False, True])
+def test_annual_equity_revision_reaches_roe_only_on_effective_date(
+    disclosed: bool, daily_bars: pl.DataFrame, workspace: Path
+) -> None:
+    days = tuple(date(2025, 6, i) for i in range(1, 9))
+    fy = dict(_event("2024-12-31", "2025-06-02", 40), equity_end=100.0)
+    q1 = dict(_event("2025-03-31", "2025-06-03", 15), equity_end=150.0)
+    if disclosed:
+        q1["equity_begin"] = 100.0
+    history = build_financial_pit(
+        [_event("2024-03-31", "2025-06-01", 10), fy, q1], [], days
+    )
+    updates = build_financial_pit(
+        [dict(fy, ann_date="2025-06-06", equity_end=200.0)], history, days
+    )
+    financial = pl.DataFrame(updates).with_columns(
+        pl.col("report_period", "ann_date", "effective_date").str.to_date()
+    )
+    quotes = daily_bars.with_columns(
+        ts_code=pl.lit("600000.SH"),
+        trade_date=pl.Series(days[4:7]),
+        is_suspended=pl.lit(False),
+    )
+    store = ParquetStore(workspace / "data")
+    financial = (
+        financial.with_columns(pl.lit(None, dtype=pl.Int64).alias("revision_seq"))
+        .select(store.schema("financial_pit").names())
+        .cast(store.schema("financial_pit"))
+    )
+    store.write("financial_pit", financial)
+    financial = store.read("financial_pit")
+    joined = join_financial_asof(quotes, financial)
+    assert joined["equity_begin"].to_list() == [100, 100, 100 if disclosed else 200]
+    scored = FactorRegistry().compute(quotes, ["roe_ttm"], financial=financial)
+    assert scored["raw_roe_ttm"].to_list() == pytest.approx(
+        [0.36, 0.36, 0.36 if disclosed else 45 / 175]
+    )
+
+    # The original layout cannot distinguish an equal disclosed opening
+    # from a derived one. Keep the historical result and withhold ambiguous ROE.
+    legacy = workspace / "legacy" / "fundamental" / "financial_pit.parquet"
+    legacy.parent.mkdir(parents=True)
+    financial.drop("equity_begin_is_derived").write_parquet(
+        legacy, metadata={"schema_version": "1"}
+    )
+    old = ParquetStore(workspace / "legacy").read("financial_pit")
+    assert join_financial_asof(quotes, old)["equity_begin"].to_list() == [
+        100,
+        100,
+        None,
+    ]
+
+
+def test_calendar_boundary_and_authoritative_same_day_revisions() -> None:
+    days = tuple(date(2025, 6, d) for d in (3, 4, 5, 6))
+    early = _event("2024-12-31", "2025-06-02", 90)
+    options = {"history_start": date(2025, 1, 1), "sample_end": days[-1]}
+    with pytest.raises(ValueError, match="calendar does not cover announcement"):
+        build_financial_pit([early], [], days, **options)
+    future = dict(early, ann_date="2025-06-06")
+    assert build_financial_pit([future], [], days, **options) == []
+    first = dict(early, ann_date="2025-06-03", revision_seq=1)
+    later = dict(first, revision_seq=2, net_profit_cum=120)
+    previous = build_financial_pit([first], [], days, **options)
+    rows = build_financial_pit([later, first], previous, days, **options)
+    assert [row["revision_seq"] for row in rows] == [1, 2]
+    assert _aligned(rows, list(days))["net_profit_ttm"].to_list() == [
+        None,
+        120,
+        120,
+        120,
+    ]
+    ambiguous = dict(later, revision_seq=None)
+    with pytest.raises(ValueError, match="lack a common revision order"):
+        build_financial_pit([ambiguous], previous, days, **options)
+    with pytest.raises(ValueError, match="without unique order"):
+        build_financial_pit([dict(later, revision_seq=1)], previous, days, **options)
 
 
 def test_ttm_requires_visible_components_and_retains_original_report() -> None:

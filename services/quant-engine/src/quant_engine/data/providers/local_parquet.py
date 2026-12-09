@@ -17,6 +17,7 @@ from quant_engine.data.base import (
     required_date,
 )
 from quant_engine.data.providers._rows import portable_row, stock_row
+from quant_engine.data.store import published_directory
 
 _FILES = {
     "stock_basic": "reference/stock_basic.parquet",
@@ -35,7 +36,7 @@ class LocalParquetProvider(BaseDataProvider):
 
     def __init__(self, directory: Path) -> None:
         super().__init__()
-        self._root = directory.resolve()
+        self._root = published_directory(directory.resolve())
 
     @property
     def identity(self) -> str:
@@ -131,6 +132,9 @@ class LocalParquetProvider(BaseDataProvider):
                 for row in rows:
                     row.pop("up_limit", None)
                     row.pop("down_limit", None)
+        if partition.scope == "financial_pit":
+            for row in rows:
+                row.setdefault("equity_begin_is_derived", None)
         if partition.scope in ("financial_pit", "financial_reports"):
             return {
                 "financial_reports": [

@@ -5,11 +5,9 @@ import math
 import re
 from asyncio import to_thread
 from datetime import date
-from pathlib import Path
 from typing import Literal
 
 import polars as pl
-import yaml
 from fastapi import APIRouter, Query, Request
 from fastapi import Path as PathParam
 
@@ -23,8 +21,6 @@ from quant_engine.api.routes.journal import _trade_fields
 from quant_engine.api.strategy_service import STRATEGY_ID_PATTERN, validate_strategy_id
 from quant_engine.data.store import ParquetStore
 from quant_engine.db.repositories import WorkspaceRepository
-from quant_engine.factors.registry import FactorRegistry
-from quant_engine.strategy.schema import parse_strategy
 
 router = APIRouter(prefix="/api/v1/stocks", tags=["stocks"])
 _TS_CODE = re.compile(r"^[0-9]{6}\.(SH|SZ|BJ)$")
@@ -146,28 +142,6 @@ async def get_stock_bars(
     return {"ts_code": ts_code, "adjust_mode": adjust, "items": items}
 
 
-def _weights(
-    repository: WorkspaceRepository, strategy_id: str, regime: str
-) -> dict[str, float]:
-    record = repository.strategy(strategy_id)
-    content = (
-        str(record["yaml_content"]) if record and record.get("yaml_content") else ""
-    )
-    if not content:
-        builtin = Path(__file__).resolve().parents[6] / "strategies" / "builtin"
-        candidate = builtin / f"{strategy_id}.yaml"
-        if candidate.is_file():
-            content = candidate.read_text(encoding="utf-8-sig")
-    if not content:
-        return {}
-    try:
-        strategy = parse_strategy(content, FactorRegistry(), source="strategy")
-        sub_strategy = strategy.sub_strategies[strategy.routes[regime]]
-    except (KeyError, ValueError, yaml.YAMLError):
-        return {}
-    return {factor.id: factor.weight for factor in sub_strategy.factors}
-
-
 def _attribution(
     ts_code: str,
     repository: WorkspaceRepository,
@@ -205,6 +179,10 @@ def _attribution(
         selected_date = date.fromisoformat(str(snapshot["trade_date"]))
     elif trade_date is not None:
         selected_date = trade_date
+    elif snapshot_id is not None:
+        snapshot_detail = repository.get_screening_snapshot(snapshot_id)
+        if snapshot_detail is not None:
+            selected_date = date.fromisoformat(str(snapshot_detail["trade_date"]))
     elif latest_bar is not None:
         latest_date = latest_bar.get("trade_date")
         if isinstance(latest_date, date):
@@ -227,11 +205,12 @@ def _attribution(
             }
             for row in known.iter_rows(named=True)
         )
-    state_bar = latest_bar
-    if selected_date is not None:
-        at_context_date = _bars(store, ts_code, selected_date, selected_date, 1, "none")
-        if at_context_date:
-            state_bar = at_context_date[-1]
+    at_context_date = (
+        _bars(store, ts_code, selected_date, selected_date, 1, "none")
+        if selected_date is not None
+        else []
+    )
+    state_bar = at_context_date[-1] if at_context_date else None
     is_st = bool(state_bar and state_bar["is_st"])
     is_suspended = bool(state_bar and state_bar["is_suspended"])
     if is_st:
@@ -260,9 +239,8 @@ def _attribution(
             breakdown = json.loads(str(snapshot["factor_breakdown_json"]))
         except (TypeError, json.JSONDecodeError):
             breakdown = {}
-        weights = _weights(
-            repository, str(snapshot["strategy_id"]), str(snapshot["effective_regime"])
-        )
+        stored_weights = snapshot.get("factor_weights_json")
+        weights = json.loads(str(stored_weights)) if stored_weights is not None else {}
         factors: list[dict[str, object]] = []
         if isinstance(breakdown, dict):
             for factor_id, value in breakdown.items():
@@ -274,9 +252,11 @@ def _attribution(
                 if (
                     weight is None
                     and isinstance(percentile, (int, float))
-                    and percentile != 0
+                    and 0 < percentile <= 100
                     and isinstance(contribution, (int, float))
+                    and 0 < contribution <= percentile
                 ):
+                    # Historical stored contribution = percentile * weight.
                     weight = float(contribution) / float(percentile)
                 excess = (
                     (float(percentile) - 50.0) * weight
@@ -296,6 +276,15 @@ def _attribution(
         snapshot_value = {
             "snapshot_id": snapshot["snapshot_id"],
             "strategy_id": snapshot["strategy_id"],
+            "strategy_version": snapshot["strategy_version"],
+            "strategy_hash": snapshot["strategy_hash"],
+            "weight_source": "SNAPSHOT"
+            if stored_weights is not None
+            else (
+                "STORED_CONTRIBUTION"
+                if any(factor["weight"] is not None for factor in factors)
+                else "UNKNOWN"
+            ),
             "trade_date": snapshot["trade_date"],
             "regime": snapshot["effective_regime"],
             "rank_no": snapshot["rank_no"],
@@ -306,9 +295,7 @@ def _attribution(
             "user_note": snapshot["user_note"],
         }
     appearances = repository.recent_stock_appearances(ts_code, 10)
-    trades = [
-        _trade_fields(row, store) for row in repository.related_stock_trades(ts_code)
-    ]
+    trades = [_trade_fields(row) for row in repository.related_stock_trades(ts_code)]
     return {
         "ts_code": ts_code,
         "profile": profile,

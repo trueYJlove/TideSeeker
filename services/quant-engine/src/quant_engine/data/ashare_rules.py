@@ -116,7 +116,15 @@ def _validate_bar(row: Row) -> None:
             raise ValueError(
                 f"Invalid {column} for {row['ts_code']} on {row['trade_date']}"
             )
-    low, high = float(str(row["low"])), float(str(row["high"]))
+    opening, high, low, close = (
+        prices[key] for key in ("open", "high", "low", "close")
+    )
+    assert opening is not None and high is not None
+    assert low is not None and close is not None
+    if not (low <= opening <= high and low <= close <= high):
+        raise ValueError(
+            f"Invalid OHLC envelope for {row['ts_code']} on {row['trade_date']}"
+        )
     volume, amount = number(row.get("volume")), number(row.get("amount"))
     if (
         volume is None

@@ -24,8 +24,7 @@ from quant_engine.config import WorkspaceConfig
 from quant_engine.data.store import ParquetStore
 from quant_engine.factors.registry import FactorRegistry
 from quant_engine.factors.scorer import CrossSectionalScorer
-from quant_engine.regime.classifier import classify_market
-from quant_engine.regime.indicators import compute_indicators
+from quant_engine.regime.classifier import snapshot_market_regime
 from quant_engine.strategy.schema import REFERENCE_FILTER_FIELDS, StrategyConfig
 
 _RANK_SCHEMA = {
@@ -339,10 +338,10 @@ def run_backtest(
     )
     needs_pit = any(item.requires_fundamental for item in metadata)
     store = ParquetStore(config.data_dir)
-    with store.read_snapshot(start=begins) as read:
-        bars = read("daily_bars")
-        indices = read("index_daily")
-        calendar = read("trade_calendar")
+    with store.read_snapshot() as read:
+        regimes = snapshot_market_regime(read)
+        bars = read("daily_bars", start=begins)
+        calendar = read("trade_calendar", start=begins)
         stocks = read("stock_basic")
         financial = read("financial_pit") if needs_pit else None
         valuation = read("valuation_daily") if needs_pit else None
@@ -360,9 +359,7 @@ def run_backtest(
     warm_bars = bars.filter(past)
     if progress_callback is not None:
         progress_callback(18.0, "REGIME", "Classifying market regimes")
-    regimes = classify_market(
-        compute_indicators(warm_bars, indices.filter(past), calendar.filter(past))
-    )
+    regimes = regimes.filter(past)
     _check_cancel(cancel_event)
     if progress_callback is not None:
         progress_callback(32.0, "SCORING", "Ranking strategy candidates")

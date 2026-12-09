@@ -132,7 +132,9 @@ class BaseDataProvider(ABC):
                 self._thread.retries = self.retry_count + 1
                 if error.disconnected:
                     self.close()
-                sleep((2 * 2**attempt) * uniform(0.7, 1.3))
+                backoff = (2 * 2**attempt) * uniform(0.7, 1.3)
+                if self._abort_event.wait(backoff):
+                    raise ProviderError("Provider request cancelled") from error
             except ProviderError:
                 self._bucket.feedback(False)
                 raise

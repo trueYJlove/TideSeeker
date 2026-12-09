@@ -13,6 +13,8 @@ from quant_engine.backtest.run import run_backtest, validate_ranked_signals
 from quant_engine.config import WorkspaceConfig
 from quant_engine.data.store import ParquetStore
 from quant_engine.factors.registry import FactorRegistry
+from quant_engine.regime.classifier import MarketRegime, refresh_market_regime
+from quant_engine.strategy.router import StrategyRouter
 from quant_engine.strategy.schema import StrategyConfig
 
 _ZERO = PortfolioSettings(slippage_bps=0, commission_rate=0, stamp_duty_rate=0)
@@ -219,9 +221,7 @@ def test_audit_summarizes_costs_turnover_signal_days_and_factor_coverage() -> No
         ).iter_rows()
         if opening is not None
     )
-    assert result.audit["estimated_slippage_cost"] == pytest.approx(
-        expected_slippage
-    )
+    assert result.audit["estimated_slippage_cost"] == pytest.approx(expected_slippage)
     assert result.audit["total_turnover"] == pytest.approx(
         result.trades["gross_value"].sum() / result.daily_nav["equity"].mean()
     )
@@ -326,6 +326,55 @@ def _write_workbench(root: Path, count: int) -> WorkspaceConfig:
         )
         store.write(table, ready.select(schema.names()), year=year)
     return config
+
+
+def test_screen_and_backtest_keep_bull_route_through_prolonged_neutral_market(
+    tmp_path: Path,
+) -> None:
+    days = _dates(322)
+    config = _write_workbench(tmp_path, len(days))
+    store = ParquetStore(config.data_dir)
+    index = store.read("index_daily")
+    plateau = index.filter(pl.col("trade_date") == days[70]).select(
+        "index_code", pl.col("close").alias("plateau")
+    )
+    index = (
+        index.join(plateau, on="index_code")
+        .with_columns(
+            pl.when(pl.col("trade_date") > days[70])
+            .then("plateau")
+            .otherwise("close")
+            .alias("close")
+        )
+        .drop("plateau")
+    )
+    store.write("index_daily", index)
+    refresh_market_regime(store)
+    strategy = StrategyConfig.model_validate(
+        {
+            "id": "deadband",
+            "version": "1",
+            "routes": {
+                state.value: ("bull" if state == MarketRegime.BULL_LARGE else "cash")
+                for state in MarketRegime
+            },
+            "sub_strategies": {
+                "bull": {"top_k": 1, "factors": [{"id": "rps_20d", "weight": 1.0}]},
+                "cash": {"top_k": 0, "factors": []},
+            },
+        }
+    )
+    registry = FactorRegistry()
+    day = days[-2]
+    screened = StrategyRouter(strategy, registry).screen_day(store, day)
+    assert screened.route and screened.route.effective_regime == MarketRegime.BULL_LARGE
+    top = screened.candidates.item(0, "ts_code")
+    run = run_backtest(config, strategy, registry, day, days[-1])
+    assert run.ranking.filter(pl.col("trade_date") == day).item(0, "ts_code") == top
+    buys = run.validation.portfolio.trades.filter(pl.col("side") == "BUY")
+    assert buys.select("signal_date", "trade_date", "ts_code").rows() == [
+        (day, days[-1], top)
+    ]
 
 
 def test_tc01_prefix_consistency_and_workspace_artifacts(tmp_path: Path) -> None:

@@ -1,5 +1,6 @@
 import os
 import sqlite3
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
@@ -62,7 +63,7 @@ def test_database_migration_creates_v3_tables(workspace: Path) -> None:
     path = workspace / "workspace.db"
     initialize_database(path)
     with transaction(path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (3,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (5,)
         names = connection.execute("SELECT name FROM sqlite_schema WHERE type='table'")
         assert {name for (name,) in names} == {
             "data_sync_runs",
@@ -70,6 +71,7 @@ def test_database_migration_creates_v3_tables(workspace: Path) -> None:
             "strategies",
             "daily_screening_snapshots",
             "screening_candidates",
+            "screening_annotations",
             "trade_journal",
             "backtest_runs",
             "background_jobs",
@@ -147,7 +149,7 @@ def test_concurrent_workspace_and_database_initialization(workspace: Path) -> No
             task.result(timeout=15)
 
     with transaction(path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (3,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (5,)
 
 
 def test_writer_waits_for_all_readers() -> None:
@@ -261,7 +263,7 @@ def test_parquet_partition_and_views(
     parquet.write("financial_pit", financial_pit)
     parquet.write("stock_basic", stock_basic)
 
-    path = data / "market" / "daily_bars" / "year=2025" / "part.parquet"
+    path = store.published_directory(data) / "market/daily_bars/year=2025/part.parquet"
     assert pl.read_parquet_metadata(path)["schema_version"] == "1"
     assert_frame_equal(parquet.read("daily_bars"), pl.concat([daily_bars, next_year]))
     assert_frame_equal(parquet.read("financial_pit"), financial_pit)
@@ -275,6 +277,42 @@ def test_parquet_partition_and_views(
         assert delisted.fetchall() == [("000002.SZ",)]
         with pytest.raises(duckdb.Error):
             db.execute("DELETE FROM daily_bars")
+
+
+def test_generation_preparation_allows_readers_and_detects_racing_writer(
+    workspace: Path, stock_basic: pl.DataFrame
+) -> None:
+    market = store.ParquetStore(workspace / "data")
+    market.write("stock_basic", stock_basic)
+    staged = Event()
+    release = Event()
+    calendar = pl.DataFrame({"trade_date": [date(2025, 1, 2)]})
+
+    def build(
+        read: Callable[[str], pl.DataFrame],
+    ) -> Iterator[tuple[str, pl.DataFrame, int | None]]:
+        assert_frame_equal(read("stock_basic"), stock_basic)
+        yield "trade_calendar", calendar, None
+        staged.set()
+        assert release.wait(10)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        delayed = pool.submit(market.apply_updates, build)
+        try:
+            assert staged.wait(5)
+            observed = pool.submit(market.read, "trade_calendar")
+            assert observed.result(timeout=2).is_empty()
+            changed = stock_basic.with_columns(name=pl.lit("updated"))
+            market.write("stock_basic", changed)
+        finally:
+            release.set()
+        with pytest.raises(ValueError, match="generation changed"):
+            delayed.result(timeout=5)
+    assert market.read("trade_calendar").is_empty()
+    assert_frame_equal(market.read("stock_basic"), changed)
+    market.write("trade_calendar", calendar)
+    assert_frame_equal(market.read("trade_calendar"), calendar)
+    assert_frame_equal(market.read("stock_basic"), changed)
 
 
 def test_parquet_schema_and_version_are_checked(

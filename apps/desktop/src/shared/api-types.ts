@@ -1094,6 +1094,18 @@ export interface components {
             updated_at: string | null;
             /** Is Adj Corrected */
             is_adj_corrected: boolean;
+            /**
+             * Realized Return Source
+             * @default UNKNOWN
+             * @enum {string}
+             */
+            realized_return_source: "UNKNOWN" | "PENDING" | "RAW" | "ADJUSTED";
+            /**
+             * Benchmark Source
+             * @default UNKNOWN
+             * @enum {string}
+             */
+            benchmark_source: "UNKNOWN" | "AUTO" | "MANUAL";
         };
         /** JournalTradePatchRequest */
         JournalTradePatchRequest: {
@@ -1362,6 +1374,16 @@ export interface components {
         SnapshotAttribution: {
             /** Snapshot Id */
             snapshot_id: number;
+            /** Strategy Version */
+            strategy_version?: string | null;
+            /** Strategy Hash */
+            strategy_hash?: string | null;
+            /**
+             * Weight Source
+             * @default UNKNOWN
+             * @enum {string}
+             */
+            weight_source: "UNKNOWN" | "SNAPSHOT" | "STORED_CONTRIBUTION";
             /** Strategy Id */
             strategy_id: string;
             /**
@@ -1476,6 +1498,13 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** StrategyBranchInput */
+        StrategyBranchInput: {
+            /** Top K */
+            top_k: number;
+            /** Factors */
+            factors?: components["schemas"]["StrategyFactorInput"][];
+        };
         /** StrategyConfig */
         StrategyConfig: {
             /** Id */
@@ -1487,6 +1516,23 @@ export interface components {
             /** Sub Strategies */
             sub_strategies: {
                 [key: string]: components["schemas"]["SubStrategy"];
+            };
+            /** Routes */
+            routes: {
+                [key: string]: string;
+            };
+        };
+        /** StrategyConfigInput */
+        StrategyConfigInput: {
+            /** Id */
+            id: string;
+            /** Version */
+            version: string;
+            /** Universe Filters */
+            universe_filters?: components["schemas"]["StrategyUniverseFilterInput"][];
+            /** Sub Strategies */
+            sub_strategies: {
+                [key: string]: components["schemas"]["StrategyBranchInput"];
             };
             /** Routes */
             routes: {
@@ -1515,6 +1561,15 @@ export interface components {
             available_factors: components["schemas"]["AvailableFactor"][];
             universe_filter_schema: components["schemas"]["UniverseFilterSchema"];
         };
+        /** StrategyFactorInput */
+        StrategyFactorInput: {
+            /** Id */
+            id: string;
+            /** Weight */
+            weight: number;
+            /** Direction */
+            direction?: ("asc" | "desc") | null;
+        };
         /** StrategyMetadata */
         StrategyMetadata: {
             /** Id */
@@ -1537,6 +1592,18 @@ export interface components {
             yaml_content: string;
             parsed_config: components["schemas"]["StrategyConfig"];
         };
+        /** StrategyUniverseFilterInput */
+        StrategyUniverseFilterInput: {
+            /** Field */
+            field: string;
+            /**
+             * Op
+             * @enum {string}
+             */
+            op: "eq" | "ne" | "gt" | "gte" | "lt" | "lte" | "in" | "not_in";
+            /** Value */
+            value: boolean | string | number | string[];
+        };
         /** StrategyUpdateRequest */
         StrategyUpdateRequest: {
             /** Yaml Content */
@@ -1552,7 +1619,7 @@ export interface components {
         StrategyValidateRequest: {
             /** Yaml Content */
             yaml_content?: string | null;
-            parsed_config?: components["schemas"]["StrategyConfig"] | null;
+            parsed_config?: components["schemas"]["StrategyConfigInput"] | null;
         };
         /** StrategyValidationError */
         StrategyValidationError: {

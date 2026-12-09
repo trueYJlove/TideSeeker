@@ -16,18 +16,16 @@ class FakeChild extends EventEmitter {
 
 function createManager(overrides: Partial<ConstructorParameters<typeof EngineManager>[0]> = {}) {
   const child = new FakeChild();
-  const killTree = vi.fn(async () => undefined);
   const spawnProcess = vi.fn(() => child as unknown as ChildProcessWithoutNullStreams);
   const manager = new EngineManager({
     repoRoot: 'C:/test/repository',
     spawnProcess,
-    killTree,
     ...overrides,
   });
-  return { child, killTree, manager, spawnProcess };
+  return { child, manager, spawnProcess };
 }
 
-function sendReady(child: FakeChild, pid = 654): void {
+function sendReady(child: FakeChild, pid = child.pid): void {
   child.stdout.write('engine startup log, not JSON\n');
   child.stdout.write(`prefix {"event":"ENGINE_READY","host":"127.0.0.1","port":43123,"session_token":"private-session-token","pid":${pid}}\n`);
 }
@@ -167,11 +165,11 @@ describe('EngineManager', () => {
     expect(exit).toHaveBeenCalledWith(0);
   });
 
-  it('force kills both process trees after the two second shutdown deadline', async () => {
+  it('uses only the owned child handle at the shutdown deadline without a control channel', async () => {
     vi.useFakeTimers();
-    const { child, killTree, manager } = createManager({ platform: 'win32' });
+    const { child, manager } = createManager({ platform: 'win32' });
     const starting = manager.start();
-    sendReady(child, 987);
+    sendReady(child);
     await starting;
     const { app, emit } = makeApp();
     const signals = makeSignals();
@@ -179,10 +177,18 @@ describe('EngineManager', () => {
     attachQuitHandlers(app, manager, exit, signals.source);
     emit('before-quit', { preventDefault: vi.fn() });
     await vi.advanceTimersByTimeAsync(2_000);
-    expect(killTree).toHaveBeenCalledWith(321);
-    expect(killTree).toHaveBeenCalledWith(987);
     expect(child.kill).toHaveBeenCalledWith('SIGKILL');
     expect(exit).toHaveBeenCalledWith(0);
+  });
+
+  it('rejects a different ready PID without the launch ownership channel', async () => {
+    const { child, manager } = createManager();
+    const signal = vi.spyOn(process, 'kill');
+    const starting = manager.start();
+    sendReady(child, 987);
+    await expect(starting).resolves.toMatchObject({ status: 'FAILED' });
+    expect(child.kill).toHaveBeenCalledWith('SIGKILL');
+    expect(signal).not.toHaveBeenCalled();
   });
 
   it('handles SIGINT and SIGTERM through one idempotent graceful shutdown', async () => {

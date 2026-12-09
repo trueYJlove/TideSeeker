@@ -1,12 +1,13 @@
-import { execFile as nodeExecFile, spawn as nodeSpawn } from 'node:child_process';
+import { spawn as nodeSpawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { createConnection } from 'node:net';
+import type { Socket } from 'node:net';
 import type { ChildProcessWithoutNullStreams, SpawnOptions } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { promisify } from 'node:util';
 import { createInterface } from 'node:readline';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-const execFile = promisify(nodeExecFile);
 const STARTUP_TIMEOUT_MS = 15_000;
 const SHUTDOWN_TIMEOUT_MS = 2_000;
 const LOOPBACK_HOST = '127.0.0.1';
@@ -32,12 +33,9 @@ export type SpawnProcess = (
   options: SpawnOptions,
 ) => ChildProcessWithoutNullStreams;
 
-export type KillTree = (pid: number) => Promise<void>;
-
 export interface EngineManagerOptions {
   repoRoot: string;
   spawnProcess?: SpawnProcess;
-  killTree?: KillTree;
   startupTimeoutMs?: number;
   shutdownTimeoutMs?: number;
   platform?: NodeJS.Platform;
@@ -52,7 +50,8 @@ export interface EngineConnection {
 export class EngineManager extends EventEmitter {
   private child: ChildProcessWithoutNullStreams | null = null;
   private connection: EngineConnection | null = null;
-  private readyPid: number | null = null;
+  private engineControl: { pid: number; socket: Socket; authenticated: boolean } | null = null;
+  private cleanupPromise: Promise<void> | null = null;
   private lifecycle: EngineLifecycleState = { status: 'STOPPED', message: null };
   private startupTimer: NodeJS.Timeout | null = null;
   private startPromise: Promise<EngineLifecycleState> | null = null;
@@ -60,7 +59,6 @@ export class EngineManager extends EventEmitter {
   private restartPromise: Promise<EngineLifecycleState> | null = null;
   private stoppingPromise: Promise<void> | null = null;
   private readonly spawnProcess: SpawnProcess;
-  private readonly killTree: KillTree;
   private readonly startupTimeoutMs: number;
   private readonly shutdownTimeoutMs: number;
   private readonly platform: NodeJS.Platform;
@@ -71,7 +69,6 @@ export class EngineManager extends EventEmitter {
     this.spawnProcess = options.spawnProcess ?? ((command, args, spawnOptions) => (
       nodeSpawn(command, args, spawnOptions) as ChildProcessWithoutNullStreams
     ));
-    this.killTree = options.killTree ?? ((pid) => this.killProcessTree(pid));
     this.startupTimeoutMs = options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS;
     this.shutdownTimeoutMs = options.shutdownTimeoutMs ?? SHUTDOWN_TIMEOUT_MS;
     this.platform = options.platform ?? process.platform;
@@ -87,6 +84,7 @@ export class EngineManager extends EventEmitter {
   }
 
   public async start(): Promise<EngineLifecycleState> {
+    if (this.cleanupPromise) await this.cleanupPromise;
     if (this.lifecycle.status === 'READY') return this.getLifecycleState();
     if (this.startPromise) return this.startPromise;
     if (this.lifecycle.status === 'STOPPING') {
@@ -101,25 +99,25 @@ export class EngineManager extends EventEmitter {
 
     try {
       const { command, args, cwd } = this.resolveLaunchCommand();
+      const owner = randomBytes(32).toString('hex');
       const child = this.spawnProcess(command, args, {
         cwd,
-        env: process.env,
+        env: { ...process.env, TIDESEEKER_ENGINE_OWNER: owner },
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
         shell: false,
       });
       this.child = child;
-      this.attachChild(child);
+      this.attachChild(child, owner);
       this.startupTimer = setTimeout(() => {
         if (this.child !== child || this.lifecycle.status !== 'STARTING') return;
         this.connection = null;
-        this.readyPid = null;
         this.setLifecycle({
           status: 'FAILED',
           message: '引擎启动超时。请检查本机 Python 环境与工作区日志后重试。',
         });
         this.finishStart();
-        void this.killChildTree(child);
+        void this.stopOwnedEngine(child);
       }, this.startupTimeoutMs);
     } catch {
       this.setLifecycle({
@@ -154,14 +152,13 @@ export class EngineManager extends EventEmitter {
   public shutdown(timeoutMs = this.shutdownTimeoutMs): Promise<void> {
     if (this.stoppingPromise) return this.stoppingPromise;
     const child = this.child;
-    const enginePid = this.readyPid;
     this.connection = null;
     this.clearStartupTimer();
     if (!child) {
-      this.readyPid = null;
-      this.setLifecycle({ status: 'STOPPED', message: null });
-      this.finishStart();
-      return Promise.resolve();
+      return (this.cleanupPromise ?? Promise.resolve()).then(() => {
+        this.setLifecycle({ status: 'STOPPED', message: null });
+        this.finishStart();
+      });
     }
 
     this.setLifecycle({ status: 'STOPPING', message: null });
@@ -174,20 +171,21 @@ export class EngineManager extends EventEmitter {
         child.off('exit', onExit);
         if (this.child === child) this.child = null;
         this.connection = null;
-        this.readyPid = null;
         this.setLifecycle({ status: 'STOPPED', message: null });
         this.finishStart();
         resolveStop();
       };
-      const onExit = () => finish();
+      const onExit = () => {
+        void this.stopOwnedEngine(child, false).finally(finish);
+      };
       const timer = setTimeout(() => {
-        void this.killChildTree(child, enginePid).finally(finish);
+        void this.stopOwnedEngine(child).finally(finish);
       }, timeoutMs);
       child.once('exit', onExit);
       try {
         child.stdin.end();
       } catch {
-        void this.killChildTree(child, enginePid).finally(finish);
+        void this.stopOwnedEngine(child).finally(finish);
       }
     }).finally(() => {
       this.stoppingPromise = null;
@@ -195,7 +193,7 @@ export class EngineManager extends EventEmitter {
     return this.stoppingPromise;
   }
 
-  private attachChild(child: ChildProcessWithoutNullStreams): void {
+  private attachChild(child: ChildProcessWithoutNullStreams, owner: string): void {
     let handshakeAccepted = false;
     let stdoutReaderClosed = false;
     const stdout = createInterface({ input: child.stdout, crlfDelay: Infinity });
@@ -206,25 +204,30 @@ export class EngineManager extends EventEmitter {
       child.stdout.resume();
     };
     this.stderrTail = '';
-    stdout.on('line', (line) => {
-      if (handshakeAccepted) return;
-      const ready = this.parseReadyLine(line);
-      if (!ready) return;
-      if (ready.host !== LOOPBACK_HOST || ready.port < 1 || ready.port > 65535) {
-        this.failHandshake(child);
-        return;
-      }
+    let pendingReady: EngineReadyMessage | null = null;
+    const finishHandshake = () => {
+      if (handshakeAccepted || this.child !== child || this.lifecycle.status !== 'STARTING' || !pendingReady) return;
+      const ready = pendingReady;
+      if (this.engineControl && !this.engineControl.authenticated) return;
       handshakeAccepted = true;
       closeHandshakeReader();
-      this.connection = {
-        host: ready.host,
-        port: ready.port,
-        sessionToken: ready.session_token,
-      };
-      this.readyPid = ready.pid;
+      this.connection = { host: ready.host, port: ready.port, sessionToken: ready.session_token };
       this.clearStartupTimer();
       this.setLifecycle({ status: 'READY', message: null });
       this.finishStart();
+    };
+    stdout.on('line', (line) => {
+      if (handshakeAccepted) return;
+      if (this.acceptControl(line, child, owner, finishHandshake)) return;
+      const ready = this.parseReadyLine(line);
+      if (!ready) return;
+      if (ready.host !== LOOPBACK_HOST || ready.port < 1 || ready.port > 65535
+        || (this.engineControl?.pid ?? child.pid) !== ready.pid) {
+        this.failHandshake(child);
+        return;
+      }
+      pendingReady = ready;
+      finishHandshake();
     });
 
     // Keep stderr drained while retaining a bounded tail for local diagnostics.
@@ -241,7 +244,7 @@ export class EngineManager extends EventEmitter {
         stderrTail: this.stderrTail,
       });
       this.connection = null;
-      this.readyPid = null;
+      void this.stopOwnedEngine(child);
       this.clearStartupTimer();
       this.setLifecycle({
         status: 'FAILED',
@@ -262,12 +265,12 @@ export class EngineManager extends EventEmitter {
       }
       this.child = null;
       this.connection = null;
-      this.readyPid = null;
       this.clearStartupTimer();
-      this.setLifecycle(wasStopping
-        ? { status: 'STOPPED', message: null }
-        : { status: 'FAILED', message: '引擎进程已退出。请检查本机工作区日志后重试。' });
-      this.finishStart();
+      if (!wasStopping) {
+        void this.stopOwnedEngine(child, false);
+        this.setLifecycle({ status: 'FAILED', message: '引擎进程已退出。请检查本机工作区日志后重试。' });
+        this.finishStart();
+      }
     });
   }
 
@@ -296,11 +299,10 @@ export class EngineManager extends EventEmitter {
   private failHandshake(child: ChildProcessWithoutNullStreams): void {
     if (this.child !== child) return;
     this.connection = null;
-    this.readyPid = null;
     this.clearStartupTimer();
     this.setLifecycle({ status: 'FAILED', message: '引擎返回了无效的就绪信息。请查看工作区日志。' });
     this.finishStart();
-    void this.killChildTree(child);
+    void this.stopOwnedEngine(child);
   }
 
   private resolveLaunchCommand(): { command: string; args: string[]; cwd: string } {
@@ -322,35 +324,67 @@ export class EngineManager extends EventEmitter {
     };
   }
 
-  private async killChildTree(
-    child: ChildProcessWithoutNullStreams,
-    readyPid = this.readyPid,
-  ): Promise<void> {
-    const pids = new Set<number>();
-    if (typeof child.pid === 'number' && child.pid > 0) pids.add(child.pid);
-    if (readyPid && readyPid > 0) pids.add(readyPid);
-    await Promise.allSettled([...pids].map((pid) => this.killTree(pid)));
+  private acceptControl(
+    line: string, child: ChildProcessWithoutNullStreams, owner: string, authenticated: () => void,
+  ): boolean {
+    if (!line.startsWith('{"event": "ENGINE_CONTROL",')) return false;
     try {
-      child.kill('SIGKILL');
+      const { pid, port } = JSON.parse(line) as { pid: number; port: number };
+      if (this.child !== child || this.engineControl || !Number.isInteger(pid) || pid <= 0
+        || !Number.isInteger(port) || port < 1 || port > 65535) {
+        this.failHandshake(child);
+        return true;
+      }
+      const socket = createConnection({ host: LOOPBACK_HOST, port });
+      const control = { pid, socket, authenticated: false };
+      this.engineControl = control;
+      socket.setEncoding('utf8');
+      socket.once('connect', () => socket.write(owner + '\n'));
+      let response = '';
+      socket.on('data', (chunk: string) => {
+        response += chunk;
+        if (response === 'owned\n') {
+          control.authenticated = true;
+          authenticated();
+        } else if (!'owned\n'.startsWith(response)) {
+          socket.destroy();
+        }
+      });
+      socket.on('error', (error: NodeJS.ErrnoException) => {
+        console.error('[TideSeeker] Engine ownership channel failed', { code: error.code });
+      });
     } catch {
-      // The child may have exited between timeout and the force-kill attempt.
+      this.failHandshake(child);
     }
+    return true;
   }
 
-  private async killProcessTree(pid: number): Promise<void> {
-    if (this.platform === 'win32') {
-      try {
-        await execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true });
-      } catch {
-        // Ignore already-exited processes; continue killing the other PID.
-      }
-      return;
+  private stopOwnedEngine(child: ChildProcessWithoutNullStreams, forceChild = true): Promise<void> {
+    if (this.cleanupPromise) return this.cleanupPromise;
+    const control = this.engineControl;
+    this.engineControl = null;
+    if (forceChild && child.exitCode == null && child.signalCode == null) {
+      try { child.kill('SIGKILL'); } catch { /* The owned handle may already have exited. */ }
     }
-    try {
-      process.kill(pid, 'SIGKILL');
-    } catch {
-      // Ignore an exited process.
-    }
+    if (!control || control.socket.closed) return Promise.resolve();
+    const { socket } = control;
+    this.cleanupPromise = new Promise<void>((done) => {
+      const finish = () => {
+        clearTimeout(timer);
+        done();
+      };
+      const timer = setTimeout(() => {
+        socket.off('close', finish);
+        socket.destroy();
+        console.error('[TideSeeker] Engine ownership channel did not close before the cleanup deadline', {
+          authenticated: control.authenticated,
+        });
+        done();
+      }, Math.min(250, this.shutdownTimeoutMs));
+      socket.once('close', finish);
+      socket.end();
+    }).finally(() => { this.cleanupPromise = null; });
+    return this.cleanupPromise;
   }
 
   private setLifecycle(state: EngineLifecycleState): void {

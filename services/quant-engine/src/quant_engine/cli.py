@@ -13,6 +13,8 @@ from uuid import UUID
 
 import polars as pl
 
+from quant_engine.api.errors import ApiError
+from quant_engine.api.strategy_service import load_strategy
 from quant_engine.backtest.portfolio import PortfolioSettings
 from quant_engine.backtest.run import run_backtest
 from quant_engine.config import WorkspaceConfig, initialize_workspace
@@ -29,10 +31,13 @@ from quant_engine.factors.base import FACTOR_ID_PATTERN
 from quant_engine.factors.registry import FactorRegistry
 from quant_engine.regime.classifier import MarketRegime, refresh_market_regime
 from quant_engine.strategy.router import StrategyRouter
-from quant_engine.strategy.schema import StrategyConfig, parse_strategy
+from quant_engine.strategy.schema import (
+    BUILTIN_STRATEGIES,
+    StrategyConfig,
+    parse_strategy,
+)
 
 _DEFAULT_STRATEGY = "a_share_regime_v1"
-_BUILTINS = Path(__file__).resolve().parents[4] / "strategies" / "builtin"
 _Command = Callable[
     [argparse.Namespace, WorkspaceConfig, WorkspaceRepository],
     tuple[int, dict[str, object]],
@@ -105,30 +110,29 @@ def _regime(
     return 0, {"regime": regime}
 
 
-def _strategy_file(reference: str, config: WorkspaceConfig) -> Path:
-    candidate = Path(reference).expanduser()
-    if candidate.is_file():
-        return candidate.resolve()
-    if re.fullmatch(FACTOR_ID_PATTERN, reference):
-        for parent in (config.root / "strategies", _BUILTINS):
-            for extension in (".yaml", ".yml"):
-                candidate = parent / f"{reference}{extension}"
-                if candidate.is_file():
-                    return candidate.resolve()
-    raise ValueError(f"Strategy file not found: {reference}")
-
-
 def _strategy(
     args: argparse.Namespace,
     config: WorkspaceConfig,
+    repository: WorkspaceRepository,
 ) -> tuple[FactorRegistry, StrategyConfig, str, bool]:
     registry = FactorRegistry()
     for plugin in args.plugin:
         registry.load_plugin(plugin)
-    path = _strategy_file(args.strategy, config)
+    if re.fullmatch(FACTOR_ID_PATTERN, args.strategy):
+        try:
+            loaded = load_strategy(
+                args.strategy, config.root, repository, registry=registry
+            )
+        except ApiError as error:
+            raise ValueError(error.message) from error
+        return registry, loaded.config, loaded.content, loaded.is_builtin
+    path = Path(args.strategy).expanduser().resolve()
     content = path.read_text(encoding="utf-8-sig")
     strategy = parse_strategy(content, registry, source=path.name)
-    return registry, strategy, content, path.parent == _BUILTINS.resolve()
+    builtin = BUILTIN_STRATEGIES / f"{strategy.id}.yaml"
+    if builtin.is_file() and path != builtin.resolve():
+        raise ValueError("Custom strategy file uses a built-in ID")
+    return registry, strategy, content, path == builtin.resolve()
 
 
 def _market_bounds(store: ParquetStore) -> tuple[date, date]:
@@ -145,7 +149,7 @@ def _screen(
     config: WorkspaceConfig,
     repository: WorkspaceRepository,
 ) -> tuple[int, dict[str, object]]:
-    registry, strategy, yaml_content, builtin = _strategy(args, config)
+    registry, strategy, yaml_content, builtin = _strategy(args, config, repository)
     store = ParquetStore(config.data_dir)
     day = args.date if args.date is not None else _market_bounds(store)[1]
     result = StrategyRouter(strategy, registry).screen_day(
@@ -185,7 +189,7 @@ def _backtest(
     config: WorkspaceConfig,
     repository: WorkspaceRepository,
 ) -> tuple[int, dict[str, object]]:
-    registry, strategy, _, _ = _strategy(args, config)
+    registry, strategy, _, _ = _strategy(args, config, repository)
     start, end = args.start, args.end
     if start is None or end is None:
         first, last = _market_bounds(ParquetStore(config.data_dir))

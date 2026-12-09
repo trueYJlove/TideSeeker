@@ -414,6 +414,8 @@ class JournalTradeItem(StrictResponseModel):
     created_at: str | None
     updated_at: str | None
     is_adj_corrected: bool
+    realized_return_source: Literal["UNKNOWN", "PENDING", "RAW", "ADJUSTED"] = "UNKNOWN"
+    benchmark_source: Literal["UNKNOWN", "AUTO", "MANUAL"] = "UNKNOWN"
 
 
 class JournalSummary(StrictResponseModel):
@@ -500,6 +502,9 @@ class FactorContributionItem(StrictResponseModel):
 
 class SnapshotAttribution(StrictResponseModel):
     snapshot_id: int
+    strategy_version: str | None = None
+    strategy_hash: str | None = None
+    weight_source: Literal["UNKNOWN", "SNAPSHOT", "STORED_CONTRIBUTION"] = "UNKNOWN"
     strategy_id: str
     trade_date: date
     regime: str

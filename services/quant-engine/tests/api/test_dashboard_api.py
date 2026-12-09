@@ -59,9 +59,15 @@ def test_dashboard_s1_endpoints_and_strict_errors(
         db.execute(
             """INSERT INTO screening_candidates
             (snapshot_id, ts_code, rank_no, total_score, factor_breakdown_json,
-             risk_tags_json, user_action, user_note)
-            VALUES (?, '000001.SZ', 1, 0.75, ?, '[]', 'WATCH', 'keep note')""",
+             risk_tags_json)
+            VALUES (?, '000001.SZ', 1, 0.75, ?, '[]')""",
             (snapshot, json.dumps({"value": {"raw": 1.0}})),
+        )
+
+        db.execute(
+            "INSERT INTO screening_annotations "
+            "VALUES (?, '000001.SZ', 'WATCH', 'keep note')",
+            (snapshot,),
         )
 
     provider = _Provider()
@@ -130,7 +136,7 @@ def test_dashboard_s1_endpoints_and_strict_errors(
             "status": "ok"
         }
         status_response = client.get("/api/v1/system/status", headers=headers)
-        assert status_response.json()["schema_version"] == 3
+        assert status_response.json()["schema_version"] == 5
         assert status_response.json()["workspace_dir"] == "<workspace>"
         assert str(workspace) not in status_response.text
         assert token not in status_response.text

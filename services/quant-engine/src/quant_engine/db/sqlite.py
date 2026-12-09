@@ -123,9 +123,33 @@ _MIGRATIONS = (
         "ON trade_journal (entry_date DESC, id DESC)",
         "CREATE INDEX idx_trade_journal_ts_code "
         "ON trade_journal (ts_code, entry_date DESC)",
-        "CREATE INDEX idx_trade_journal_snapshot_id "
-        "ON trade_journal (snapshot_id)",
+        "CREATE INDEX idx_trade_journal_snapshot_id ON trade_journal (snapshot_id)",
         "ALTER TABLE strategies ADD COLUMN updated_at TEXT",
+    ),
+    (
+        """CREATE TABLE screening_annotations (
+            snapshot_id INTEGER NOT NULL REFERENCES daily_screening_snapshots(id),
+            ts_code TEXT NOT NULL,
+            user_action TEXT,
+            user_note TEXT,
+            PRIMARY KEY (snapshot_id, ts_code)
+        )""",
+        """INSERT INTO screening_annotations
+        SELECT snapshot_id, ts_code, user_action, user_note FROM screening_candidates
+        WHERE user_action IS NOT NULL OR user_note IS NOT NULL""",
+        "ALTER TABLE screening_candidates DROP COLUMN user_note",
+        "ALTER TABLE screening_candidates DROP COLUMN user_action",
+    ),
+    (
+        "ALTER TABLE daily_screening_snapshots ADD COLUMN strategy_version TEXT",
+        "ALTER TABLE daily_screening_snapshots ADD COLUMN strategy_hash TEXT",
+        "ALTER TABLE daily_screening_snapshots ADD COLUMN factor_weights_json TEXT",
+        """ALTER TABLE trade_journal ADD COLUMN realized_return_source TEXT
+        NOT NULL DEFAULT 'UNKNOWN' CHECK (realized_return_source IN
+            ('UNKNOWN', 'PENDING', 'RAW', 'ADJUSTED'))""",
+        """ALTER TABLE trade_journal ADD COLUMN benchmark_source TEXT
+        NOT NULL DEFAULT 'UNKNOWN' CHECK (benchmark_source IN
+            ('UNKNOWN', 'AUTO', 'MANUAL'))""",
     ),
 )
 
