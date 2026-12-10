@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from 'react';
-import { Activity, BarChart3, BriefcaseBusiness, ChartNoAxesCombined, CircleUserRound, Compass, Database, Waves } from 'lucide-react';
+import { Activity, BarChart3, BriefcaseBusiness, ChartNoAxesCombined, CircleUserRound, Compass, Database } from 'lucide-react';
+import logoUrl from './assets/logo.png';
 import { JobProgressBar } from './components/JobProgressBar';
 import { TopStatusBar } from './components/TopStatusBar';
 import { BacktestLabPage } from './pages/BacktestLab';
@@ -65,11 +66,14 @@ export function App() {
     <div className="flex h-screen min-w-[1080px] overflow-hidden bg-canvas text-ink">
       <aside className="flex w-[56px] shrink-0 flex-col items-center border-r border-line bg-rail py-3">
         <div
-          className="mb-3 flex size-9 items-center justify-center rounded-[10px] bg-ink text-panel"
+          className="mb-3 flex size-9 items-center justify-center rounded-[10px] border border-line bg-white/95 shadow-card"
           title="TideSeeker 寻潮者 · 盘后量化研究工作台"
-          aria-hidden="true"
         >
-          <Waves size={18} strokeWidth={1.6} />
+          <img
+            src={logoUrl}
+            alt="TideSeeker"
+            className="size-[24px] shrink-0 object-contain"
+          />
         </div>
 
         <nav className="flex flex-col items-center gap-1.5" aria-label="主导航">

@@ -12,6 +12,7 @@ pytest-of-*/
 .coverage
 htmlcov/
 build/
+!apps/desktop/build/
 dist/
 node_modules/
 .tmp/

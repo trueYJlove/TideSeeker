@@ -1,4 +1,5 @@
 import { app, BrowserWindow, session } from 'electron';
+import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { EngineManager, attachQuitHandlers } from './engine-manager';
@@ -46,6 +47,17 @@ if (!hasSingleInstance) {
     });
   }
 
+  const preferredIcon = resolve(
+    appRoot,
+    process.platform === 'win32' ? 'build/icon.ico' : 'build/icon.png',
+  );
+  const fallbackIcon = resolve(appRoot, 'build/icon.png');
+  const windowIcon = existsSync(preferredIcon)
+    ? preferredIcon
+    : existsSync(fallbackIcon)
+      ? fallbackIcon
+      : undefined;
+
   function createWindow(): BrowserWindow {
     const window = new BrowserWindow({
       width: 1440,
@@ -55,6 +67,7 @@ if (!hasSingleInstance) {
       show: false,
       backgroundColor: '#F2F5F3',
       title: 'TideSeeker 寻潮者',
+      ...(windowIcon ? { icon: windowIcon } : {}),
       webPreferences: {
         preload: resolve(dirname(fileURLToPath(import.meta.url)), '../preload/preload.cjs'),
         contextIsolation: true,
