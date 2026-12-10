@@ -11,9 +11,9 @@ export function ErrorBanner({ error, onDismiss }: ErrorBannerProps) {
   const timedOut = error.code === 'ENGINE_TIMEOUT';
   return (
     <div className={`flex items-start gap-3 rounded-xl border px-4 py-3 ${timedOut ? 'border-amber-200 bg-amber-50 text-amber-950' : 'border-rose-200 bg-rose-50 text-rose-900'}`} role="alert">
-      <AlertCircle className={`mt-0.5 shrink-0 ${timedOut ? 'text-warning' : ''}`} size={18} aria-hidden="true" />
+      <AlertCircle className={`mt-0.5 shrink-0 ${timedOut ? 'text-warning' : ''}`} size={16} strokeWidth={1.5} aria-hidden="true" />
       <div className="min-w-0 flex-1">
-        <div className="text-xs font-semibold tracking-wide">
+        <div className="text-xs font-semibold">
           {timedOut ? '请求超时 · 可稍后重试' : error.code === 'ENGINE_UNAVAILABLE' ? '本地引擎不可用' : error.code}
         </div>
         <p className="mt-0.5 text-sm leading-5">{error.message}</p>
@@ -22,7 +22,7 @@ export function ErrorBanner({ error, onDismiss }: ErrorBannerProps) {
       </div>
       {onDismiss && (
         <button className={`icon-button ${timedOut ? 'text-amber-800' : 'text-rose-700'}`} type="button" onClick={onDismiss} aria-label="关闭错误提示">
-          <X size={16} aria-hidden="true" />
+          <X size={16} strokeWidth={1.5} aria-hidden="true" />
         </button>
       )}
     </div>

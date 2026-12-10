@@ -32,24 +32,26 @@ export function SyncDialog({
 
   return (
     <div
-      className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/35 p-5 backdrop-blur-[2px]"
+      className="fixed inset-0 z-40 flex items-center justify-center bg-ink/35 p-6"
       role="presentation"
       onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}
     >
-      <section className="w-full max-w-xl rounded-3xl border border-white/70 bg-white p-7 shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="sync-title">
-        <div className="flex items-start justify-between gap-5">
-          <div>
-            <div className="mb-3 flex size-11 items-center justify-center rounded-2xl bg-tide-soft text-tide">
-              <ArrowDownToLine size={20} aria-hidden="true" />
+      <section className="w-full max-w-xl rounded-2xl border border-line bg-white p-6 shadow-panel" role="dialog" aria-modal="true" aria-labelledby="sync-title">
+        <div className="flex items-start justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-tide-soft text-tide">
+              <ArrowDownToLine size={18} strokeWidth={1.5} aria-hidden="true" />
             </div>
-            <h2 className="text-xl font-semibold tracking-tight text-ink" id="sync-title">增量同步</h2>
-            <p className="mt-1 text-sm text-muted">任务在本机后台执行，可在窗口顶部查看进度。</p>
+            <div>
+              <h2 className="text-lg font-semibold text-ink" id="sync-title">增量同步</h2>
+              <p className="mt-1 text-sm text-muted">任务在本机后台执行，可在窗口顶部查看进度。</p>
+            </div>
           </div>
           <button className="icon-button" type="button" onClick={onClose} aria-label="关闭同步窗口">
-            <X size={18} aria-hidden="true" />
+            <X size={16} strokeWidth={1.5} aria-hidden="true" />
           </button>
         </div>
-        <div className="mt-7">
+        <div className="mt-6">
           <SyncForm
             dateBounds={dateBounds}
             tushareConfigured={tushareConfigured}

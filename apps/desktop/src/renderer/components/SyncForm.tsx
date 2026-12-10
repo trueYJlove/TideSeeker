@@ -71,7 +71,7 @@ export function SyncForm({ dateBounds, tushareConfigured, ready, syncBlocked, on
         <div className="grid gap-2 sm:grid-cols-3">
           {PROVIDERS.map((item) => (
             <label
-              className={`cursor-pointer rounded-xl border p-3 transition-colors ${provider === item.value ? 'border-tide bg-tide-soft/50' : 'border-line hover:border-slate-300'} ${item.value === 'tushare_pro' && tushareConfigured === false ? 'cursor-not-allowed opacity-50' : ''}`}
+              className={`cursor-pointer rounded-xl border p-3 transition-colors ${provider === item.value ? 'border-tide bg-tide-soft/50' : 'border-line hover:border-line-strong'} ${item.value === 'tushare_pro' && tushareConfigured === false ? 'cursor-not-allowed opacity-50' : ''}`}
               key={item.value}
             >
               <input
@@ -84,7 +84,7 @@ export function SyncForm({ dateBounds, tushareConfigured, ready, syncBlocked, on
                 disabled={item.value === 'tushare_pro' && tushareConfigured === false}
               />
               <span className="block text-sm font-semibold text-ink">{item.label}</span>
-              <span className="mt-1 block text-[11px] leading-4 text-muted">{item.detail}</span>
+              <span className="mt-1 block text-xs leading-4 text-muted">{item.detail}</span>
             </label>
           ))}
         </div>
@@ -104,7 +104,7 @@ export function SyncForm({ dateBounds, tushareConfigured, ready, syncBlocked, on
         </label>
       </div>
 
-      {!ready && <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-muted" role="status">本地引擎就绪后可提交同步。</p>}
+      {!ready && <p className="rounded-lg bg-surface px-3 py-2 text-xs text-muted" role="status">本地引擎就绪后可提交同步。</p>}
       <ErrorBanner error={error} />
       <div className="flex items-center justify-end gap-3 border-t border-line pt-5">
         {onCancel && <button className="button-secondary" type="button" onClick={onCancel}>关闭</button>}

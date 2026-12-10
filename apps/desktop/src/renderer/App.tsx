@@ -61,19 +61,19 @@ export function App() {
 
   return (
     <div className="flex h-screen min-w-[1080px] overflow-hidden bg-canvas text-ink">
-      <aside className="flex w-[248px] shrink-0 flex-col border-r border-line bg-white px-4 py-5">
+      <aside className="flex w-[248px] shrink-0 flex-col border-r border-line bg-white px-4 py-6">
         <div className="flex items-center gap-3 px-2">
-          <span className="flex size-10 items-center justify-center rounded-2xl bg-ink text-white shadow-sm" aria-hidden="true">
-            <Waves size={21} strokeWidth={1.8} />
+          <span className="flex size-9 items-center justify-center rounded-xl bg-ink text-white" aria-hidden="true">
+            <Waves size={18} strokeWidth={1.5} />
           </span>
           <div>
-            <div className="font-semibold tracking-tight text-ink">TideSeeker</div>
-            <div className="mt-0.5 text-[11px] tracking-wide text-muted">寻潮者 · 本地研究工作台</div>
+            <div className="text-base font-semibold leading-none text-ink">TideSeeker</div>
+            <div className="mt-1 text-xs text-muted">寻潮者 · 盘后研究工作台</div>
           </div>
         </div>
 
-        <div className="mt-10 px-3 text-[10px] font-bold uppercase tracking-[0.18em] text-slate-400">研究工作台</div>
-        <nav className="mt-3 space-y-1" aria-label="主导航">
+        <div className="mt-6 mb-2 px-3 text-xs font-medium text-muted">研究工作台</div>
+        <nav className="space-y-1" aria-label="主导航">
           {enabledNavigation.map((item) => {
             const Icon = item.icon;
             const selected = activePage === item.id;
@@ -85,21 +85,20 @@ export function App() {
                 aria-current={selected ? 'page' : undefined}
                 onClick={() => navigate(item.id)}
               >
-                <Icon size={18} aria-hidden="true" />
+                <Icon size={16} strokeWidth={1.5} aria-hidden="true" />
                 <span className="flex-1 text-left">{item.label}</span>
-                {selected && <ChevronRight size={15} aria-hidden="true" />}
+                {selected && <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />}
               </button>
             );
           })}
-
         </nav>
 
-        <div className="mt-auto rounded-2xl border border-line bg-slate-50 p-4">
-          <div className="flex items-center gap-2 text-xs font-semibold text-ink">
-            <CircleUserRound size={16} className="text-tide" aria-hidden="true" />
+        <div className="mt-auto rounded-xl border border-line bg-surface p-4">
+          <div className="flex items-center gap-2 text-xs font-medium text-ink">
+            <CircleUserRound size={16} strokeWidth={1.5} className="text-muted" aria-hidden="true" />
             本机盘后研究
           </div>
-          <p className="mt-2 text-[11px] leading-5 text-muted">数据与作业由本地量化引擎管理。</p>
+          <p className="mt-1.5 text-xs leading-5 text-muted">数据与作业由本地量化引擎管理。</p>
         </div>
       </aside>
 
@@ -107,7 +106,7 @@ export function App() {
         <TopStatusBar onOpenDataCenter={openDataCenter} />
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
           <JobProgressBar />
-          <main className="flex-1 px-9 py-9" id="main-content">
+          <main className="flex-1 px-8 py-6" id="main-content">
             {activePage === 'backtest' && (
               <BacktestLabPage
                 selectedRunId={selectedRunId}
@@ -150,7 +149,7 @@ export function App() {
               />
             )}
           </main>
-          <footer className="flex items-center justify-between border-t border-line/80 bg-white/50 px-9 py-3 text-[11px] text-slate-400">
+          <footer className="flex items-center justify-between border-t border-line bg-white/60 px-8 py-3 text-xs text-muted">
             <span>TideSeeker 本地桌面端</span>
             <span>仅用于盘后研究与人工决策</span>
           </footer>

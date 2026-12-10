@@ -68,42 +68,40 @@ export function TopStatusBar({ onOpenDataCenter }: { onOpenDataCenter: () => voi
   const apiError = queryError instanceof ApiRequestError ? queryError.apiError : null;
   return (
     <>
-      <header className="sticky top-0 z-20 border-b border-line bg-white/90 px-7 py-3.5 backdrop-blur-xl">
-        <div className="flex min-h-10 flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-            <div className="flex items-center gap-2.5" aria-live="polite">
-              <span className={`size-2.5 rounded-full ring-4 ring-slate-100 ${lifecycleTone}`} aria-hidden="true" />
-              <span className="text-sm font-semibold text-ink">{lifecycleLabel}</span>
+      <header className="sticky top-0 z-20 border-b border-line bg-white/95 px-8 py-3">
+        <div className="flex min-h-9 flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <div className="flex items-center gap-2" aria-live="polite">
+              <span className={`size-2 rounded-full ${lifecycleTone}`} aria-hidden="true" />
+              <span className="text-sm font-medium text-ink">{lifecycleLabel}</span>
               {(engine.status === 'FAILED' || engine.status === 'STOPPED') && (
                 <button className="icon-button ml-0.5 text-tide" type="button" onClick={() => void restart()} disabled={restarting} aria-label="重启本地引擎">
-                  <RotateCw className={restarting ? 'animate-spin motion-reduce:animate-none' : ''} size={15} aria-hidden="true" />
+                  <RotateCw className={restarting ? 'animate-spin motion-reduce:animate-none' : ''} size={16} strokeWidth={1.5} aria-hidden="true" />
                 </button>
               )}
             </div>
 
-            <span className="hidden h-5 w-px bg-line lg:block" aria-hidden="true" />
-            <div className="flex items-center gap-2 text-sm text-muted">
-              <Activity size={15} className="text-slate-400" aria-hidden="true" />
-              <span>{formatDateRange(system.data?.market_date_bounds)}</span>
+            <span className="hidden h-4 w-px bg-line lg:block" aria-hidden="true" />
+            <div className="flex items-center gap-2 text-xs text-muted">
+              <Activity size={16} strokeWidth={1.5} className="text-muted" aria-hidden="true" />
+              <span className="font-mono tabular-nums">{formatDateRange(system.data?.market_date_bounds)}</span>
             </div>
             <RegimeBadge regime={system.data?.latest_regime?.confirmed_regime} />
             {system.data && (
-              <span className="rounded-full border border-line px-2.5 py-1 text-[11px] font-medium text-muted">
+              <span className="rounded-md border border-line bg-surface px-2 py-0.5 text-xs font-medium text-muted">
                 Tushare {system.data.tushare_configured ? '已配置' : '未配置'}
               </span>
             )}
           </div>
 
           <div className="flex items-center gap-2">
-            <button className="button-secondary min-h-10" type="button" onClick={onOpenDataCenter} disabled={!ready}>
-              <span className="relative inline-flex" aria-hidden="true">
-                <AlertTriangle size={16} />
-                {warningCount > 0 && <span className="absolute -right-1.5 -top-1.5 flex size-4 items-center justify-center rounded-full bg-amber-500 text-[9px] font-bold text-white">{warningCount}</span>}
-              </span>
+            <button className="button-secondary" type="button" onClick={onOpenDataCenter} disabled={!ready}>
+              <AlertTriangle size={16} strokeWidth={1.5} aria-hidden="true" />
               <span>数据覆盖</span>
+              {warningCount > 0 && <span className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-xs font-medium tabular-nums text-warning">{warningCount}</span>}
             </button>
-            <button className="button-primary min-h-10" type="button" onClick={() => setSyncOpen(true)} disabled={!ready || syncBlocked}>
-              <ArrowDownToLine size={16} aria-hidden="true" />
+            <button className="button-primary" type="button" onClick={() => setSyncOpen(true)} disabled={!ready || syncBlocked}>
+              <ArrowDownToLine size={16} strokeWidth={1.5} aria-hidden="true" />
               <span>{syncBlocked ? '同步进行中' : '增量同步'}</span>
             </button>
           </div>

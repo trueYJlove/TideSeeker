@@ -81,7 +81,7 @@ export function FactorContributionChart({ items }: { items: Contribution[] }) {
 
   if (validItems.length === 0) {
     return (
-      <div className="flex min-h-48 items-center justify-center rounded-xl border border-dashed border-line bg-slate-50 px-5 text-center text-sm text-muted" role="status">
+      <div className="flex min-h-48 items-center justify-center rounded-xl border border-dashed border-line bg-surface px-5 text-center text-sm text-muted" role="status">
         当前快照没有可用的因子归因数据。
       </div>
     );
@@ -90,7 +90,7 @@ export function FactorContributionChart({ items }: { items: Contribution[] }) {
   return (
     <div>
       <div className="h-[300px] w-full" ref={chartRef} role="img" aria-label="相对中位数超额贡献双向条形图" />
-      <p className="mt-2 text-[11px] text-muted">正值高于截面中位数，红色表示正贡献；负值低于中位数，绿色表示负贡献。悬停查看原始值、分位与绝对加权分。</p>
+      <p className="mt-2 text-xs text-muted">正值高于截面中位数，红色表示正贡献；负值低于中位数，绿色表示负贡献。悬停查看原始值、分位与绝对加权分。</p>
     </div>
   );
 }

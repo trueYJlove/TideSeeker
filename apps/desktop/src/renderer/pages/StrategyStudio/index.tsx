@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, ChevronRight, Copy, FilePlus2, Play, Plus, RefreshCw, Save, Search, ShieldAlert, ShieldCheck, Trash2, X } from 'lucide-react';
+import { Check, ChevronRight, Copy, Play, Plus, RefreshCw, Save, Search, ShieldAlert, ShieldCheck, Trash2, X } from 'lucide-react';
 import type { components } from '../../../shared/api-types';
 import type { ApiError } from '../../../shared/ipc-contract';
 import { ErrorBanner } from '../../components/ErrorBanner';
@@ -166,7 +166,7 @@ function StrategyListItem({
 }) {
   return (
     <button
-      className={'w-full rounded-xl border px-3 py-3 text-left transition-colors ' + (selected ? 'border-tide/30 bg-tide-soft/70' : 'border-transparent hover:border-line hover:bg-slate-50')}
+      className={'w-full rounded-xl border px-3 py-3 text-left transition-colors ' + (selected ? 'border-tide/30 bg-tide-soft/70' : 'border-transparent hover:border-line hover:bg-surface')}
       type="button"
       aria-current={selected ? 'true' : undefined}
       onClick={onSelect}
@@ -176,13 +176,13 @@ function StrategyListItem({
         {selected && <ChevronRight size={15} className="shrink-0 text-tide" aria-hidden="true" />}
       </span>
       <span className="mt-2 flex flex-wrap items-center gap-1.5">
-        <span className={'rounded-full px-2 py-0.5 text-[10px] font-semibold ' + (strategy.is_builtin ? 'bg-slate-100 text-slate-600' : 'bg-sky-50 text-sky-800')}>
+        <span className={'rounded-md px-2 py-0.5 text-xs font-medium ' + (strategy.is_builtin ? 'bg-surface-raised text-secondary' : 'bg-sky-50 text-sky-800')}>
           {strategy.is_builtin ? '内置只读' : '自定义'}
         </span>
-        <span className={'rounded-full px-2 py-0.5 text-[10px] font-semibold ' + (strategy.is_active ? 'bg-emerald-50 text-fall' : 'bg-amber-50 text-warning')}>
+        <span className={'rounded-md px-2 py-0.5 text-xs font-medium ' + (strategy.is_active ? 'bg-emerald-50 text-fall' : 'bg-amber-50 text-warning')}>
           {strategy.is_active ? '已启用' : '已停用'}
         </span>
-        <span className="text-[10px] text-muted">v{strategy.version}</span>
+        <span className="text-xs text-muted">v{strategy.version}</span>
       </span>
     </button>
   );
@@ -232,12 +232,12 @@ function StructuredEditor({
             <h3 className="text-sm font-semibold text-ink" id="route-title">五态路由映射</h3>
             <p className="mt-1 text-xs text-muted">每个确认状态映射到一个子策略。</p>
           </div>
-          <span className="rounded-full bg-slate-50 px-2.5 py-1 text-[10px] font-semibold text-muted">由引擎配置驱动</span>
+          <span className="rounded-md bg-surface px-2 py-0.5 text-xs font-semibold text-muted">由引擎配置驱动</span>
         </div>
         <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {REGIMES.map((regime) => (
             <label className="field-label" key={regime.key}>
-              {regime.label}<span className="font-mono text-[10px] text-muted">{regime.key}</span>
+              {regime.label}<span className="font-mono text-xs text-muted">{regime.key}</span>
               <select
                 aria-label={'五态路由 ' + regime.key}
                 className="field-input"
@@ -269,9 +269,9 @@ function StructuredEditor({
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <h4 className="text-sm font-semibold text-ink">{key}</h4>
-                  <p className="mt-1 text-[11px] text-muted">五态路由所引用的评分分支。</p>
+                  <p className="mt-1 text-xs text-muted">五态路由所引用的评分分支。</p>
                 </div>
-                {subStrategy.top_k === 0 && <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[10px] font-semibold text-slate-700">空仓模式</span>}
+                {subStrategy.top_k === 0 && <span className="rounded-md bg-surface-raised px-2 py-0.5 text-xs font-semibold text-secondary">空仓模式</span>}
               </div>
               <div className="mt-4 grid gap-4 md:grid-cols-[160px_minmax(0,1fr)]">
                 <label className="field-label">目标入选数（top_k）
@@ -294,7 +294,7 @@ function StructuredEditor({
                   />
                 </label>
                 {subStrategy.top_k === 0 ? (
-                  <div className="flex min-h-16 items-center rounded-xl bg-slate-50 px-4 text-xs text-muted">
+                  <div className="flex min-h-16 items-center rounded-xl bg-surface px-4 text-xs text-muted">
                     当前分支锁定为空仓，因子列表已清空且不参与权重和校验。
                   </div>
                 ) : (
@@ -305,14 +305,14 @@ function StructuredEditor({
                         权重和 {weightTotal.toFixed(4)} {balanced ? '· 已满足 1.0000' : '· 目标 1.0000'}
                       </span>
                     </div>
-                    {rows.length === 0 && <p className="mb-3 rounded-lg bg-slate-50 px-3 py-2 text-xs text-muted">尚未添加因子。添加后请检查权重和与方向。</p>}
+                    {rows.length === 0 && <p className="mb-3 rounded-lg bg-surface px-3 py-2 text-xs text-muted">尚未添加因子。添加后请检查权重和与方向。</p>}
                     <div className="space-y-3">
                       {rows.map((factor, index) => {
                         const factorMeta = factors.find((item) => item.id === factor.id);
                         const directionValue = factor.direction ?? factorMeta?.default_direction ?? '';
                         const directionRequired = factorMeta?.default_direction === null;
                         return (
-                          <div className="rounded-xl border border-line/80 bg-slate-50/70 p-3" key={key + '-' + String(index)}>
+                          <div className="rounded-xl border border-line/80 bg-surface p-3" key={key + '-' + String(index)}>
                             <div className="grid min-w-0 gap-3 md:grid-cols-[minmax(0,1fr)_112px_130px_36px]">
                               <label className="field-label min-w-0">因子
                                 <select
@@ -392,7 +392,7 @@ function StructuredEditor({
                               </button>
                             </div>
                             {factorMeta && (
-                              <p className="mt-2 text-[10px] leading-4 text-muted">
+                              <p className="mt-2 text-xs leading-4 text-muted">
                                 {factorMeta.display_name} · {factorMeta.category} · 回看 {factorMeta.lookback_days} 日
                                 {factorMeta.requires_fundamental ? ' · 需要财报数据' : ''}
                                 {directionRequired && !directionValue ? ' · 请选择升序或降序' : ''}
@@ -432,7 +432,7 @@ function StructuredEditor({
             <p className="mt-1 text-xs text-muted">可用字段、运算符、单位与板块选项由本地引擎提供。</p>
           </div>
           <button
-            className="button-secondary !min-h-9 !px-3"
+            className="button-secondary button-sm"
             type="button"
             onClick={() => {
               if (fields.length === 0) return;
@@ -456,7 +456,7 @@ function StructuredEditor({
           </div>
         )}
         {filters.length === 0 ? (
-          <div className="mt-4 rounded-xl border border-dashed border-line bg-slate-50 px-4 py-6 text-center text-xs text-muted">尚未设置股票池过滤条件。</div>
+          <div className="mt-4 rounded-xl border border-dashed border-line bg-surface px-4 py-6 text-center text-xs text-muted">尚未设置股票池过滤条件。</div>
         ) : (
           <div className="mt-4 space-y-3">
             {filters.map((filter, index) => {
@@ -465,7 +465,7 @@ function StructuredEditor({
               const unit = schema.units[filter.field];
               const listOperator = filter.op === 'in' || filter.op === 'not_in';
               return (
-                <div className="rounded-xl border border-line/80 bg-slate-50/60 p-3" key={filter.field + '-' + String(index)}>
+                <div className="rounded-xl border border-line/80 bg-surface p-3" key={filter.field + '-' + String(index)}>
                   <div className="grid min-w-0 gap-3 lg:grid-cols-[minmax(145px,1fr)_150px_minmax(150px,1fr)_36px]">
                     <label className="field-label min-w-0">字段
                       <select
@@ -565,7 +565,7 @@ function StructuredEditor({
                     </button>
                   </div>
                   {filter.field === 'industry_l1' && (
-                    <p className="mt-2 text-[10px] leading-4 text-muted">行业分类基于当前最新参考表，长周期历史回测可能存在轻微行业归属偏移。</p>
+                    <p className="mt-2 text-xs leading-4 text-muted">行业分类基于当前最新参考表，长周期历史回测可能存在轻微行业归属偏移。</p>
                   )}
                 </div>
               );
@@ -884,13 +884,10 @@ export function StrategyStudioPage({
     <div className="space-y-6">
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <div className="mb-2 flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.16em] text-tide">
-            <FilePlus2 size={14} aria-hidden="true" />本地模型配置
-          </div>
           <h1 className="page-title">策略工坊</h1>
           <p className="mt-2 max-w-3xl text-sm leading-6 text-muted">通过声明式配置定义五态路由、选股因子与股票池规则。所有内容由本地引擎校验，不执行脚本。</p>
         </div>
-        <span className={'rounded-full px-3 py-1.5 text-[11px] font-semibold ' + (ready ? 'bg-emerald-50 text-fall' : 'bg-amber-50 text-warning')} role="status">
+        <span className={'rounded-md px-2.5 py-1 text-xs font-medium ' + (ready ? 'bg-emerald-50 text-fall' : 'bg-amber-50 text-warning')} role="status">
           {ready ? '本地引擎就绪' : '等待本地引擎'}
         </span>
       </header>
@@ -910,7 +907,7 @@ export function StrategyStudioPage({
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <h2 className="text-sm font-semibold text-ink" id="strategy-list-title">策略列表</h2>
-                  <p className="mt-1 text-[11px] text-muted">{strategyItems.length} 条本地策略</p>
+                  <p className="mt-1 text-xs text-muted">{strategyItems.length} 条本地策略</p>
                 </div>
                 <button className="button-primary !min-h-9 !px-3" type="button" onClick={() => openCreateDialog(false)} disabled={!ready || Boolean(busy)}>
                   <Plus size={14} aria-hidden="true" />新建策略
@@ -918,13 +915,13 @@ export function StrategyStudioPage({
               </div>
               <label className="relative mt-4 block">
                 <span className="sr-only">搜索策略</span>
-                <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" aria-hidden="true" />
+                <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" aria-hidden="true" />
                 <input className="field-input !min-h-10 pl-9" aria-label="搜索策略" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="按策略 ID 搜索" disabled={!ready} />
               </label>
               {listBusy ? (
                 <p className="px-3 py-8 text-center text-xs text-muted" role="status">正在读取策略列表…</p>
               ) : strategyItems.length === 0 ? (
-                <div className="mt-4 rounded-xl border border-dashed border-line bg-slate-50 px-4 py-8 text-center">
+                <div className="mt-4 rounded-xl border border-dashed border-line bg-surface px-4 py-8 text-center">
                   <ShieldCheck size={22} className="mx-auto text-tide" aria-hidden="true" />
                   <p className="mt-3 text-sm font-semibold text-ink">还没有本地策略</p>
                   <p className="mt-1 text-xs leading-5 text-muted">创建策略时可从内置模板开始。</p>
@@ -958,32 +955,32 @@ export function StrategyStudioPage({
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
                           <h2 className="break-all text-lg font-semibold tracking-tight text-ink" id="strategy-workspace-title">{metadata.id}</h2>
-                          <span className="rounded-full bg-slate-100 px-2 py-1 text-[10px] font-semibold text-slate-600">v{metadata.version}</span>
-                          <span className={'rounded-full px-2 py-1 text-[10px] font-semibold ' + (isBuiltin ? 'bg-slate-100 text-slate-600' : 'bg-sky-50 text-sky-800')}>{isBuiltin ? '内置只读' : '自定义'}</span>
-                          <span className={'rounded-full px-2 py-1 text-[10px] font-semibold ' + (metadata.is_active ? 'bg-emerald-50 text-fall' : 'bg-amber-50 text-warning')}>{metadata.is_active ? '已启用' : '已停用'}</span>
+                          <span className="rounded-md bg-surface-raised px-2 py-0.5 text-xs font-semibold text-secondary">v{metadata.version}</span>
+                          <span className={'rounded-md px-2 py-0.5 text-xs font-medium ' + (isBuiltin ? 'bg-surface-raised text-secondary' : 'bg-sky-50 text-sky-800')}>{isBuiltin ? '内置只读' : '自定义'}</span>
+                          <span className={'rounded-md px-2 py-0.5 text-xs font-medium ' + (metadata.is_active ? 'bg-emerald-50 text-fall' : 'bg-amber-50 text-warning')}>{metadata.is_active ? '已启用' : '已停用'}</span>
                         </div>
-                        <p className="mt-1 text-[11px] text-muted">内容指纹 {metadata.content_hash.slice(0, 12)}{metadata.updated_at ? ' · 更新于 ' + metadata.updated_at : ''}</p>
+                        <p className="mt-1 text-xs text-muted">内容指纹 {metadata.content_hash.slice(0, 12)}{metadata.updated_at ? ' · 更新于 ' + metadata.updated_at : ''}</p>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
-                        <button className="button-secondary !min-h-9 !px-3" type="button" onClick={() => void validateCurrent()} disabled={!ready || Boolean(busy)}>
+                        <button className="button-secondary button-sm" type="button" onClick={() => void validateCurrent()} disabled={!ready || Boolean(busy)}>
                           <RefreshCw size={14} aria-hidden="true" />校验配置
                         </button>
-                        <button className="button-secondary !min-h-9 !px-3" type="button" onClick={() => openCreateDialog(true)} disabled={!ready || Boolean(busy)}>
+                        <button className="button-secondary button-sm" type="button" onClick={() => openCreateDialog(true)} disabled={!ready || Boolean(busy)}>
                           <Copy size={14} aria-hidden="true" />复制为自定义策略
                         </button>
                         <button className="button-primary !min-h-9 !px-3" type="button" onClick={() => void saveStrategy()} disabled={!ready || isBuiltin || !hasDraft || Boolean(busy)}>
                           <Save size={14} aria-hidden="true" />保存变更
                         </button>
-                        <button className="button-secondary !min-h-9 !px-3" type="button" onClick={() => void toggleStrategy()} disabled={!ready || isBuiltin || hasDraft || Boolean(busy)}>
+                        <button className="button-secondary button-sm" type="button" onClick={() => void toggleStrategy()} disabled={!ready || isBuiltin || hasDraft || Boolean(busy)}>
                           {metadata.is_active ? '停用策略' : '启用策略'}
                         </button>
-                        <button className="button-secondary !min-h-9 !px-3" type="button" onClick={goToBacktest} disabled={!ready || !metadata.is_active || Boolean(busy)}>
+                        <button className="button-secondary button-sm" type="button" onClick={goToBacktest} disabled={!ready || !metadata.is_active || Boolean(busy)}>
                           <Play size={14} aria-hidden="true" />去回测实验室验证
                         </button>
                       </div>
                     </div>
                     {isBuiltin && (
-                      <p className="mt-3 flex items-start gap-2 rounded-xl bg-slate-50 px-3 py-2.5 text-xs leading-5 text-slate-700" role="note">
+                      <p className="mt-3 flex items-start gap-2 rounded-xl bg-surface px-3 py-2.5 text-xs leading-5 text-secondary" role="note">
                         <ShieldAlert size={15} className="mt-0.5 shrink-0 text-tide" aria-hidden="true" />
                         <span>内置策略受保护，请先复制为自定义策略后再编辑。</span>
                       </p>
@@ -994,7 +991,7 @@ export function StrategyStudioPage({
                     {hasDraft && (
                       <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-950" role="status">有未保存草稿。离开本页或关闭窗口时会先提醒。</p>
                     )}
-                    {hasDraft && !isBuiltin && <p className="mt-2 text-[10px] text-muted">若继续前往回测并确认离开，回测将读取已保存配置。</p>}
+                    {hasDraft && !isBuiltin && <p className="mt-2 text-xs text-muted">若继续前往回测并确认离开，回测将读取已保存配置。</p>}
                   </section>
 
                   <ValidationIssues issues={validationIssues} invalid={validationInvalid} />
@@ -1007,9 +1004,9 @@ export function StrategyStudioPage({
                   <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-white px-4 py-3">
                     <div>
                       <h3 className="text-xs font-semibold text-ink">配置编辑器</h3>
-                      <p className="mt-1 text-[10px] text-muted">结构化视图和 YAML 源码都通过本地引擎进行校验。</p>
+                      <p className="mt-1 text-xs text-muted">结构化视图和 YAML 源码都通过本地引擎进行校验。</p>
                     </div>
-                    <button className="button-secondary !min-h-9 !px-3" type="button" onClick={() => void switchView()} disabled={!ready || Boolean(busy)}>
+                    <button className="button-secondary button-sm" type="button" onClick={() => void switchView()} disabled={!ready || Boolean(busy)}>
                       {viewMode === 'structured' ? '切换到 YAML 源码' : '校验并返回结构化视图'}
                     </button>
                   </div>
@@ -1027,9 +1024,9 @@ export function StrategyStudioPage({
                       <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
                         <div>
                           <h3 className="text-sm font-semibold text-ink" id="yaml-title">YAML 源码</h3>
-                          <p className="mt-1 text-[11px] text-muted">粘贴或编辑声明式配置；保存与校验会交由本地引擎处理。</p>
+                          <p className="mt-1 text-xs text-muted">粘贴或编辑声明式配置；保存与校验会交由本地引擎处理。</p>
                         </div>
-                        <span className="rounded-full bg-slate-50 px-2.5 py-1 text-[10px] font-medium text-muted">只允许策略配置，不执行代码</span>
+                        <span className="rounded-md bg-surface px-2 py-0.5 text-xs font-medium text-muted">只允许策略配置，不执行代码</span>
                       </div>
                       <label className="sr-only" htmlFor="strategy-yaml-editor">策略 YAML 源码</label>
                       <textarea
@@ -1064,12 +1061,11 @@ export function StrategyStudioPage({
       </>
 
       {createOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-950/35 p-4" role="presentation">
-          <section className="my-auto w-full max-w-xl rounded-2xl border border-white/70 bg-white p-6 shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="create-strategy-title">
+        <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-ink/35 p-6" role="presentation">
+          <section className="my-auto w-full max-w-xl rounded-2xl border border-line bg-white p-6 shadow-panel" role="dialog" aria-modal="true" aria-labelledby="create-strategy-title">
             <div className="flex items-start justify-between gap-4">
               <div>
-                <p className="text-[10px] font-bold uppercase tracking-[0.15em] text-tide">{createMode === 'copy' ? '安全派生' : '本地配置'}</p>
-                <h2 className="mt-1 text-lg font-semibold text-ink" id="create-strategy-title">{createMode === 'copy' ? '复制为自定义策略' : '新建策略'}</h2>
+                <h2 className="text-lg font-semibold text-ink" id="create-strategy-title">{createMode === 'copy' ? '复制为自定义策略' : '新建策略'}</h2>
                 <p className="mt-1 text-xs leading-5 text-muted">新策略先经过本地引擎校验，再以独立 ID 保存。</p>
               </div>
               <button className="icon-button border border-line" type="button" aria-label="关闭新建策略" onClick={() => setCreateOpen(false)} disabled={busy === 'creating'}><X size={16} aria-hidden="true" /></button>
@@ -1088,7 +1084,7 @@ export function StrategyStudioPage({
                   disabled={!ready || busy === 'creating'}
                 />
               </label>
-              <p className="-mt-2 text-[10px] leading-4 text-muted">3–48 位，以小写字母开头；仅支持小写字母、数字和下划线。validate 为保留字。</p>
+              <p className="-mt-2 text-xs leading-4 text-muted">3–48 位，以小写字母开头；仅支持小写字母、数字和下划线。validate 为保留字。</p>
               <label className="field-label">初始化模板
                 <select
                   className="field-input"

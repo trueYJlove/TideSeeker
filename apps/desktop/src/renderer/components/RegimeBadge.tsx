@@ -13,10 +13,10 @@ export function regimeLabel(regime: string | null | undefined): string {
 
 export function RegimeBadge({ regime, size = 'sm' }: { regime: string | null | undefined; size?: 'sm' | 'lg' }) {
   if (!regime) return <span className="text-sm text-muted">暂无状态</span>;
-  const item = REGIME_LABELS[regime] ?? { label: regime, className: 'bg-slate-100 text-slate-700 ring-slate-200' };
+  const item = REGIME_LABELS[regime] ?? { label: regime, className: 'bg-surface-raised text-secondary ring-line' };
   return (
-    <span className={`inline-flex items-center rounded-full font-semibold ring-1 ring-inset ${size === 'lg' ? 'gap-2 px-5 py-2.5 text-base' : 'gap-2 px-3 py-1 text-xs'} ${item.className}`}>
-      <span className={`${size === 'lg' ? 'size-2.5' : 'size-1.5'} rounded-full bg-current`} aria-hidden="true" />
+    <span className={`inline-flex items-center rounded-md font-medium ring-1 ring-inset ${size === 'lg' ? 'gap-2 px-3 py-1.5 text-sm' : 'gap-1.5 px-2 py-0.5 text-xs'} ${item.className}`}>
+      <span className={`${size === 'lg' ? 'size-2' : 'size-1.5'} rounded-full bg-current`} aria-hidden="true" />
       {item.label}
     </span>
   );
