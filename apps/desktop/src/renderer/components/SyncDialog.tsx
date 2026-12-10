@@ -32,14 +32,14 @@ export function SyncDialog({
 
   return (
     <div
-      className="fixed inset-0 z-40 flex items-center justify-center bg-ink/35 p-6"
+      className="fixed inset-0 z-40 flex items-center justify-center bg-black/45 p-6 backdrop-blur-[2px]"
       role="presentation"
       onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}
     >
-      <section className="w-full max-w-xl rounded-2xl border border-line bg-white p-6 shadow-panel" role="dialog" aria-modal="true" aria-labelledby="sync-title">
+      <section className="w-full max-w-xl rounded-2xl border border-line bg-panel p-6 shadow-panel" role="dialog" aria-modal="true" aria-labelledby="sync-title">
         <div className="flex items-start justify-between gap-4">
           <div className="flex items-start gap-3">
-            <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-tide-soft text-tide">
+            <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-tide-soft text-tide-ink">
               <ArrowDownToLine size={18} strokeWidth={1.5} aria-hidden="true" />
             </div>
             <div>

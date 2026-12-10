@@ -79,7 +79,7 @@ function validationPath(issue: ValidationIssue): string {
 function ValidationIssues({ issues, invalid = false }: { issues: ValidationIssue[]; invalid?: boolean }) {
   if (!invalid && issues.length === 0) return null;
   return (
-    <section className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-950" role="alert" aria-live="assertive">
+    <section className="rounded-xl border border-rise/30 bg-rise-soft px-4 py-3 text-xs text-ink" role="alert" aria-live="assertive">
       <h3 className="font-semibold">配置未通过校验</h3>
       {issues.length === 0 ? (
         <p className="mt-1">引擎未返回具体字段错误，请检查配置后重试。</p>
@@ -87,7 +87,7 @@ function ValidationIssues({ issues, invalid = false }: { issues: ValidationIssue
         <ul className="mt-2 space-y-1.5">
           {issues.map((issue, index) => (
             <li className="break-words" key={validationPath(issue) + issue.code + String(index)}>
-              <code className="rounded bg-rose-100 px-1 py-0.5">{validationPath(issue)}</code>
+              <code className="rounded bg-rise-soft px-1 py-0.5">{validationPath(issue)}</code>
               <span className="ml-2 font-semibold">{issue.code}</span>
               <span className="ml-2">{issue.message}</span>
             </li>
@@ -176,10 +176,10 @@ function StrategyListItem({
         {selected && <ChevronRight size={15} className="shrink-0 text-tide" aria-hidden="true" />}
       </span>
       <span className="mt-2 flex flex-wrap items-center gap-1.5">
-        <span className={'rounded-md px-2 py-0.5 text-xs font-medium ' + (strategy.is_builtin ? 'bg-surface-raised text-secondary' : 'bg-sky-50 text-sky-800')}>
+        <span className={'rounded-md px-2 py-0.5 text-xs font-medium ' + (strategy.is_builtin ? 'bg-surface-raised text-secondary' : 'bg-tide-soft text-tide-ink')}>
           {strategy.is_builtin ? '内置只读' : '自定义'}
         </span>
-        <span className={'rounded-md px-2 py-0.5 text-xs font-medium ' + (strategy.is_active ? 'bg-emerald-50 text-fall' : 'bg-amber-50 text-warning')}>
+        <span className={'rounded-md px-2 py-0.5 text-xs font-medium ' + (strategy.is_active ? 'bg-fall-soft text-fall' : 'bg-warning-soft text-warning')}>
           {strategy.is_active ? '已启用' : '已停用'}
         </span>
         <span className="text-xs text-muted">v{strategy.version}</span>
@@ -226,7 +226,7 @@ function StructuredEditor({
 
   return (
     <div className="space-y-5">
-      <section className="rounded-2xl border border-line bg-white p-5" aria-labelledby="route-title">
+      <section className="rounded-2xl border border-line bg-panel p-5" aria-labelledby="route-title">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h3 className="text-sm font-semibold text-ink" id="route-title">五态路由映射</h3>
@@ -259,13 +259,13 @@ function StructuredEditor({
           <p className="mt-1 text-xs text-muted">因子、方向与权重来自本地引擎返回的目录。</p>
         </div>
         {subStrategies.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-line bg-white px-4 py-8 text-center text-sm text-muted">当前配置没有子策略。</div>
+          <div className="rounded-xl border border-dashed border-line bg-panel px-4 py-8 text-center text-sm text-muted">当前配置没有子策略。</div>
         ) : subStrategies.map(([key, subStrategy]) => {
           const rows = subStrategy.factors ?? [];
           const weightTotal = rows.reduce((total, factor) => total + factor.weight, 0);
           const balanced = Math.abs(weightTotal - 1) <= 1e-6;
           return (
-            <article className="rounded-2xl border border-line bg-white p-5" key={key}>
+            <article className="rounded-2xl border border-line bg-panel p-5" key={key}>
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <h4 className="text-sm font-semibold text-ink">{key}</h4>
@@ -379,7 +379,7 @@ function StructuredEditor({
                                 </select>
                               </label>
                               <button
-                                className="icon-button self-end border border-line bg-white"
+                                className="icon-button self-end border border-line bg-panel"
                                 type="button"
                                 aria-label={'删除因子 ' + key + ' ' + String(index + 1)}
                                 onClick={() => updateSubStrategy(key, (current) => ({
@@ -425,7 +425,7 @@ function StructuredEditor({
         })}
       </section>
 
-      <section className="rounded-2xl border border-line bg-white p-5" aria-labelledby="universe-title">
+      <section className="rounded-2xl border border-line bg-panel p-5" aria-labelledby="universe-title">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h3 className="text-sm font-semibold text-ink" id="universe-title">股票池过滤</h3>
@@ -447,7 +447,7 @@ function StructuredEditor({
           </button>
         </div>
         {(missingStFilter || missingSuspensionFilter) && (
-          <div className="mt-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-950" role="alert">
+          <div className="mt-4 rounded-xl border border-warning/30 bg-warning-soft px-4 py-3 text-xs leading-5 text-ink" role="alert">
             <p className="font-semibold">股票池安全条件已移除，请确认筛选范围。</p>
             <ul className="mt-1 list-inside list-disc">
               {missingStFilter && <li>缺少 is_st = false，可能纳入 ST 股票。</li>}
@@ -552,7 +552,7 @@ function StructuredEditor({
                       )}
                     </label>
                     <button
-                      className="icon-button self-end border border-line bg-white"
+                      className="icon-button self-end border border-line bg-panel"
                       type="button"
                       aria-label={'删除过滤条件 ' + String(index + 1)}
                       onClick={() => onConfigChange((current) => ({
@@ -887,15 +887,15 @@ export function StrategyStudioPage({
           <h1 className="page-title">策略工坊</h1>
           <p className="mt-2 max-w-3xl text-sm leading-6 text-muted">通过声明式配置定义五态路由、选股因子与股票池规则。所有内容由本地引擎校验，不执行脚本。</p>
         </div>
-        <span className={'rounded-md px-2.5 py-1 text-xs font-medium ' + (ready ? 'bg-emerald-50 text-fall' : 'bg-amber-50 text-warning')} role="status">
+        <span className={'rounded-md px-2.5 py-1 text-xs font-medium ' + (ready ? 'bg-fall-soft text-fall' : 'bg-warning-soft text-warning')} role="status">
           {ready ? '本地引擎就绪' : '等待本地引擎'}
         </span>
       </header>
 
-      {statusMessage && <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-950" role="status"><Check size={14} className="mr-2 inline" aria-hidden="true" />{statusMessage}</p>}
+      {statusMessage && <p className="rounded-xl border border-fall/30 bg-fall-soft px-4 py-3 text-xs font-medium text-ink" role="status"><Check size={14} className="mr-2 inline" aria-hidden="true" />{statusMessage}</p>}
 
       {!ready && (
-        <section className="rounded-2xl border border-line bg-white px-6 py-5 text-center" role="status">
+        <section className="rounded-2xl border border-line bg-panel px-6 py-5 text-center" role="status">
           <h2 className="text-sm font-semibold text-ink">策略配置暂不可用</h2>
           <p className="mt-2 text-xs text-muted">本地引擎就绪后，策略查询、校验和保存操作会自动开放。</p>
         </section>
@@ -903,7 +903,7 @@ export function StrategyStudioPage({
       <>
           {listError && <ErrorBanner error={listError} />}
           <div className="grid min-w-0 items-start gap-5 xl:grid-cols-[300px_minmax(0,1fr)]">
-            <aside className="min-w-0 rounded-2xl border border-line bg-white p-4" aria-labelledby="strategy-list-title">
+            <aside className="min-w-0 rounded-2xl border border-line bg-panel p-4" aria-labelledby="strategy-list-title">
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <h2 className="text-sm font-semibold text-ink" id="strategy-list-title">策略列表</h2>
@@ -940,24 +940,24 @@ export function StrategyStudioPage({
 
             <section className="min-w-0 space-y-4" aria-labelledby="strategy-workspace-title">
               {!selectedId ? (
-                <div className="rounded-2xl border border-dashed border-line bg-white px-6 py-16 text-center">
+                <div className="rounded-2xl border border-dashed border-line bg-panel px-6 py-16 text-center">
                   <h2 className="text-sm font-semibold text-ink">选择一条策略开始编辑</h2>
                   <p className="mt-2 text-xs text-muted">也可以从左侧创建自定义策略。</p>
                 </div>
               ) : detail.isLoading ? (
-                <div className="rounded-2xl border border-line bg-white px-6 py-12 text-center text-sm text-muted" role="status">正在读取策略详情…</div>
+                <div className="rounded-2xl border border-line bg-panel px-6 py-12 text-center text-sm text-muted" role="status">正在读取策略详情…</div>
               ) : detailError ? (
                 <div className="space-y-3"><ErrorBanner error={detailError} /><button className="button-secondary" type="button" onClick={() => void detail.refetch()}>重新读取详情</button></div>
               ) : currentDetail && metadata ? (
                 <>
-                  <section className="rounded-2xl border border-line bg-white p-4" aria-labelledby="strategy-workspace-title">
+                  <section className="rounded-2xl border border-line bg-panel p-4" aria-labelledby="strategy-workspace-title">
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
                           <h2 className="break-all text-lg font-semibold tracking-tight text-ink" id="strategy-workspace-title">{metadata.id}</h2>
                           <span className="rounded-md bg-surface-raised px-2 py-0.5 text-xs font-semibold text-secondary">v{metadata.version}</span>
-                          <span className={'rounded-md px-2 py-0.5 text-xs font-medium ' + (isBuiltin ? 'bg-surface-raised text-secondary' : 'bg-sky-50 text-sky-800')}>{isBuiltin ? '内置只读' : '自定义'}</span>
-                          <span className={'rounded-md px-2 py-0.5 text-xs font-medium ' + (metadata.is_active ? 'bg-emerald-50 text-fall' : 'bg-amber-50 text-warning')}>{metadata.is_active ? '已启用' : '已停用'}</span>
+                          <span className={'rounded-md px-2 py-0.5 text-xs font-medium ' + (isBuiltin ? 'bg-surface-raised text-secondary' : 'bg-tide-soft text-tide-ink')}>{isBuiltin ? '内置只读' : '自定义'}</span>
+                          <span className={'rounded-md px-2 py-0.5 text-xs font-medium ' + (metadata.is_active ? 'bg-fall-soft text-fall' : 'bg-warning-soft text-warning')}>{metadata.is_active ? '已启用' : '已停用'}</span>
                         </div>
                         <p className="mt-1 text-xs text-muted">内容指纹 {metadata.content_hash.slice(0, 12)}{metadata.updated_at ? ' · 更新于 ' + metadata.updated_at : ''}</p>
                       </div>
@@ -986,22 +986,22 @@ export function StrategyStudioPage({
                       </p>
                     )}
                     {!isBuiltin && !metadata.is_active && (
-                      <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2.5 text-xs text-amber-950" role="note">该策略已停用，不能发起新的回测；启用后可继续验证。</p>
+                      <p className="mt-3 rounded-xl bg-warning-soft px-3 py-2.5 text-xs text-ink" role="note">该策略已停用，不能发起新的回测；启用后可继续验证。</p>
                     )}
                     {hasDraft && (
-                      <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-950" role="status">有未保存草稿。离开本页或关闭窗口时会先提醒。</p>
+                      <p className="mt-3 rounded-xl border border-warning/30 bg-warning-soft px-3 py-2.5 text-xs text-ink" role="status">有未保存草稿。离开本页或关闭窗口时会先提醒。</p>
                     )}
                     {hasDraft && !isBuiltin && <p className="mt-2 text-xs text-muted">若继续前往回测并确认离开，回测将读取已保存配置。</p>}
                   </section>
 
                   <ValidationIssues issues={validationIssues} invalid={validationInvalid} />
                   {yamlOverwriteNotice && (
-                    <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-950" role="note">
+                    <p className="rounded-xl border border-warning/30 bg-warning-soft px-4 py-3 text-xs text-ink" role="note">
                       结构化视图保存会使用引擎规范化 YAML，原手写注释可能被覆盖。
                     </p>
                   )}
                   {operationError && <ValidationErrorBanner error={operationError} />}
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-white px-4 py-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-panel px-4 py-3">
                     <div>
                       <h3 className="text-xs font-semibold text-ink">配置编辑器</h3>
                       <p className="mt-1 text-xs text-muted">结构化视图和 YAML 源码都通过本地引擎进行校验。</p>
@@ -1020,7 +1020,7 @@ export function StrategyStudioPage({
                       onConfigChange={updateConfig}
                     />
                   ) : viewMode === 'yaml' ? (
-                    <section className="rounded-2xl border border-line bg-white p-4" aria-labelledby="yaml-title">
+                    <section className="rounded-2xl border border-line bg-panel p-4" aria-labelledby="yaml-title">
                       <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
                         <div>
                           <h3 className="text-sm font-semibold text-ink" id="yaml-title">YAML 源码</h3>
@@ -1047,11 +1047,11 @@ export function StrategyStudioPage({
                       />
                     </section>
                   ) : (
-                    <div className="rounded-2xl border border-line bg-white px-6 py-12 text-center text-sm text-muted" role="status">等待策略配置…</div>
+                    <div className="rounded-2xl border border-line bg-panel px-6 py-12 text-center text-sm text-muted" role="status">等待策略配置…</div>
                   )}
                 </>
               ) : (
-                <div className="rounded-2xl border border-dashed border-line bg-white px-6 py-16 text-center">
+                <div className="rounded-2xl border border-dashed border-line bg-panel px-6 py-16 text-center">
                   <h2 className="text-sm font-semibold text-ink">选择一条策略开始编辑</h2>
                   <p className="mt-2 text-xs text-muted">策略详情会由本地引擎按需读取。</p>
                 </div>
@@ -1061,8 +1061,8 @@ export function StrategyStudioPage({
       </>
 
       {createOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-ink/35 p-6" role="presentation">
-          <section className="my-auto w-full max-w-xl rounded-2xl border border-line bg-white p-6 shadow-panel" role="dialog" aria-modal="true" aria-labelledby="create-strategy-title">
+        <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/45 p-6" role="presentation">
+          <section className="my-auto w-full max-w-xl rounded-2xl border border-line bg-panel p-6 shadow-panel" role="dialog" aria-modal="true" aria-labelledby="create-strategy-title">
             <div className="flex items-start justify-between gap-4">
               <div>
                 <h2 className="text-lg font-semibold text-ink" id="create-strategy-title">{createMode === 'copy' ? '复制为自定义策略' : '新建策略'}</h2>

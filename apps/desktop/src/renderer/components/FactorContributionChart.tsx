@@ -2,7 +2,8 @@ import { useMemo } from 'react';
 import type { EChartsOption } from 'echarts';
 import type { components } from '../../shared/api-types';
 import { formatNullableNumber } from '../../shared/formatters';
-import { escapeHtml } from '../lib/chart-theme';
+import { escapeHtml, getChartPalette } from '../lib/chart-theme';
+import { useTheme } from '../lib/theme';
 import { useECharts } from '../lib/useECharts';
 
 type Contribution = components['schemas']['FactorContributionItem'];
@@ -12,6 +13,8 @@ function finiteNumber(value: number | null | undefined): number | null {
 }
 
 export function FactorContributionChart({ items }: { items: Contribution[] }) {
+  const { resolved } = useTheme();
+  const palette = getChartPalette(resolved);
   const validItems = items.filter((item) => item.factor_id.trim().length > 0);
   const maxMagnitude = Math.max(
     0.01,
@@ -23,6 +26,9 @@ export function FactorContributionChart({ items }: { items: Contribution[] }) {
     tooltip: {
       trigger: 'axis',
       axisPointer: { type: 'shadow' },
+      backgroundColor: palette.tooltipBg,
+      borderColor: palette.tooltipBorder,
+      textStyle: { color: palette.tooltipText, fontSize: 12 },
       formatter: (input: unknown) => {
         const params = Array.isArray(input)
           ? input as Array<{ axisValue?: unknown; dataIndex?: unknown }>
@@ -45,26 +51,26 @@ export function FactorContributionChart({ items }: { items: Contribution[] }) {
       type: 'value',
       min: -maxMagnitude * 1.1,
       max: maxMagnitude * 1.1,
-      axisLabel: { color: '#66777c' },
-      splitLine: { lineStyle: { color: '#edf1ef' } },
+      axisLabel: { color: palette.axisLabel },
+      splitLine: { lineStyle: { color: palette.splitLine } },
     },
     yAxis: {
       type: 'category',
       data: validItems.map((item) => item.factor_id),
       inverse: true,
-      axisLabel: { color: '#405257', width: 128, overflow: 'truncate' },
-      axisLine: { lineStyle: { color: '#dce5e1' } },
+      axisLabel: { color: palette.axisLabelStrong, width: 128, overflow: 'truncate' },
+      axisLine: { lineStyle: { color: palette.axisLine } },
     },
     series: [{
       name: '相对中位数超额贡献',
       type: 'bar',
-      barMaxWidth: 24,
+      barMaxWidth: 20,
       data: validItems.map((item) => {
         const value = finiteNumber(item.excess_contribution);
         return {
           value,
           itemStyle: {
-            color: value === null ? '#aebbb8' : value >= 0 ? '#c2414b' : '#16815d',
+            color: value === null ? palette.neutral : value >= 0 ? palette.rise : palette.fall,
             borderRadius: value !== null && value < 0 ? [4, 0, 0, 4] : [0, 4, 4, 0],
           },
         };
@@ -72,11 +78,11 @@ export function FactorContributionChart({ items }: { items: Contribution[] }) {
       markLine: {
         silent: true,
         symbol: 'none',
-        lineStyle: { color: '#718187', type: 'dashed' },
+        lineStyle: { color: palette.zeroLine, type: 'dashed' },
         data: [{ xAxis: 0 }],
       },
     }],
-  }), [maxMagnitude, validItems]);
+  }), [maxMagnitude, palette, validItems]);
   const chartRef = useECharts(validItems.length > 0 ? chartOption : null);
 
   if (validItems.length === 0) {

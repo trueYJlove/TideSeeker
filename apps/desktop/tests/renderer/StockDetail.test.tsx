@@ -142,8 +142,8 @@ describe('StockDetail', () => {
     expect(option).toBeTruthy();
     const series = (option as { series: Array<{ data?: Array<{ value: number; itemStyle: { color: string } }> }> }).series[0];
     expect(series?.data?.map((item) => item.value)).toEqual([0.6, -0.3]);
-    expect(series?.data?.[0]?.itemStyle.color).toBe('#c2414b');
-    expect(series?.data?.[1]?.itemStyle.color).toBe('#16815d');
+    expect(series?.data?.[0]?.itemStyle.color).toBe('#c43842');
+    expect(series?.data?.[1]?.itemStyle.color).toBe('#167b59');
     const tooltip = (option as { tooltip: { formatter: (input: unknown) => string } }).tooltip;
     const tooltipText = tooltip.formatter([{ dataIndex: 0 }]);
     expect(tooltipText).toContain('momentum&lt;svg&gt;');

@@ -9,7 +9,8 @@ import { RegimeBadge, regimeLabel } from '../../components/RegimeBadge';
 import { ErrorBanner } from '../../components/ErrorBanner';
 import { ApiRequestError, requireApiData } from '../../lib/api-client';
 import { useECharts } from '../../lib/useECharts';
-import { escapeHtml } from '../../lib/chart-theme';
+import { escapeHtml, getChartPalette } from '../../lib/chart-theme';
+import { useTheme } from '../../lib/theme';
 import { useJobStore } from '../../lib/job-store';
 import type { JournalDraft, StockContext } from '../../lib/navigation';
 
@@ -39,6 +40,13 @@ const OBSERVATIONS: Array<{ key: keyof RegimeRecord; label: string; format: 'per
   { key: 'panic_drop_ratio', label: '急跌个股占比', format: 'percent' },
 ];
 
+const ACTION_PILLS: Array<{ value: CandidateAction | ''; label: string }> = [
+  { value: '', label: '无' },
+  { value: 'WATCH', label: '关注' },
+  { value: 'BOUGHT', label: '已买入' },
+  { value: 'SKIPPED', label: '跳过' },
+];
+
 const EMPTY_STRATEGIES: Strategy[] = [];
 const EMPTY_SNAPSHOTS: SnapshotSummary[] = [];
 
@@ -53,23 +61,65 @@ function pctChange(value: number | null): string {
 }
 
 function MetricTile({ label, value, note, tone }: { label: string; value: string; note?: string; tone?: string }) {
-  return <div className="rounded-xl border border-line bg-white/80 px-4 py-3"><div className="text-xs font-medium text-muted">{label}</div><div className={`mt-1.5 text-lg font-semibold tracking-tight ${tone ?? 'text-ink'}`}>{value}</div>{note && <div className="mt-0.5 text-xs text-muted">{note}</div>}</div>;
+  return (
+    <div className="bg-panel px-4 py-3">
+      <div className="text-xs font-medium text-muted">{label}</div>
+      <div className={`mt-1.5 font-mono text-lg font-semibold tracking-tight tabular-nums ${tone ?? 'text-ink'}`}>{value}</div>
+      {note && <div className="mt-0.5 text-xs text-muted">{note}</div>}
+    </div>
+  );
 }
 
 function StateObservationCard({ regime }: { regime: RegimeRecord | null }) {
   if (!regime) {
-    return <section className="flex min-h-[210px] flex-wrap items-center justify-between gap-6 rounded-2xl border border-dashed border-line bg-white p-6" aria-label="市场状态暂无数据"><div className="flex items-start gap-4"><div className="flex size-12 shrink-0 items-center justify-center rounded-2xl bg-tide-soft text-tide"><CalendarDays size={22} aria-hidden="true" /></div><div><div className="flex items-center gap-2"><h2 className="text-base font-semibold">暂无已确认的市场状态</h2><span className="rounded-full bg-amber-50 px-2 py-1 text-xs font-semibold text-warning">等待行情数据</span></div><p className="mt-2 max-w-xl text-sm leading-6 text-muted">请通过顶部栏的“增量同步”补齐本地行情与交易日历，再返回查看最新状态。也可以在生成候选清单时选择人工覆写视角。</p></div></div><div className="rounded-xl bg-surface px-4 py-3 text-xs text-muted"><div className="font-semibold text-ink">状态数据来源</div><div className="mt-1">本地确认态行情，不使用演示数据</div></div></section>;
+    return (
+      <section className="flex min-h-[190px] flex-wrap items-center justify-between gap-6 rounded-2xl border border-dashed border-line bg-panel p-6" aria-label="市场状态暂无数据">
+        <div className="flex items-start gap-4">
+          <div className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-tide-soft text-tide-ink">
+            <CalendarDays size={20} strokeWidth={1.5} aria-hidden="true" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="text-base font-semibold text-ink">暂无已确认的市场状态</h2>
+              <span className="rounded-md bg-warning-soft px-2 py-0.5 text-xs font-semibold text-warning">等待行情数据</span>
+            </div>
+            <p className="mt-2 max-w-xl text-sm leading-6 text-muted">
+              请通过顶部栏的“增量同步”补齐本地行情与交易日历，再返回查看最新状态。也可以在生成候选清单时选择人工覆写视角。
+            </p>
+          </div>
+        </div>
+        <div className="rounded-xl border border-line bg-surface px-4 py-3 text-xs text-muted">
+          <div className="font-semibold text-ink">状态数据来源</div>
+          <div className="mt-1">本地确认态行情，不使用演示数据</div>
+        </div>
+      </section>
+    );
   }
 
   return (
-    <section className="overflow-hidden rounded-2xl border border-line bg-white shadow-card" aria-labelledby="regime-card-title">
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-line bg-white px-6 py-5">
-        <div><h2 className="sr-only" id="regime-card-title">当前市场状态观测</h2><div className="flex flex-wrap items-center gap-3"><RegimeBadge regime={regime.confirmed_regime} size="lg" /><span className="text-xs text-muted">交易日 {regime.trade_date}</span></div></div>
+    <section className="overflow-hidden rounded-2xl border border-line bg-panel shadow-card" aria-labelledby="regime-card-title">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-line bg-panel px-5 py-4">
+        <div>
+          <h2 className="sr-only" id="regime-card-title">当前市场状态观测</h2>
+          <div className="flex flex-wrap items-center gap-3">
+            <RegimeBadge regime={regime.confirmed_regime} size="lg" />
+            <span className="font-mono text-xs tabular-nums text-muted">交易日 {regime.trade_date}</span>
+          </div>
+        </div>
         <div className="flex flex-wrap items-center gap-2">
-          <span className="rounded-md border border-line bg-surface px-2.5 py-1 text-xs text-muted">原始判断 <strong className="ml-1 font-medium text-ink">{regimeLabel(regime.raw_regime)}</strong></span>
-          <span className="rounded-md border border-line bg-surface px-2.5 py-1 text-xs text-muted">持续 <strong className="ml-1 font-mono font-medium tabular-nums text-ink">{formatNullableNumber(regime.days_in_regime, 0)}</strong> 日</span>
-          <span className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium ${regime.is_circuit_breaker ? 'bg-rose-50 text-rise' : 'bg-emerald-50 text-fall'}`}><ShieldCheck size={14} strokeWidth={1.5} aria-hidden="true" />{regime.is_circuit_breaker ? '熔断保护' : '未触发熔断'}</span>
-          <span className={`rounded-md px-2.5 py-1 text-xs font-medium tabular-nums ${regime.cooldown_remaining > 0 ? 'bg-amber-50 text-warning' : 'bg-surface-raised text-secondary'}`}>冷却倒计时 {formatNullableNumber(regime.cooldown_remaining, 0)} 日</span>
+          <span className="rounded-md border border-line bg-surface px-2.5 py-1 text-xs text-muted">
+            原始判断 <strong className="ml-1 font-medium text-ink">{regimeLabel(regime.raw_regime)}</strong>
+          </span>
+          <span className="rounded-md border border-line bg-surface px-2.5 py-1 text-xs text-muted">
+            持续 <strong className="ml-1 font-mono font-medium tabular-nums text-ink">{formatNullableNumber(regime.days_in_regime, 0)}</strong> 日
+          </span>
+          <span className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium ${regime.is_circuit_breaker ? 'bg-rise-soft text-rise' : 'bg-fall-soft text-fall'}`}>
+            <ShieldCheck size={14} strokeWidth={1.5} aria-hidden="true" />
+            {regime.is_circuit_breaker ? '熔断保护' : '未触发熔断'}
+          </span>
+          <span className={`rounded-md px-2.5 py-1 text-xs font-medium tabular-nums ${regime.cooldown_remaining > 0 ? 'bg-warning-soft text-warning' : 'bg-surface-raised text-secondary'}`}>
+            冷却倒计时 {formatNullableNumber(regime.cooldown_remaining, 0)} 日
+          </span>
         </div>
       </div>
       <div className="grid grid-cols-2 gap-px bg-line sm:grid-cols-3 xl:grid-cols-6">
@@ -79,25 +129,46 @@ function StateObservationCard({ regime }: { regime: RegimeRecord | null }) {
           const formatted = item.format === 'percent'
             ? formatPercent(numeric)
             : numeric === null ? '—' : `${formatNullableNumber(numeric, 2)}×`;
-          return <MetricTile label={item.label} value={formatted} tone={item.key === 'panic_drop_ratio' ? 'text-warning' : 'text-ink'} key={item.key} />;
+          return (
+            <MetricTile
+              label={item.label}
+              value={formatted}
+              tone={item.key === 'panic_drop_ratio' ? 'text-warning' : 'text-ink'}
+              key={item.key}
+            />
+          );
         })}
       </div>
     </section>
   );
 }
 
-function ContributionDrawer({ candidate, onClose, onUpdateCandidate }: {
+function ContributionDock({ candidate, onClose, onUpdateCandidate }: {
   candidate: Candidate;
   onClose: () => void;
   onUpdateCandidate: (patch: { user_action: CandidateAction | null; user_note: string | null }) => Promise<void>;
 }) {
+  const { resolved } = useTheme();
+  const palette = getChartPalette(resolved);
   const dialogRef = useRef<HTMLElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const [userAction, setUserAction] = useState<CandidateAction | ''>((candidate.user_action as CandidateAction | null) ?? '');
   const [userNote, setUserNote] = useState(candidate.user_note ?? '');
   const [savingAction, setSavingAction] = useState(false);
   const [actionError, setActionError] = useState<ApiError | null>(null);
-  const entries = useMemo(() => Object.entries(candidate.factor_breakdown).sort((left, right) => (finiteNumber(right[1].contribution) ?? 0) - (finiteNumber(left[1].contribution) ?? 0)), [candidate.factor_breakdown]);
+
+  useEffect(() => {
+    setUserAction((candidate.user_action as CandidateAction | null) ?? '');
+    setUserNote(candidate.user_note ?? '');
+    setActionError(null);
+  }, [candidate.ts_code, candidate.user_action, candidate.user_note]);
+
+  const entries = useMemo(
+    () => Object.entries(candidate.factor_breakdown).sort(
+      (left, right) => (finiteNumber(right[1].contribution) ?? 0) - (finiteNumber(left[1].contribution) ?? 0),
+    ),
+    [candidate.factor_breakdown],
+  );
   const contributions = entries.map(([, item]) => finiteNumber(item.contribution));
   const finiteContributions = contributions.filter((value): value is number => value !== null);
   const minValue = finiteContributions.length ? Math.min(0, ...finiteContributions) : -1;
@@ -105,24 +176,56 @@ function ContributionDrawer({ candidate, onClose, onUpdateCandidate }: {
   const padding = maxValue === minValue ? 1 : (maxValue - minValue) * 0.12;
   const chartOption = useMemo<EChartsOption>(() => ({
     animation: false,
-    grid: { left: 142, right: 22, top: 18, bottom: 22 },
-    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, formatter: (input: unknown) => {
-      const params = Array.isArray(input) ? input as Array<{ axisValue?: unknown; data?: unknown }> : [];
-      const first = params[0];
-      const amount = finiteNumber(first?.data);
-      return `${escapeHtml(first?.axisValue ?? '')}<br/>加权贡献：${formatNullableNumber(amount, 3)}`;
-    } },
-    xAxis: { type: 'value', min: minValue - padding, max: maxValue + padding, axisLabel: { color: '#66777c' }, splitLine: { lineStyle: { color: '#edf1ef' } } },
-    yAxis: { type: 'category', data: entries.map(([factor]) => factor), inverse: true, axisLabel: { color: '#405257', width: 128, overflow: 'truncate' }, axisLine: { lineStyle: { color: '#dce5e1' } } },
+    grid: { left: 126, right: 20, top: 14, bottom: 22 },
+    tooltip: {
+      trigger: 'axis',
+      axisPointer: { type: 'shadow' },
+      backgroundColor: palette.tooltipBg,
+      borderColor: palette.tooltipBorder,
+      textStyle: { color: palette.tooltipText, fontSize: 12 },
+      formatter: (input: unknown) => {
+        const params = Array.isArray(input) ? input as Array<{ axisValue?: unknown; data?: unknown }> : [];
+        const first = params[0];
+        const amount = finiteNumber(first?.data);
+        return `${escapeHtml(first?.axisValue ?? '')}<br/>加权贡献：${formatNullableNumber(amount, 3)}`;
+      },
+    },
+    xAxis: {
+      type: 'value',
+      min: minValue - padding,
+      max: maxValue + padding,
+      axisLabel: { color: palette.axisLabel },
+      splitLine: { lineStyle: { color: palette.splitLine } },
+    },
+    yAxis: {
+      type: 'category',
+      data: entries.map(([factor]) => factor),
+      inverse: true,
+      axisLabel: { color: palette.axisLabelStrong, width: 112, overflow: 'truncate' },
+      axisLine: { lineStyle: { color: palette.axisLine } },
+    },
     series: [{
-      name: '加权贡献', type: 'bar', barMaxWidth: 24,
+      name: '加权贡献',
+      type: 'bar',
+      barMaxWidth: 20,
       data: entries.map(([, item]) => {
         const contribution = finiteNumber(item.contribution);
-        return { value: contribution, itemStyle: { color: contribution === null ? '#aebbb8' : contribution >= 0 ? '#c2414b' : '#16815d', borderRadius: [0, 4, 4, 0] } };
+        return {
+          value: contribution,
+          itemStyle: {
+            color: contribution === null ? palette.neutral : contribution >= 0 ? palette.rise : palette.fall,
+            borderRadius: contribution !== null && contribution < 0 ? [4, 0, 0, 4] : [0, 4, 4, 0],
+          },
+        };
       }),
-      markLine: { silent: true, symbol: 'none', lineStyle: { color: '#aebbb8', type: 'dashed' }, data: [{ xAxis: 0 }] },
+      markLine: {
+        silent: true,
+        symbol: 'none',
+        lineStyle: { color: palette.zeroLine, type: 'dashed' },
+        data: [{ xAxis: 0 }],
+      },
     }],
-  }), [entries, maxValue, minValue, padding]);
+  }), [entries, maxValue, minValue, padding, palette]);
   const chartRef = useECharts(chartOption);
 
   const saveAction = async () => {
@@ -172,47 +275,134 @@ function ContributionDrawer({ candidate, onClose, onUpdateCandidate }: {
   }, [onClose]);
 
   return (
-    <div className="fixed inset-0 z-40 flex justify-end" role="presentation">
-      <button className="absolute inset-0 cursor-default bg-ink/35 " type="button" aria-label="关闭因子归因抽屉" onClick={onClose} />
-      <aside ref={dialogRef} className="relative flex h-full w-full max-w-[560px] flex-col overflow-y-auto border-l border-line bg-white shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="attribution-title">
-        <div className="sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-line bg-white/95 px-6 py-5"><div><h2 className="text-lg font-semibold" id="attribution-title">{candidate.name ?? '未命名证券'} <span className="ml-1 text-sm font-normal text-muted">{candidate.ts_code}</span></h2><p className="mt-1 text-xs text-muted">排名 #{formatNullableNumber(candidate.rank_no, 0)} · 总分 {formatNullableNumber(candidate.total_score, 3)}</p></div><button ref={closeButtonRef} className="icon-button" type="button" aria-label="关闭因子归因抽屉" onClick={onClose}><X size={17} aria-hidden="true" /></button></div>
-        <div className="p-6">
-          <section className="mb-6 rounded-xl border border-line bg-surface p-4" aria-labelledby="candidate-action-title">
-            <div className="flex flex-wrap items-end gap-3">
-              <label className="field-label min-w-[150px] flex-1" id="candidate-action-title">个人标记
-                <select className="field-input" value={userAction} onChange={(event) => setUserAction(event.target.value as CandidateAction | '')}>
-                  <option value="">无标记</option><option value="WATCH">关注</option><option value="BOUGHT">已买入</option><option value="SKIPPED">跳过</option>
-                </select>
-              </label>
-              <button className="button-secondary" type="button" onClick={() => void saveAction()} disabled={savingAction || userNote.length > 500}>
-                {savingAction ? '正在保存…' : '保存标记'}
-              </button>
-            </div>
-            <label className="field-label mt-3">备注
-              <textarea className="field-input min-h-20 resize-y py-2" value={userNote} maxLength={500} onChange={(event) => setUserNote(event.target.value)} placeholder="记录关注理由或复盘备注（最多 500 字）" />
-            </label>
-            <div className="mt-1 flex justify-between text-xs text-muted"><span>{userNote.length > 500 ? '备注不能超过 500 字' : '标记与备注保存到当前快照。'}</span><span>{userNote.length}/500</span></div>
-            {actionError && <div className="mt-3"><ErrorBanner error={actionError} /></div>}
-          </section>
-          <div className="mb-3 flex items-center gap-2"><BarChart3 size={16} strokeWidth={1.5} className="text-muted" aria-hidden="true" /><h3 className="text-sm font-semibold">各因子加权贡献</h3></div>{entries.length === 0 ? <div className="flex h-56 items-center justify-center rounded-xl bg-surface text-sm text-muted">该候选没有因子归因记录</div> : <div className="h-[330px] w-full" ref={chartRef} role="img" aria-label={`${candidate.name ?? candidate.ts_code} 因子加权贡献图`} />}
-          <div className="mt-5 flex items-center gap-2"><Layers3 size={16} strokeWidth={1.5} className="text-muted" aria-hidden="true" /><h3 className="text-sm font-semibold">原始值、截面百分位与贡献</h3></div>
-          <div className="mt-3 overflow-x-auto rounded-xl border border-line"><table className="w-full text-left text-xs"><thead className="bg-surface text-xs text-muted"><tr><th className="px-3 py-2.5">因子</th><th className="px-3 py-2.5">原始值</th><th className="px-3 py-2.5">截面百分位</th><th className="px-3 py-2.5">加权贡献</th></tr></thead><tbody>{entries.map(([factor, attribution]) => <tr className="border-t border-line/70" key={factor}><td className="px-3 py-2.5 font-medium text-ink">{factor}</td><td className="px-3 py-2.5">{formatNullableNumber(finiteNumber(attribution.raw), 4)}</td><td className="px-3 py-2.5">{attribution.percentile === null || attribution.percentile === undefined ? '—' : `${formatNullableNumber(finiteNumber(attribution.percentile), 1)}%`}</td><td className={`px-3 py-2.5 ${changeTone(finiteNumber(attribution.contribution))}`}>{formatNullableNumber(finiteNumber(attribution.contribution), 3)}</td></tr>)}</tbody></table></div>
-          <div className="mt-4 flex items-center gap-2 rounded-xl bg-surface px-3 py-2.5 text-xs leading-5 text-muted"><CircleHelp size={14} className="shrink-0" aria-hidden="true" />百分位与贡献均来自该交易日截面评分，不跨日期填充。</div>
+    <aside
+      ref={dialogRef}
+      className="flex flex-col overflow-hidden rounded-2xl border border-line bg-panel shadow-card xl:sticky xl:top-16 xl:max-h-[calc(100vh-92px)]"
+      role="dialog"
+      aria-modal="false"
+      aria-labelledby="attribution-title"
+    >
+      <div className="flex items-start justify-between gap-3 border-b border-line bg-panel px-5 py-4">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-baseline gap-2">
+            <h2 className="text-base font-semibold text-ink" id="attribution-title">{candidate.name ?? '未命名证券'}</h2>
+            <span className="font-mono text-xs text-muted">{candidate.ts_code}</span>
+          </div>
+          <p className="mt-1 font-mono text-xs tabular-nums text-muted">
+            排名 #{formatNullableNumber(candidate.rank_no, 0)} · 综合分 {formatNullableNumber(candidate.total_score, 3)}
+            {candidate.close !== null && candidate.close !== undefined ? ` · 收 ¥${formatNullableNumber(candidate.close, 2)}` : ''}
+          </p>
         </div>
-      </aside>
-    </div>
+        <button ref={closeButtonRef} className="icon-button shrink-0" type="button" aria-label="关闭因子归因抽屉" onClick={onClose}>
+          <X size={16} aria-hidden="true" />
+        </button>
+      </div>
+
+      <div className="flex-1 space-y-5 overflow-y-auto p-5">
+        <div>
+          <div className="mb-2 flex items-center gap-2">
+            <BarChart3 size={15} strokeWidth={1.5} className="text-muted" aria-hidden="true" />
+            <h3 className="text-xs font-semibold text-ink">各因子加权贡献</h3>
+          </div>
+          {entries.length === 0 ? (
+            <div className="flex h-44 items-center justify-center rounded-xl bg-surface text-xs text-muted">该候选没有因子归因记录</div>
+          ) : (
+            <div className="h-[260px] w-full" ref={chartRef} role="img" aria-label={`${candidate.name ?? candidate.ts_code} 因子加权贡献图`} />
+          )}
+        </div>
+
+        <div>
+          <div className="flex items-center gap-2">
+            <Layers3 size={15} strokeWidth={1.5} className="text-muted" aria-hidden="true" />
+            <h3 className="text-xs font-semibold text-ink">原始值、截面百分位与贡献</h3>
+          </div>
+          <div className="mt-2.5 overflow-x-auto rounded-xl border border-line">
+            <table className="w-full text-left text-xs tabular-nums">
+              <thead className="bg-surface text-xs text-muted">
+                <tr>
+                  <th className="px-3 py-2">因子</th>
+                  <th className="px-3 py-2 text-right">原始值</th>
+                  <th className="px-3 py-2 text-right">截面百分位</th>
+                  <th className="px-3 py-2 text-right">加权贡献</th>
+                </tr>
+              </thead>
+              <tbody>
+                {entries.map(([factor, attribution]) => (
+                  <tr className="border-t border-line/70" key={factor}>
+                    <td className="px-3 py-2 font-medium text-ink">{factor}</td>
+                    <td className="px-3 py-2 text-right font-mono">{formatNullableNumber(finiteNumber(attribution.raw), 4)}</td>
+                    <td className="px-3 py-2 text-right font-mono">
+                      {attribution.percentile === null || attribution.percentile === undefined ? '—' : `${formatNullableNumber(finiteNumber(attribution.percentile), 1)}%`}
+                    </td>
+                    <td className={`px-3 py-2 text-right font-mono font-medium ${changeTone(finiteNumber(attribution.contribution))}`}>
+                      {formatNullableNumber(finiteNumber(attribution.contribution), 3)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <section className="rounded-xl border border-line bg-surface p-4" aria-labelledby="candidate-action-title">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-ink" id="candidate-action-title">人工研究标记与备注</span>
+            <div className="segmented" role="group" aria-label="快捷标记">
+              {ACTION_PILLS.map((pill) => (
+                <button
+                  key={pill.value || 'none'}
+                  type="button"
+                  className={`segmented-btn ${userAction === pill.value ? 'segmented-btn-active' : ''}`}
+                  aria-pressed={userAction === pill.value}
+                  onClick={() => setUserAction(pill.value)}
+                >
+                  {pill.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <label className="field-label mt-3">
+            备注
+            <textarea
+              className="field-input min-h-20 resize-y py-2"
+              value={userNote}
+              maxLength={500}
+              onChange={(event) => setUserNote(event.target.value)}
+              placeholder="记录关注理由或复盘备注（最多 500 字）"
+            />
+          </label>
+          <div className="mt-2 flex items-center justify-between gap-2">
+            <span className="text-xs text-muted">
+              {userNote.length > 500 ? '备注不能超过 500 字' : `${userNote.length}/500 · 保存至当前快照`}
+            </span>
+            <button className="button-secondary button-sm" type="button" onClick={() => void saveAction()} disabled={savingAction || userNote.length > 500}>
+              {savingAction ? '正在保存…' : '保存标记'}
+            </button>
+          </div>
+          {actionError && <div className="mt-3"><ErrorBanner error={actionError} /></div>}
+        </section>
+
+        <div className="flex items-center gap-2 rounded-xl bg-surface px-3 py-2.5 text-xs leading-5 text-muted">
+          <CircleHelp size={14} className="shrink-0" aria-hidden="true" />
+          百分位与贡献均来自该交易日截面评分，不跨日期填充。
+        </div>
+      </div>
+    </aside>
   );
 }
 
-function CandidateRow({ candidate, snapshot, onSelect, onOpenStock, onCreateJournalDraft, onUpdateCandidate }: {
+function CandidateRow({ candidate, snapshot, maxScore, selected, onSelect, onOpenStock, onCreateJournalDraft, onUpdateCandidate }: {
   candidate: Candidate;
   snapshot: Snapshot;
+  maxScore: number;
+  selected: boolean;
   onSelect: (row: HTMLTableRowElement) => void;
   onOpenStock?: (context: StockContext) => void;
   onCreateJournalDraft?: (draft: JournalDraft) => void;
   onUpdateCandidate: (candidate: Candidate, patch: { user_action: CandidateAction | null; user_note: string | null }) => Promise<void>;
 }) {
-  const overview = Object.entries(candidate.factor_breakdown).slice(0, 3);
+  const overview = Object.entries(candidate.factor_breakdown).slice(0, 2);
   const stockContext: StockContext = { tsCode: candidate.ts_code, snapshotId: snapshot.id, strategyId: snapshot.strategy_id, tradeDate: snapshot.trade_date, source: 'today', returnTo: 'today' };
   const [userAction, setUserAction] = useState<CandidateAction | ''>(candidate.user_action === 'WATCH' || candidate.user_action === 'BOUGHT' || candidate.user_action === 'SKIPPED' ? candidate.user_action : '');
   const [userNote, setUserNote] = useState(candidate.user_note ?? '');
@@ -237,24 +427,132 @@ function CandidateRow({ candidate, snapshot, onSelect, onOpenStock, onCreateJour
     }
   };
 
-  return <tr className="cursor-pointer border-t border-line/70 transition-colors hover:bg-tide-soft/35 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-tide" onClick={(event) => onSelect(event.currentTarget)} onKeyDown={(event) => { if (event.target !== event.currentTarget) return; if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onSelect(event.currentTarget); } }} tabIndex={0} aria-haspopup="dialog" aria-label={`查看 ${candidate.name ?? candidate.ts_code} 的因子归因`}>
-    <td className="px-4 py-3"><span className="inline-flex size-7 items-center justify-center rounded-lg bg-surface-raised text-xs font-semibold text-ink">{candidate.rank_no}</span></td>
-    <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-muted">{candidate.ts_code}{candidate.user_action && <span className="ml-2 rounded-md bg-tide-soft px-1.5 py-1 font-sans text-xs text-tide">{{ WATCH: '关注', BOUGHT: '已买入', SKIPPED: '跳过' }[candidate.user_action] ?? '已标记'}</span>}</td>
-    <td className="whitespace-nowrap px-4 py-3 font-semibold text-ink">{candidate.name ?? '—'}</td>
-    <td className="whitespace-nowrap px-4 py-3 text-xs text-muted">{candidate.industry_l1 ?? '—'}</td>
-    <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">{formatNullableNumber(candidate.close, 2)}</td>
-    <td className={`whitespace-nowrap px-4 py-3 text-right tabular-nums ${changeTone(candidate.pct_chg)}`}>{pctChange(candidate.pct_chg)}</td>
-    <td className="whitespace-nowrap px-4 py-3 text-right font-semibold tabular-nums">{formatNullableNumber(candidate.total_score, 3)}</td>
-    <td className="min-w-[190px] px-4 py-3"><div className="flex flex-wrap gap-1">{overview.length === 0 ? <span className="text-muted">—</span> : overview.map(([factor, attribution]) => <span className="rounded-md bg-surface-raised px-1.5 py-1 text-xs text-muted" key={factor}>{factor} <strong className={changeTone(finiteNumber(attribution.contribution))}>{formatNullableNumber(finiteNumber(attribution.contribution), 2)}</strong></span>)}</div></td>
-    <td className="px-4 py-2"><div className="flex flex-wrap items-center gap-1.5"><button className="button-secondary button-sm" type="button" onClick={(event) => { stopRowClick(event); onOpenStock?.(stockContext); }}>个股归因</button><button className="button-primary button-sm" type="button" onClick={(event) => { stopRowClick(event); onCreateJournalDraft?.({ tsCode: candidate.ts_code, snapshotId: snapshot.id, signalDate: snapshot.trade_date }); }}>记一笔交易</button><details className="relative" onClick={stopRowClick}><summary className="cursor-pointer list-none rounded-lg border border-line px-2 py-1.5 text-xs font-semibold text-ink">行内标记</summary><div className="absolute right-0 z-10 mt-1 w-60 rounded-xl border border-line bg-white p-3 shadow-xl"><label className="field-label">个人标记<select className="field-input !min-h-9" aria-label={`个人标记 ${candidate.ts_code}`} value={userAction} onChange={(event) => setUserAction(event.target.value as CandidateAction | '')} onClick={stopRowClick}><option value="">无标记</option><option value="WATCH">关注</option><option value="BOUGHT">已买入</option><option value="SKIPPED">跳过</option></select></label><label className="field-label mt-2">备注<input className="field-input !min-h-9" aria-label={`候选备注 ${candidate.ts_code}`} value={userNote} maxLength={500} onChange={(event) => setUserNote(event.target.value)} onClick={stopRowClick} /></label>{saveError && <p className="mt-2 text-xs text-rose-800" role="alert">{saveError}</p>}<button className="button-secondary button-sm mt-2 w-full" type="button" disabled={saving || userNote.length > 500} onClick={(event) => { stopRowClick(event); void saveInlineMark(); }}>{saving ? '正在保存…' : '保存标记与备注'}</button></div></details><ArrowUpRight size={15} className="text-tide" aria-hidden="true" /></div></td>
-  </tr>;
+  const scoreValue = finiteNumber(candidate.total_score);
+  const scoreRatio = scoreValue !== null && maxScore > 0 ? Math.max(8, Math.min(100, (scoreValue / maxScore) * 100)) : 0;
+
+  return (
+    <tr
+      className={`cursor-pointer border-t border-line/70 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-tide ${selected ? 'bg-tide-soft/60' : 'hover:bg-surface'}`}
+      onClick={(event) => onSelect(event.currentTarget)}
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return;
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          onSelect(event.currentTarget);
+        }
+      }}
+      tabIndex={0}
+      aria-haspopup="dialog"
+      aria-label={`查看 ${candidate.name ?? candidate.ts_code} 的因子归因`}
+    >
+      <td className={`px-3 py-3 ${selected ? 'border-l-2 border-l-tide' : ''}`}>
+        <span className={`inline-flex size-6 items-center justify-center rounded-md font-mono text-xs font-semibold tabular-nums ${selected ? 'bg-tide text-tide-on' : 'bg-surface-raised text-secondary'}`}>
+          {candidate.rank_no}
+        </span>
+      </td>
+      <td className="whitespace-nowrap px-3 py-3">
+        <div className="flex items-center gap-2">
+          <span className="font-semibold text-ink">{candidate.name ?? '—'}</span>
+          {candidate.user_action && (
+            <span className="rounded-md bg-tide-soft px-1.5 py-0.5 text-[11px] font-medium text-tide-ink">
+              {{ WATCH: '关注', BOUGHT: '已买入', SKIPPED: '跳过' }[candidate.user_action] ?? '已标记'}
+            </span>
+          )}
+        </div>
+        <div className="mt-0.5 font-mono text-[11px] text-muted">{candidate.ts_code}</div>
+      </td>
+      <td className="whitespace-nowrap px-3 py-3 text-xs text-muted">{candidate.industry_l1 ?? '—'}</td>
+      <td className="whitespace-nowrap px-3 py-3 text-right font-mono tabular-nums text-ink">{formatNullableNumber(candidate.close, 2)}</td>
+      <td className={`whitespace-nowrap px-3 py-3 text-right font-mono tabular-nums ${changeTone(candidate.pct_chg)}`}>{pctChange(candidate.pct_chg)}</td>
+      <td className="whitespace-nowrap px-3 py-3 text-right">
+        <div className="inline-flex items-center justify-end gap-2">
+          <span className="hidden h-1.5 w-10 overflow-hidden rounded-full bg-surface-raised sm:inline-block" aria-hidden="true">
+            <span className="block h-full rounded-full bg-tide/70" style={{ width: `${scoreRatio}%` }} />
+          </span>
+          <span className="font-mono font-semibold tabular-nums text-ink">{formatNullableNumber(candidate.total_score, 3)}</span>
+        </div>
+      </td>
+      <td className="min-w-[160px] px-3 py-3">
+        <div className="flex flex-wrap gap-1">
+          {overview.length === 0 ? (
+            <span className="text-muted">—</span>
+          ) : (
+            overview.map(([factor, attribution]) => (
+              <span className="rounded-md bg-surface-raised px-1.5 py-0.5 text-[11px] text-muted" key={factor}>
+                {factor}{' '}
+                <strong className={`font-mono ${changeTone(finiteNumber(attribution.contribution))}`}>
+                  {formatNullableNumber(finiteNumber(attribution.contribution), 2)}
+                </strong>
+              </span>
+            ))
+          )}
+        </div>
+      </td>
+      <td className="px-3 py-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button className="button-secondary button-sm" type="button" onClick={(event) => { stopRowClick(event); onOpenStock?.(stockContext); }}>
+            个股归因
+          </button>
+          <button className="button-primary button-sm" type="button" onClick={(event) => { stopRowClick(event); onCreateJournalDraft?.({ tsCode: candidate.ts_code, snapshotId: snapshot.id, signalDate: snapshot.trade_date }); }}>
+            记一笔交易
+          </button>
+          <details className="relative" onClick={stopRowClick}>
+            <summary className="cursor-pointer list-none rounded-md border border-line bg-panel px-2 py-1 text-xs font-medium text-secondary hover:border-line-strong hover:text-ink">
+              行内标记
+            </summary>
+            <div className="absolute right-0 z-10 mt-1 w-60 rounded-xl border border-line bg-panel p-3 shadow-panel">
+              <label className="field-label">
+                个人标记
+                <select className="field-input !min-h-9" aria-label={`个人标记 ${candidate.ts_code}`} value={userAction} onChange={(event) => setUserAction(event.target.value as CandidateAction | '')} onClick={stopRowClick}>
+                  <option value="">无标记</option>
+                  <option value="WATCH">关注</option>
+                  <option value="BOUGHT">已买入</option>
+                  <option value="SKIPPED">跳过</option>
+                </select>
+              </label>
+              <label className="field-label mt-2">
+                备注
+                <input className="field-input !min-h-9" aria-label={`候选备注 ${candidate.ts_code}`} value={userNote} maxLength={500} onChange={(event) => setUserNote(event.target.value)} onClick={stopRowClick} />
+              </label>
+              {saveError && <p className="mt-2 text-xs text-rise" role="alert">{saveError}</p>}
+              <button className="button-secondary button-sm mt-2 w-full" type="button" disabled={saving || userNote.length > 500} onClick={(event) => { stopRowClick(event); void saveInlineMark(); }}>
+                {saving ? '正在保存…' : '保存标记与备注'}
+              </button>
+            </div>
+          </details>
+          <ArrowUpRight size={14} className="text-tide-ink" aria-hidden="true" />
+        </div>
+      </td>
+    </tr>
+  );
 }
 
 function BoundaryCard({ status, onChooseOverride }: { status: 'no_regime' | 'cash_only'; onChooseOverride: () => void }) {
   if (status === 'cash_only') {
-    return <div className="flex items-start gap-4 rounded-2xl border border-emerald-200 bg-emerald-50/80 p-5" role="status"><div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-white text-fall"><ShieldCheck size={20} aria-hidden="true" /></div><div><h2 className="text-sm font-semibold text-emerald-950">防御空仓：模型建议观望</h2><p className="mt-1 text-xs leading-5 text-emerald-900">当前视角进入 BEAR_RISK_OFF / 空仓防御分支。模型不会生成可买入候选，建议等待风险状态解除。</p></div></div>;
+    return (
+      <div className="flex items-start gap-4 rounded-2xl border border-fall/30 bg-fall-soft p-5" role="status">
+        <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-panel text-fall">
+          <ShieldCheck size={20} aria-hidden="true" />
+        </div>
+        <div>
+          <h2 className="text-sm font-semibold text-ink">防御空仓：模型建议观望</h2>
+          <p className="mt-1 text-xs leading-5 text-secondary">当前视角进入 BEAR_RISK_OFF / 空仓防御分支。模型不会生成可买入候选，建议等待风险状态解除。</p>
+        </div>
+      </div>
+    );
   }
-  return <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-amber-200 bg-amber-50/80 p-5" role="status"><div className="flex items-start gap-3"><AlertTriangle className="mt-0.5 shrink-0 text-warning" size={19} aria-hidden="true" /><div><h2 className="text-sm font-semibold text-amber-950">当前日期没有有效市场状态</h2><p className="mt-1 text-xs leading-5 text-amber-900">检查该日的行情与状态数据是否已同步，或使用人工覆写视角继续生成候选。</p></div></div><button className="button-secondary !min-h-9 !border-amber-300 !text-amber-950" type="button" onClick={onChooseOverride}>选择人工覆写视角</button></div>;
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-warning/30 bg-warning-soft p-5" role="status">
+      <div className="flex items-start gap-3">
+        <AlertTriangle className="mt-0.5 shrink-0 text-warning" size={19} aria-hidden="true" />
+        <div>
+          <h2 className="text-sm font-semibold text-ink">当前日期没有有效市场状态</h2>
+          <p className="mt-1 text-xs leading-5 text-secondary">检查该日的行情与状态数据是否已同步，或使用人工覆写视角继续生成候选。</p>
+        </div>
+      </div>
+      <button className="button-secondary button-sm" type="button" onClick={onChooseOverride}>选择人工覆写视角</button>
+    </div>
+  );
 }
 
 export function TodayDashboardPage({
@@ -354,7 +652,6 @@ export function TodayDashboardPage({
         setSelectedSnapshotId(response.snapshot_id);
         await queryClient.invalidateQueries({ queryKey: ['screening-snapshots', strategyId] });
       } else {
-        // The flat run response is used for control flow only; rows always come from a persisted snapshot.
         setSelectedSnapshotId(null);
         if (response.snapshot_id !== null) {
           await queryClient.invalidateQueries({
@@ -409,40 +706,185 @@ export function TodayDashboardPage({
 
   const manualLabel = manualOverride ? MANUAL_REGIMES.find((item) => item.value === manualOverride)?.label : null;
   const emptyRegime = ready && !regime && !regimeQuery.isLoading && !regimeQuery.error;
+  const maxScore = useMemo(() => {
+    if (!snapshot?.candidates.length) return 100;
+    return Math.max(1, ...snapshot.candidates.map((item) => finiteNumber(item.total_score) ?? 0));
+  }, [snapshot?.candidates]);
 
   return (
     <div className="mx-auto max-w-[1680px]">
-      <div className="mb-6 flex flex-wrap items-end justify-between gap-4"><div><h1 className="page-title">今日决策看板</h1><p className="mt-2 max-w-3xl text-sm leading-6 text-muted">检查确认市场状态，生成可追溯的候选快照并查看每个因子的原始值与加权贡献。</p></div><div className="rounded-xl border border-line bg-white px-4 py-3 text-xs text-muted"><div className="font-semibold text-ink">本地行情范围</div><div className="mt-1">{formatDateRange(system.data?.market_date_bounds)}</div></div></div>
+      <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="page-title">今日决策看板</h1>
+          <p className="mt-1.5 max-w-3xl text-sm leading-6 text-muted">检查确认市场状态，生成可追溯的候选快照并在主从工作台实时拆解因子归因。</p>
+        </div>
+        <div className="rounded-xl border border-line bg-panel px-4 py-2.5 text-xs text-muted">
+          <div className="font-semibold text-ink">本地行情范围</div>
+          <div className="mt-0.5 font-mono tabular-nums">{formatDateRange(system.data?.market_date_bounds)}</div>
+        </div>
+      </div>
 
       {error && <div className="mb-4"><ErrorBanner error={error} onDismiss={() => setScreeningError(null)} /></div>}
-      {regimeQuery.isLoading ? <div className="mb-5 flex min-h-[210px] items-center justify-center rounded-2xl border border-line bg-white text-sm text-muted">读取最新市场状态…</div> : regimeQuery.error || !regime ? null : <div className="mb-5"><StateObservationCard regime={regime} /></div>}
+      {regimeQuery.isLoading ? (
+        <div className="mb-5 flex min-h-[190px] items-center justify-center rounded-2xl border border-line bg-panel text-sm text-muted">读取最新市场状态…</div>
+      ) : regimeQuery.error || !regime ? null : (
+        <div className="mb-5"><StateObservationCard regime={regime} /></div>
+      )}
 
-      <section className="mb-5 rounded-2xl border border-line bg-white p-5 shadow-card" id="screening-controls" aria-labelledby="screening-title">
-        <div className="flex flex-wrap items-start justify-between gap-3"><div><div className="flex items-center gap-2"><Search size={16} strokeWidth={1.5} className="text-muted" aria-hidden="true" /><h2 className="text-sm font-semibold" id="screening-title">选股控制</h2></div><p className="mt-1 text-xs text-muted">每次运行创建本地快照，历史结果可随时切换查看</p></div>{manualLabel && <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-950"><AlertTriangle size={13} aria-hidden="true" />人工覆写视角 · {manualLabel}</span>}</div>
+      <section className="mb-5 rounded-2xl border border-line bg-panel p-5 shadow-card" id="screening-controls" aria-labelledby="screening-title">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <Search size={16} strokeWidth={1.5} className="text-muted" aria-hidden="true" />
+              <h2 className="text-sm font-semibold text-ink" id="screening-title">选股控制</h2>
+            </div>
+            <p className="mt-1 text-xs text-muted">每次运行创建本地快照，历史结果可随时切换查看</p>
+          </div>
+          {manualLabel && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-warning/30 bg-warning-soft px-3 py-1 text-xs font-semibold text-warning">
+              <AlertTriangle size={13} aria-hidden="true" />
+              人工覆写视角 · {manualLabel}
+            </span>
+          )}
+        </div>
         <form className="mt-4 grid grid-cols-1 items-end gap-3 md:grid-cols-[minmax(190px,1.2fr)_minmax(150px,.8fr)_minmax(190px,1fr)_auto]" onSubmit={(event) => void runScreening(event)}>
-          <label className="field-label">策略<select className="field-input" value={strategyId} onChange={(event) => updateStrategy(event.target.value)} disabled={strategies.length === 0}>{strategies.length === 0 && <option value="a_share_regime_v1" disabled>读取策略列表…</option>}{strategies.map((item) => <option value={item.id} key={item.id}>{item.id}{item.is_builtin ? ' · 内置' : ''} · {item.version}</option>)}</select></label>
-          <label className="field-label">目标交易日<input className="field-input" type="date" value={tradeDate} max={system.data?.market_date_bounds?.end ?? undefined} min={system.data?.market_date_bounds?.start ?? undefined} onChange={(event) => setTradeDate(event.target.value)} /></label>
-          <label className="field-label">市场视角<select className="field-input" value={manualOverride} onChange={(event) => setManualOverride(event.target.value as ManualRegime | '')}><option value="">跟随自动状态</option>{MANUAL_REGIMES.map((item) => <option value={item.value} key={item.value}>人工覆写 · {item.label}</option>)}</select></label>
-          <button className="button-primary min-w-[180px]" type="submit" disabled={!ready || !tradeDate || submitting || strategies.length === 0}><Play size={16} strokeWidth={1.5} aria-hidden="true" />{submitting ? '正在生成…' : '生成候选清单'}</button>
+          <label className="field-label">
+            策略
+            <select className="field-input" value={strategyId} onChange={(event) => updateStrategy(event.target.value)} disabled={strategies.length === 0}>
+              {strategies.length === 0 && <option value="a_share_regime_v1" disabled>读取策略列表…</option>}
+              {strategies.map((item) => <option value={item.id} key={item.id}>{item.id}{item.is_builtin ? ' · 内置' : ''} · {item.version}</option>)}
+            </select>
+          </label>
+          <label className="field-label">
+            目标交易日
+            <input className="field-input font-mono" type="date" value={tradeDate} max={system.data?.market_date_bounds?.end ?? undefined} min={system.data?.market_date_bounds?.start ?? undefined} onChange={(event) => setTradeDate(event.target.value)} />
+          </label>
+          <label className="field-label">
+            市场视角
+            <select className="field-input" value={manualOverride} onChange={(event) => setManualOverride(event.target.value as ManualRegime | '')}>
+              <option value="">跟随自动状态</option>
+              {MANUAL_REGIMES.map((item) => <option value={item.value} key={item.value}>人工覆写 · {item.label}</option>)}
+            </select>
+          </label>
+          <button className="button-primary min-w-[168px]" type="submit" disabled={!ready || !tradeDate || submitting || strategies.length === 0}>
+            <Play size={15} strokeWidth={1.6} aria-hidden="true" />
+            {submitting ? '正在生成…' : '生成候选清单'}
+          </button>
         </form>
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4"><label className="flex min-w-[280px] flex-1 flex-col gap-2 text-xs font-semibold text-ink">历史快照<select aria-label="历史快照" className="field-input !min-h-10" value={selectedSnapshotId === null ? '' : String(selectedSnapshotId)} onChange={(event) => selectSnapshot(event.target.value)}><option value="">选择历史快照…</option>{snapshots.map((item) => <option value={item.id} key={item.id}>{item.trade_date} · {item.strategy_id} · {regimeLabel(item.effective_regime)}{item.is_manual_override ? ' · 人工覆写' : ''}</option>)}</select></label><div className="flex items-center gap-2 text-xs text-muted"><FileClock size={14} aria-hidden="true" />{snapshotsQuery.isLoading ? '正在读取历史快照…' : `当前策略有 ${formatNullableNumber(snapshotsQuery.data?.total, 0)} 条历史记录`}</div></div>
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
+          <label className="flex min-w-[280px] flex-1 flex-col gap-1.5 text-xs font-semibold text-ink">
+            历史快照
+            <select aria-label="历史快照" className="field-input !min-h-10" value={selectedSnapshotId === null ? '' : String(selectedSnapshotId)} onChange={(event) => selectSnapshot(event.target.value)}>
+              <option value="">选择历史快照…</option>
+              {snapshots.map((item) => <option value={item.id} key={item.id}>{item.trade_date} · {item.strategy_id} · {regimeLabel(item.effective_regime)}{item.is_manual_override ? ' · 人工覆写' : ''}</option>)}
+            </select>
+          </label>
+          <div className="flex items-center gap-2 text-xs text-muted">
+            <FileClock size={14} aria-hidden="true" />
+            {snapshotsQuery.isLoading ? '正在读取历史快照…' : `当前策略有 ${formatNullableNumber(snapshotsQuery.data?.total, 0)} 条历史记录`}
+          </div>
+        </div>
       </section>
 
       {emptyRegime && <div className="mb-5"><StateObservationCard regime={null} /></div>}
       {screeningStatus === 'no_regime' && <div className="mb-5"><BoundaryCard status="no_regime" onChooseOverride={chooseManualOverride} /></div>}
       {screeningStatus === 'cash_only' && <div className="mb-5"><BoundaryCard status="cash_only" onChooseOverride={chooseManualOverride} /></div>}
-      {screeningStatus === 'ok' && selectedSnapshotId !== null && snapshotQuery.isLoading && <div className="mb-5 flex min-h-24 items-center justify-center rounded-2xl border border-line bg-white text-sm text-muted">已保存快照，正在读取候选与归因…</div>}
-      {screeningStatus === 'ok' && selectedSnapshotId !== null && snapshot && (
-        <section className="overflow-hidden rounded-2xl border border-line bg-white shadow-card" aria-labelledby="candidate-title">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-4"><div><div className="flex items-center gap-2"><CheckCircle2 size={16} className="text-fall" aria-hidden="true" /><h2 className="text-sm font-semibold" id="candidate-title">候选清单</h2><span className="rounded-full bg-tide-soft px-2 py-1 text-xs font-semibold text-tide">{snapshot.trade_date}</span>{snapshot.is_manual_override && <span className="rounded-full bg-amber-50 px-2 py-1 text-xs font-semibold text-warning">人工覆写视角</span>}</div><p className="mt-1 text-xs text-muted">{regimeLabel(snapshot.effective_regime)} · {formatNullableNumber(snapshot.candidates.length, 0)} 只候选 · 快照 #{snapshot.id}</p></div><span className="inline-flex items-center gap-1.5 text-xs text-muted"><Layers3 size={14} />点击任一行查看因子贡献拆解</span></div>
-          {snapshot.candidates.length === 0 ? <div className="flex min-h-[220px] flex-col items-center justify-center px-6 text-center"><div className="flex size-11 items-center justify-center rounded-xl bg-surface-raised text-muted"><Layers3 size={20} /></div><h3 className="mt-3 text-sm font-semibold">当前策略没有排名候选</h3><p className="mt-1 max-w-lg text-xs leading-5 text-muted">该快照保留了当日市场状态和策略决策。请检查因子覆盖情况、股票池数据，或选择其他交易日与市场视角。</p></div> : <div className="max-h-[620px] overflow-auto"><table className="min-w-[1320px] w-full text-left text-xs"><thead className="sticky top-0 z-[1] bg-surface text-xs font-medium text-muted"><tr><th className="px-4 py-3">排名</th><th className="px-4 py-3">证券代码</th><th className="px-4 py-3">名称</th><th className="px-4 py-3">行业</th><th className="px-4 py-3 text-right">收盘价</th><th className="px-4 py-3 text-right">涨跌幅</th><th className="px-4 py-3 text-right">综合评分</th><th className="px-4 py-3">因子贡献概览</th><th className="px-4 py-3">操作</th></tr></thead><tbody>{snapshot.candidates.map((candidate) => <CandidateRow candidate={candidate} snapshot={snapshot} {...(onOpenStock ? { onOpenStock } : {})} {...(onCreateJournalDraft ? { onCreateJournalDraft } : {})} onUpdateCandidate={persistCandidate} onSelect={(row) => { candidateTriggerRef.current = row; setSelectedCandidate(candidate); }} key={`${candidate.ts_code}-${candidate.rank_no}`} />)}</tbody></table></div>}
-        </section>
+      {screeningStatus === 'ok' && selectedSnapshotId !== null && snapshotQuery.isLoading && (
+        <div className="mb-5 flex min-h-24 items-center justify-center rounded-2xl border border-line bg-panel text-sm text-muted">已保存快照，正在读取候选与归因…</div>
       )}
-          {screeningStatus === 'ok' && selectedSnapshotId !== null && snapshotQuery.error && <div className="mb-5"><ErrorBanner error={snapshotQuery.error instanceof ApiRequestError ? snapshotQuery.error.apiError : null} /></div>}
-      {screeningStatus === 'ok' && selectedSnapshotId === null && <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950" role="status">引擎返回了有效状态，但没有快照编号，因此不会从扁平响应渲染候选行。</div>}
-      {screeningStatus === 'idle' && !emptyRegime && <div className="flex min-h-56 flex-col items-center justify-center rounded-2xl border border-dashed border-line bg-white px-6 text-center"><div className="flex size-12 items-center justify-center rounded-2xl bg-tide-soft text-tide"><BarChart3 size={21} aria-hidden="true" /></div><h2 className="mt-3 text-sm font-semibold">生成候选快照以开始分析</h2><p className="mt-1 max-w-md text-xs leading-5 text-muted">运行结果会从本地快照接口重新读取，确保列表、中文名称和白盒归因来自同一份已保存数据。</p></div>}
 
-      {selectedCandidate && <ContributionDrawer candidate={selectedCandidate} onClose={() => setSelectedCandidate(null)} onUpdateCandidate={updateCandidate} />}
+      {screeningStatus === 'ok' && selectedSnapshotId !== null && snapshot && (
+        <div className={`grid items-start gap-4 ${selectedCandidate ? 'xl:grid-cols-[minmax(0,1.35fr)_minmax(380px,0.85fr)]' : 'grid-cols-1'}`}>
+          <section className="min-w-0 overflow-hidden rounded-2xl border border-line bg-panel shadow-card" aria-labelledby="candidate-title">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-4">
+              <div>
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 size={16} className="text-fall" aria-hidden="true" />
+                  <h2 className="text-sm font-semibold text-ink" id="candidate-title">候选清单</h2>
+                  <span className="rounded-md bg-tide-soft px-2 py-0.5 font-mono text-xs font-semibold text-tide-ink">{snapshot.trade_date}</span>
+                  {snapshot.is_manual_override && <span className="rounded-md bg-warning-soft px-2 py-0.5 text-xs font-semibold text-warning">人工覆写视角</span>}
+                </div>
+                <p className="mt-1 text-xs text-muted">
+                  {regimeLabel(snapshot.effective_regime)} · {formatNullableNumber(snapshot.candidates.length, 0)} 只候选 · 快照 #{snapshot.id}
+                </p>
+              </div>
+              <span className="inline-flex items-center gap-1.5 text-xs text-muted">
+                <Layers3 size={14} aria-hidden="true" />
+                点击任一行展开右侧主从归因面板
+              </span>
+            </div>
+
+            {snapshot.candidates.length === 0 ? (
+              <div className="flex min-h-[220px] flex-col items-center justify-center px-6 text-center">
+                <div className="flex size-11 items-center justify-center rounded-xl bg-surface-raised text-muted"><Layers3 size={20} /></div>
+                <h3 className="mt-3 text-sm font-semibold text-ink">当前策略没有排名候选</h3>
+                <p className="mt-1 max-w-lg text-xs leading-5 text-muted">该快照保留了当日市场状态和策略决策。请检查因子覆盖情况、股票池数据，或选择其他交易日与市场视角。</p>
+              </div>
+            ) : (
+              <div className="max-h-[640px] overflow-auto">
+                <table className="w-full min-w-[920px] text-left text-xs">
+                  <thead className="sticky top-0 z-[1] bg-surface text-xs font-medium text-muted">
+                    <tr>
+                      <th className="px-3 py-3">#</th>
+                      <th className="px-3 py-3">标的</th>
+                      <th className="px-3 py-3">行业</th>
+                      <th className="px-3 py-3 text-right">收盘价</th>
+                      <th className="px-3 py-3 text-right">涨跌幅</th>
+                      <th className="px-3 py-3 text-right">综合评分</th>
+                      <th className="px-3 py-3">因子贡献概览</th>
+                      <th className="px-3 py-3">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {snapshot.candidates.map((candidate) => (
+                      <CandidateRow
+                        candidate={candidate}
+                        snapshot={snapshot}
+                        maxScore={maxScore}
+                        selected={selectedCandidate?.ts_code === candidate.ts_code && selectedCandidate?.rank_no === candidate.rank_no}
+                        {...(onOpenStock ? { onOpenStock } : {})}
+                        {...(onCreateJournalDraft ? { onCreateJournalDraft } : {})}
+                        onUpdateCandidate={persistCandidate}
+                        onSelect={(row) => {
+                          candidateTriggerRef.current = row;
+                          setSelectedCandidate(candidate);
+                        }}
+                        key={`${candidate.ts_code}-${candidate.rank_no}`}
+                      />
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+
+          {selectedCandidate && (
+            <ContributionDock
+              candidate={selectedCandidate}
+              onClose={() => setSelectedCandidate(null)}
+              onUpdateCandidate={updateCandidate}
+            />
+          )}
+        </div>
+      )}
+
+      {screeningStatus === 'ok' && selectedSnapshotId !== null && snapshotQuery.error && (
+        <div className="mb-5"><ErrorBanner error={snapshotQuery.error instanceof ApiRequestError ? snapshotQuery.error.apiError : null} /></div>
+      )}
+      {screeningStatus === 'ok' && selectedSnapshotId === null && (
+        <div className="rounded-2xl border border-warning/30 bg-warning-soft p-4 text-sm text-ink" role="status">
+          引擎返回了有效状态，但没有快照编号，因此不会从扁平响应渲染候选行。
+        </div>
+      )}
+      {screeningStatus === 'idle' && !emptyRegime && (
+        <div className="flex min-h-56 flex-col items-center justify-center rounded-2xl border border-dashed border-line bg-panel px-6 text-center">
+          <div className="flex size-12 items-center justify-center rounded-2xl bg-tide-soft text-tide-ink">
+            <BarChart3 size={21} aria-hidden="true" />
+          </div>
+          <h2 className="mt-3 text-sm font-semibold text-ink">生成候选快照以开始分析</h2>
+          <p className="mt-1 max-w-md text-xs leading-5 text-muted">运行结果会从本地快照接口重新读取，确保列表、中文名称和白盒归因来自同一份已保存数据。</p>
+        </div>
+      )}
     </div>
   );
 }

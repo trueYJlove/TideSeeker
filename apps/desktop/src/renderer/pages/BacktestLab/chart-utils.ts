@@ -1,8 +1,9 @@
 import type { EChartsOption } from 'echarts';
 import type { components } from '../../../shared/api-types';
 import { formatNullableNumber, formatPercent } from '../../../shared/formatters';
-import { buildRegimeSegments, escapeHtml, REGIME_COLORS } from '../../lib/chart-theme';
+import { buildRegimeSegments, escapeHtml, getChartPalette } from '../../lib/chart-theme';
 import type { RegimeSegment, RegimeName } from '../../lib/chart-theme';
+import type { ResolvedTheme } from '../../lib/theme';
 
 export { buildRegimeSegments, escapeHtml, REGIME_COLORS } from '../../lib/chart-theme';
 export type { RegimeSegment } from '../../lib/chart-theme';
@@ -27,12 +28,12 @@ type RegimeArea = [
   { xAxis: number | string },
 ];
 
-function regimeAreaData(segments: RegimeSegment[]): RegimeArea[] {
+function regimeAreaData(segments: RegimeSegment[], regimeColors: Record<RegimeName, string>): RegimeArea[] {
   return segments.map((segment): RegimeArea => ([
     {
       xAxis: segment.startCoord,
       itemStyle: {
-        color: REGIME_COLORS[segment.regime as RegimeName] ?? 'rgba(102, 119, 124, 0.06)',
+        color: regimeColors[segment.regime as RegimeName] ?? 'rgba(102, 119, 124, 0.06)',
       },
     },
     { xAxis: segment.endCoord },
@@ -43,18 +44,19 @@ function value(value: number | null | undefined, asPercent = false): string {
   return asPercent ? formatPercent(value) : formatNullableNumber(value);
 }
 
-export function buildNavChartOption(items: NavPoint[]): EChartsOption {
+export function buildNavChartOption(items: NavPoint[], theme: ResolvedTheme = 'light'): EChartsOption {
+  const palette = getChartPalette(theme);
   const dates = items.map((point) => point.trade_date);
   const navValues = finiteValues(items.map((point) => point.nav));
   const benchmarkValues = finiteValues(items.map((point) => point.benchmark_nav));
   const drawdownValues = finiteValues(items.map((point) => point.drawdown));
   const navBounds = paddedBounds([...navValues, ...benchmarkValues], 0, 1);
   const drawdownBounds = paddedBounds(drawdownValues, -0.05, 0.01);
-  const areas = regimeAreaData(buildRegimeSegments(items));
+  const areas = regimeAreaData(buildRegimeSegments(items), palette.regimeColors);
 
   return {
     animation: false,
-    color: ['#087f78', '#87949a', '#c2414b'],
+    color: [palette.accent, palette.benchmark, palette.rise],
     grid: [
       { left: 58, right: 24, top: 28, height: '48%' },
       { left: 58, right: 24, top: '69%', bottom: 35 },
@@ -63,6 +65,9 @@ export function buildNavChartOption(items: NavPoint[]): EChartsOption {
     tooltip: {
       trigger: 'axis',
       axisPointer: { type: 'cross' },
+      backgroundColor: palette.tooltipBg,
+      borderColor: palette.tooltipBorder,
+      textStyle: { color: palette.tooltipText, fontSize: 12 },
       formatter: (input: unknown) => {
         const params = Array.isArray(input) ? input as Array<{ axisValue?: unknown; seriesName?: unknown; data?: unknown }> : [];
         const index = dates.indexOf(String(params[0]?.axisValue ?? ''));
@@ -84,12 +89,12 @@ export function buildNavChartOption(items: NavPoint[]): EChartsOption {
       },
     },
     xAxis: [
-      { type: 'category', gridIndex: 0, data: dates, boundaryGap: false, axisLabel: { show: false }, axisLine: { lineStyle: { color: '#dce5e1' } } },
-      { type: 'category', gridIndex: 1, data: dates, boundaryGap: false, axisLabel: { color: '#66777c', hideOverlap: true }, axisLine: { lineStyle: { color: '#dce5e1' } } },
+      { type: 'category', gridIndex: 0, data: dates, boundaryGap: false, axisLabel: { show: false }, axisLine: { lineStyle: { color: palette.axisLine } } },
+      { type: 'category', gridIndex: 1, data: dates, boundaryGap: false, axisLabel: { color: palette.axisLabel, hideOverlap: true }, axisLine: { lineStyle: { color: palette.axisLine } } },
     ],
     yAxis: [
-      { type: 'value', gridIndex: 0, min: navBounds[0], max: navBounds[1], scale: true, axisLabel: { color: '#66777c' }, splitLine: { lineStyle: { color: '#edf1ef' } } },
-      { type: 'value', gridIndex: 1, min: drawdownBounds[0], max: Math.max(drawdownBounds[1], 0), scale: true, axisLabel: { color: '#66777c', formatter: (v: number) => `${formatNullableNumber(v * 100, 1)}%` }, splitLine: { lineStyle: { color: '#edf1ef' } } },
+      { type: 'value', gridIndex: 0, min: navBounds[0], max: navBounds[1], scale: true, axisLabel: { color: palette.axisLabel }, splitLine: { lineStyle: { color: palette.splitLine } } },
+      { type: 'value', gridIndex: 1, min: drawdownBounds[0], max: Math.max(drawdownBounds[1], 0), scale: true, axisLabel: { color: palette.axisLabel, formatter: (v: number) => `${formatNullableNumber(v * 100, 1)}%` }, splitLine: { lineStyle: { color: palette.splitLine } } },
     ],
     series: [
       {
@@ -109,7 +114,7 @@ export function buildNavChartOption(items: NavPoint[]): EChartsOption {
         name: '回撤', type: 'line', xAxisIndex: 1, yAxisIndex: 1,
         data: items.map((point) => Number.isFinite(point.drawdown) ? point.drawdown : null),
         showSymbol: items.length === 1, symbolSize: 6, connectNulls: false,
-        lineStyle: { width: 1.6, color: '#c2414b' }, areaStyle: { color: 'rgba(194, 65, 75, 0.12)' },
+        lineStyle: { width: 1.6, color: palette.rise }, areaStyle: { color: palette.riseArea },
         markArea: { silent: true, data: areas },
       },
     ],

@@ -5,12 +5,26 @@ import { formatDateRange } from '../../shared/formatters';
 import { jobStore, useJobStore } from '../lib/job-store';
 import { queryClient } from '../lib/query-client';
 import { ApiRequestError, requireApiData } from '../lib/api-client';
+import { useTheme, type ThemePreference } from '../lib/theme';
 import { ErrorBanner } from './ErrorBanner';
 import { RegimeBadge } from './RegimeBadge';
 import { SyncDialog } from './SyncDialog';
 
-export function TopStatusBar({ onOpenDataCenter }: { onOpenDataCenter: () => void }) {
+const THEME_OPTIONS: Array<{ value: ThemePreference; label: string }> = [
+  { value: 'system', label: '跟随系统' },
+  { value: 'light', label: '浅色' },
+  { value: 'dark', label: '深色' },
+];
+
+export function TopStatusBar({
+  activePageLabel,
+  onOpenDataCenter,
+}: {
+  activePageLabel?: string | undefined;
+  onOpenDataCenter: () => void;
+}) {
   const { engine, syncBlocked, notice } = useJobStore();
+  const { preference, setPreference } = useTheme();
   const [syncOpen, setSyncOpen] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const ready = engine.status === 'READY';
@@ -39,10 +53,10 @@ export function TopStatusBar({ onOpenDataCenter }: { onOpenDataCenter: () => voi
 
   const warningCount = coverage.data?.warnings.length ?? 0;
   const lifecycleTone = ready && health.data?.status === 'ok'
-    ? 'bg-emerald-500'
+    ? 'bg-fall'
     : engine.status === 'FAILED'
-      ? 'bg-rose-500'
-      : 'bg-amber-400';
+      ? 'bg-rise'
+      : 'bg-warning';
   const lifecycleLabel = ready && health.data?.status === 'ok'
     ? '引擎就绪'
     : engine.status === 'FAILED'
@@ -66,46 +80,77 @@ export function TopStatusBar({ onOpenDataCenter }: { onOpenDataCenter: () => voi
 
   const queryError = health.error ?? system.error ?? coverage.error;
   const apiError = queryError instanceof ApiRequestError ? queryError.apiError : null;
+
   return (
     <>
-      <header className="sticky top-0 z-20 border-b border-line bg-white/95 px-8 py-3">
+      <header className="sticky top-0 z-20 border-b border-line bg-panel/95 px-6 py-2 backdrop-blur-sm">
         <div className="flex min-h-9 flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-            <div className="flex items-center gap-2" aria-live="polite">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            {activePageLabel && (
+              <>
+                <span className="text-sm font-semibold tracking-tight text-ink">{activePageLabel}</span>
+                <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+              </>
+            )}
+
+            <RegimeBadge regime={system.data?.latest_regime?.confirmed_regime} />
+
+            <div className="flex items-center gap-1.5 text-xs text-muted">
+              <Activity size={14} strokeWidth={1.5} className="text-muted" aria-hidden="true" />
+              <span className="font-mono tabular-nums">{formatDateRange(system.data?.market_date_bounds)}</span>
+            </div>
+
+            <span className="hidden h-3.5 w-px bg-line lg:block" aria-hidden="true" />
+
+            <div className="flex items-center gap-1.5" aria-live="polite">
               <span className={`size-2 rounded-full ${lifecycleTone}`} aria-hidden="true" />
-              <span className="text-sm font-medium text-ink">{lifecycleLabel}</span>
+              <span className="text-xs font-medium text-secondary">{lifecycleLabel}</span>
               {(engine.status === 'FAILED' || engine.status === 'STOPPED') && (
                 <button className="icon-button ml-0.5 text-tide" type="button" onClick={() => void restart()} disabled={restarting} aria-label="重启本地引擎">
-                  <RotateCw className={restarting ? 'animate-spin motion-reduce:animate-none' : ''} size={16} strokeWidth={1.5} aria-hidden="true" />
+                  <RotateCw className={restarting ? 'animate-spin motion-reduce:animate-none' : ''} size={15} strokeWidth={1.5} aria-hidden="true" />
                 </button>
               )}
             </div>
 
-            <span className="hidden h-4 w-px bg-line lg:block" aria-hidden="true" />
-            <div className="flex items-center gap-2 text-xs text-muted">
-              <Activity size={16} strokeWidth={1.5} className="text-muted" aria-hidden="true" />
-              <span className="font-mono tabular-nums">{formatDateRange(system.data?.market_date_bounds)}</span>
-            </div>
-            <RegimeBadge regime={system.data?.latest_regime?.confirmed_regime} />
             {system.data && (
-              <span className="rounded-md border border-line bg-surface px-2 py-0.5 text-xs font-medium text-muted">
+              <span className="hidden rounded-md border border-line bg-surface px-2 py-0.5 text-xs font-medium text-muted xl:inline-flex">
                 Tushare {system.data.tushare_configured ? '已配置' : '未配置'}
               </span>
             )}
           </div>
 
           <div className="flex items-center gap-2">
-            <button className="button-secondary" type="button" onClick={onOpenDataCenter} disabled={!ready}>
-              <AlertTriangle size={16} strokeWidth={1.5} aria-hidden="true" />
+            <div className="segmented" role="group" aria-label="界面主题">
+              {THEME_OPTIONS.map((option) => (
+                <button
+                  key={option.value}
+                  type="button"
+                  className={`segmented-btn ${preference === option.value ? 'segmented-btn-active' : ''}`}
+                  aria-pressed={preference === option.value}
+                  onClick={() => setPreference(option.value)}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+
+            <button className="button-secondary button-sm" type="button" onClick={onOpenDataCenter} disabled={!ready}>
+              <AlertTriangle size={14} strokeWidth={1.5} aria-hidden="true" />
               <span>数据覆盖</span>
-              {warningCount > 0 && <span className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-xs font-medium tabular-nums text-warning">{warningCount}</span>}
+              {warningCount > 0 && (
+                <span className="rounded bg-warning-soft px-1.5 py-0.5 font-mono text-xs font-medium tabular-nums text-warning">
+                  {warningCount}
+                </span>
+              )}
             </button>
-            <button className="button-primary" type="button" onClick={() => setSyncOpen(true)} disabled={!ready || syncBlocked}>
-              <ArrowDownToLine size={16} strokeWidth={1.5} aria-hidden="true" />
+
+            <button className="button-primary button-sm" type="button" onClick={() => setSyncOpen(true)} disabled={!ready || syncBlocked}>
+              <ArrowDownToLine size={14} strokeWidth={1.5} aria-hidden="true" />
               <span>{syncBlocked ? '同步进行中' : '增量同步'}</span>
             </button>
           </div>
         </div>
+
         {engine.message && engine.status !== 'READY' && (
           <p className="mt-2 text-xs text-muted" role="status">{engine.message}</p>
         )}
