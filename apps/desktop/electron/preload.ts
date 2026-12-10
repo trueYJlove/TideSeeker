@@ -50,6 +50,10 @@ const bridge: DesktopBridge = {
       return () => ipcRenderer.removeListener('engine:lifecycle-change', listener);
     },
   },
+  window: {
+    platform: process.platform,
+    setTheme: (theme) => ipcRenderer.invoke('window:set-theme', theme) as Promise<{ status: string }>,
+  },
 };
 
 contextBridge.exposeInMainWorld('tideseeker', bridge);

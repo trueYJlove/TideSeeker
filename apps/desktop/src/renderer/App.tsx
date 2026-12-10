@@ -61,12 +61,13 @@ export function App() {
   const consumeBacktestPreset = useCallback(() => setBacktestPreset(null), []);
 
   const activeNav = enabledNavigation.find((item) => item.id === activePage);
+  const isMacInset = typeof window !== 'undefined' && window.tideseeker?.window?.platform === 'darwin';
 
   return (
     <div className="flex h-screen min-w-[1080px] overflow-hidden bg-canvas text-ink">
-      <aside className="flex w-[56px] shrink-0 flex-col items-center border-r border-line bg-rail py-3">
+      <aside className={`flex w-[56px] shrink-0 flex-col items-center border-r border-line bg-rail pb-3 ${isMacInset ? 'pt-10' : 'pt-2.5'}`}>
         <div
-          className="mb-3 flex size-9 items-center justify-center rounded-[10px] border border-line bg-white/95 shadow-card"
+          className="titlebar-drag mb-3 flex size-9 items-center justify-center rounded-[10px] border border-line bg-white/95 shadow-card"
           title="TideSeeker 寻潮者 · 盘后量化研究工作台"
         >
           <img

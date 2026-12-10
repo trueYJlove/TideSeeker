@@ -20,7 +20,11 @@ function assertTrustedSender(event: IpcMainInvokeEvent, window: BrowserWindow | 
   }
 }
 
-export function registerIpcBridge(engine: EngineManager, getWindow: () => BrowserWindow | null): () => void {
+export function registerIpcBridge(
+  engine: EngineManager,
+  getWindow: () => BrowserWindow | null,
+  windowHooks?: { setTheme?: (theme: 'light' | 'dark') => void },
+): () => void {
   const api = createApiProxy(engine);
   const handlers: string[] = [];
   const register = (channel: string, handler: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) => {
@@ -33,6 +37,13 @@ export function registerIpcBridge(engine: EngineManager, getWindow: () => Browse
 
   register('engine:get-lifecycle-state', () => engine.getLifecycleState());
   register('engine:restart', () => engine.restart().catch(() => engine.getLifecycleState()));
+  register('window:set-theme', (_event, theme: unknown) => {
+    if (theme !== 'light' && theme !== 'dark') {
+      throw new Error('INVALID_THEME');
+    }
+    windowHooks?.setTheme?.(theme);
+    return { status: 'ok' };
+  });
   for (const methodName of API_METHODS) {
     register(`api:${methodName}`, (_event, ...args) => {
       const method = api[methodName] as (...values: unknown[]) => Promise<unknown>;

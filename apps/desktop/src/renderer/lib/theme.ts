@@ -30,10 +30,23 @@ function resolveTheme(preference: ThemePreference): ResolvedTheme {
   return preference === 'system' ? readSystemTheme() : preference;
 }
 
+let lastSyncedWindowTheme: ResolvedTheme | null = null;
+
+function syncWindowTheme(resolved: ResolvedTheme): void {
+  if (typeof window === 'undefined') return;
+  const setTheme = window.tideseeker?.window?.setTheme;
+  if (typeof setTheme !== 'function') return;
+  if (lastSyncedWindowTheme === resolved) return;
+  lastSyncedWindowTheme = resolved;
+  void setTheme(resolved).catch(() => undefined);
+}
+
 function applyThemeToDocument(resolved: ResolvedTheme): void {
-  if (typeof document === 'undefined') return;
-  document.documentElement.dataset.theme = resolved;
-  document.documentElement.style.colorScheme = resolved;
+  if (typeof document !== 'undefined') {
+    document.documentElement.dataset.theme = resolved;
+    document.documentElement.style.colorScheme = resolved;
+  }
+  syncWindowTheme(resolved);
 }
 
 class ThemeStore {

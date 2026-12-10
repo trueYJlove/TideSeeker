@@ -78,6 +78,10 @@ export interface DesktopBridge {
     restart(): Promise<EngineLifecycleState>;
     onLifecycleChange(callback: (state: EngineLifecycleState) => void): () => void;
   };
+  window?: {
+    platform: string;
+    setTheme(theme: 'light' | 'dark'): Promise<{ status: string }>;
+  };
 }
 
 export interface EngineLifecycleState {

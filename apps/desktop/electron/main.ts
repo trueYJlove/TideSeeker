@@ -1,4 +1,4 @@
-import { app, BrowserWindow, session } from 'electron';
+import { app, BrowserWindow, Menu, nativeTheme, session } from 'electron';
 import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -12,6 +12,12 @@ const hasSingleInstance = app.requestSingleInstanceLock();
 if (!hasSingleInstance) {
   app.quit();
 } else {
+  if (process.platform === 'win32') app.setAppUserModelId('com.tideseeker.desktop');
+  const TITLEBAR_HEIGHT = 48;
+  const WINDOW_THEME_COLORS = {
+    light: { background: '#f7f6f2', symbol: '#171d1f' },
+    dark: { background: '#101316', symbol: '#ecf2f5' },
+  } as const;
   const appRoot = resolve(app.getAppPath());
   const repoRoot = app.isPackaged
     ? process.env.TIDESEEKER_REPO_ROOT ?? process.resourcesPath
@@ -58,15 +64,44 @@ if (!hasSingleInstance) {
       ? fallbackIcon
       : undefined;
 
+  function applyWindowTheme(window: BrowserWindow | null, theme: 'light' | 'dark'): void {
+    if (!window || window.isDestroyed()) return;
+    const colors = WINDOW_THEME_COLORS[theme];
+    window.setBackgroundColor(colors.background);
+    if (process.platform === 'win32' && typeof window.setTitleBarOverlay === 'function') {
+      window.setTitleBarOverlay({
+        color: '#00000000',
+        symbolColor: colors.symbol,
+        height: TITLEBAR_HEIGHT,
+      });
+    }
+  }
+
   function createWindow(): BrowserWindow {
+    const initialTheme = nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
     const window = new BrowserWindow({
       width: 1440,
       height: 920,
       minWidth: 1080,
       minHeight: 700,
       show: false,
-      backgroundColor: '#F2F5F3',
+      backgroundColor: WINDOW_THEME_COLORS[initialTheme].background,
       title: 'TideSeeker 寻潮者',
+      autoHideMenuBar: true,
+      titleBarStyle: process.platform === 'darwin'
+        ? 'hiddenInset'
+        : process.platform === 'win32'
+          ? 'hidden'
+          : 'default',
+      ...(process.platform === 'win32'
+        ? {
+            titleBarOverlay: {
+              color: '#00000000',
+              symbolColor: WINDOW_THEME_COLORS[initialTheme].symbol,
+              height: TITLEBAR_HEIGHT,
+            },
+          }
+        : {}),
       ...(windowIcon ? { icon: windowIcon } : {}),
       webPreferences: {
         preload: resolve(dirname(fileURLToPath(import.meta.url)), '../preload/preload.cjs'),
@@ -103,6 +138,7 @@ if (!hasSingleInstance) {
     window.on('closed', () => {
       if (mainWindow === window) mainWindow = null;
     });
+    if (process.platform !== 'darwin') window.setMenuBarVisibility(false);
     if (!app.isPackaged && rendererUrl) void window.loadURL(rendererUrl);
     else void window.loadFile(productionHtml);
     return window;
@@ -125,8 +161,11 @@ if (!hasSingleInstance) {
   app.on('second-instance', () => openMainWindow());
   app.on('activate', () => openMainWindow());
   app.whenReady().then(async () => {
+    if (process.platform !== 'darwin') Menu.setApplicationMenu(null);
     applyContentSecurityPolicy();
-    registerIpcBridge(engine, () => mainWindow);
+    registerIpcBridge(engine, () => mainWindow, {
+      setTheme: (theme) => applyWindowTheme(mainWindow, theme),
+    });
     openMainWindow();
     await engine.start();
   }).catch((error: unknown) => {

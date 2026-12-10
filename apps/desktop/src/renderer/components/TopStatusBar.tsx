@@ -28,6 +28,7 @@ export function TopStatusBar({
   const [syncOpen, setSyncOpen] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const ready = engine.status === 'READY';
+  const isWinOverlay = typeof window !== 'undefined' && window.tideseeker?.window?.platform === 'win32';
 
   const health = useQuery({
     queryKey: ['system-health'],
@@ -83,8 +84,10 @@ export function TopStatusBar({
 
   return (
     <>
-      <header className="sticky top-0 z-20 border-b border-line bg-panel/95 px-6 py-2 backdrop-blur-sm">
-        <div className="flex min-h-9 flex-wrap items-center justify-between gap-3">
+      <header className="sticky top-0 z-20 border-b border-line bg-panel/95 backdrop-blur-sm">
+        <div
+          className={`titlebar-drag flex min-h-12 flex-wrap items-center justify-between gap-3 px-6 py-1.5 ${isWinOverlay ? 'titlebar-win-overlay' : ''}`}
+        >
           <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
             {activePageLabel && (
               <>
@@ -151,11 +154,15 @@ export function TopStatusBar({
           </div>
         </div>
 
-        {engine.message && engine.status !== 'READY' && (
-          <p className="mt-2 text-xs text-muted" role="status">{engine.message}</p>
-        )}
-        {apiError && <div className="mt-3"><ErrorBanner error={apiError} /></div>}
-        {notice && <div className="mt-3"><ErrorBanner error={notice} onDismiss={() => jobStore.dismissNotice()} /></div>}
+        {(engine.message && engine.status !== 'READY') || apiError || notice ? (
+          <div className="px-6 pb-2">
+            {engine.message && engine.status !== 'READY' && (
+              <p className="mt-1 text-xs text-muted" role="status">{engine.message}</p>
+            )}
+            {apiError && <div className="mt-2"><ErrorBanner error={apiError} /></div>}
+            {notice && <div className="mt-2"><ErrorBanner error={notice} onDismiss={() => jobStore.dismissNotice()} /></div>}
+          </div>
+        ) : null}
       </header>
 
       <SyncDialog

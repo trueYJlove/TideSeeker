@@ -225,6 +225,23 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .job-progress::-webkit-progress-value { border-radius: 999px; background: rgb(var(--ts-tide)); }
 .job-progress::-moz-progress-bar { border-radius: 999px; background: rgb(var(--ts-tide)); }
 
+.titlebar-drag {
+  -webkit-app-region: drag;
+  user-select: none;
+}
+.titlebar-drag button,
+.titlebar-drag a,
+.titlebar-drag input,
+.titlebar-drag select,
+.titlebar-drag textarea,
+.titlebar-no-drag {
+  -webkit-app-region: no-drag;
+  user-select: auto;
+}
+.titlebar-win-overlay {
+  padding-right: max(148px, calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 12px));
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; }
 }
