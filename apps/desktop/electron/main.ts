@@ -13,7 +13,7 @@ if (!hasSingleInstance) {
   app.quit();
 } else {
   if (process.platform === 'win32') app.setAppUserModelId('com.tideseeker.desktop');
-  const TITLEBAR_HEIGHT = 48;
+  const TITLEBAR_HEIGHT = 40;
   const WINDOW_THEME_COLORS = {
     light: { background: '#f7f6f2', symbol: '#171d1f' },
     dark: { background: '#101316', symbol: '#ecf2f5' },

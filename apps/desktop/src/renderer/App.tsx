@@ -1,6 +1,8 @@
 import { useCallback, useRef, useState } from 'react';
 import { Activity, BarChart3, BriefcaseBusiness, ChartNoAxesCombined, CircleUserRound, Compass, Database } from 'lucide-react';
 import logoUrl from './assets/logo.png';
+import logoDarkUrl from './assets/logo-dark.png';
+import { useTheme } from './lib/theme';
 import { JobProgressBar } from './components/JobProgressBar';
 import { TopStatusBar } from './components/TopStatusBar';
 import { BacktestLabPage } from './pages/BacktestLab';
@@ -60,21 +62,24 @@ export function App() {
   };
   const consumeBacktestPreset = useCallback(() => setBacktestPreset(null), []);
 
+  const { resolved } = useTheme();
   const activeNav = enabledNavigation.find((item) => item.id === activePage);
   const isMacInset = typeof window !== 'undefined' && window.tideseeker?.window?.platform === 'darwin';
 
   return (
     <div className="flex h-screen min-w-[1080px] overflow-hidden bg-canvas text-ink">
-      <aside className={`flex w-[56px] shrink-0 flex-col items-center border-r border-line bg-rail pb-3 ${isMacInset ? 'pt-10' : 'pt-2.5'}`}>
-        <div
-          className="titlebar-drag mb-3 flex size-9 items-center justify-center rounded-[10px] border border-line bg-white/95 shadow-card"
-          title="TideSeeker 寻潮者 · 盘后量化研究工作台"
-        >
-          <img
-            src={logoUrl}
-            alt="TideSeeker"
-            className="size-[24px] shrink-0 object-contain"
-          />
+      <aside className={`flex w-[56px] shrink-0 flex-col items-center border-r border-line bg-rail pb-3 ${isMacInset ? 'pt-10' : 'pt-0'}`}>
+        <div className={`titlebar-drag flex w-full items-center justify-center ${isMacInset ? 'mb-3' : 'mb-2 h-10'}`}>
+          <div
+            className="flex size-8 items-center justify-center rounded-[9px] border border-line bg-panel shadow-card"
+            title="TideSeeker 寻潮者 · 盘后量化研究工作台"
+          >
+            <img
+              src={resolved === 'dark' ? logoDarkUrl : logoUrl}
+              alt="TideSeeker"
+              className="size-[22px] shrink-0 object-contain"
+            />
+          </div>
         </div>
 
         <nav className="flex flex-col items-center gap-1.5" aria-label="主导航">

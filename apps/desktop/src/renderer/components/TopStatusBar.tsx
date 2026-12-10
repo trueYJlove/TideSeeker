@@ -86,7 +86,7 @@ export function TopStatusBar({
     <>
       <header className="sticky top-0 z-20 border-b border-line bg-panel/95 backdrop-blur-sm">
         <div
-          className={`titlebar-drag flex min-h-12 flex-wrap items-center justify-between gap-3 px-6 py-1.5 ${isWinOverlay ? 'titlebar-win-overlay' : ''}`}
+          className={`titlebar-drag flex min-h-10 flex-wrap items-center justify-between gap-3 px-5 py-1 ${isWinOverlay ? 'titlebar-win-overlay' : ''}`}
         >
           <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
             {activePageLabel && (

@@ -238,6 +238,12 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   -webkit-app-region: no-drag;
   user-select: auto;
 }
+.titlebar-drag .button-sm {
+  min-height: 28px;
+}
+.titlebar-drag .segmented-btn {
+  padding: 3px 9px;
+}
 .titlebar-win-overlay {
   padding-right: max(148px, calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 12px));
 }
