@@ -288,3 +288,45 @@ def test_coverage_poll_reuses_only_the_current_generation(
     assert data._coverage(store, config.database_path) == before and calls == 1
     store.write("daily_bars", daily_bars, year=2025)
     assert data._coverage(store, config.database_path) != before and calls == 2
+
+
+def test_coverage_without_calendar_skips_dated_tables(
+    workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    daily_bars: pl.DataFrame,
+    stock_basic: pl.DataFrame,
+) -> None:
+    config = initialize_workspace()
+    initialize_database(config.database_path)
+    store = ParquetStore(config.data_dir)
+    store.write("daily_bars", daily_bars, year=2025)
+    store.write("stock_basic", stock_basic)
+
+    scanned: set[str] = set()
+    original_scan = SnapshotReader.scan
+
+    def track_scan(
+        self: SnapshotReader,
+        name: str,
+        *,
+        start: date | None = None,
+        end: date | None = None,
+    ) -> pl.LazyFrame:
+        scanned.add(name)
+        return original_scan(self, name, start=start, end=end)
+
+    monkeypatch.setattr(SnapshotReader, "scan", track_scan)
+    token = "synthetic-test-token"
+    app = create_app(8765, token, config)
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
+        response = client.get(
+            "/api/v1/data/coverage", headers={"X-Session-Token": token}
+        )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["calendar"]["trading_sessions"] == 0
+    assert payload["daily_bars"]["covered_sessions"] == 0
+    assert payload["has_delisted"] is True
+    assert payload["warnings"] == []
+    assert scanned == {"trade_calendar", "stock_basic"}

@@ -198,11 +198,7 @@ class WorkspaceRepository:
             ):
                 stored = dict(row)
                 current = strategies.get(str(stored["id"]))
-                if (
-                    current is not None
-                    and current.get("is_builtin")
-                    and not bool(stored["is_builtin"])
-                ):
+                if current is not None and current.get("is_builtin"):
                     continue
                 strategies[str(stored["id"])] = {
                     **stored,
@@ -617,6 +613,8 @@ class WorkspaceRepository:
                 )
             )
         with transaction(self._path, immediate=True) as db:
+            # Register newly used YAML, but a historical run must not save its
+            # input over a more recent strategy configuration.
             registered = db.execute(
                 "SELECT is_builtin FROM strategies WHERE id=?", (strategy.id,)
             ).fetchone()
@@ -626,10 +624,7 @@ class WorkspaceRepository:
                 """INSERT INTO strategies
                 (id, version, yaml_content, content_hash, is_builtin, is_active,
                  updated_at)
-                VALUES (?, ?, ?, ?, ?, 1, ?) ON CONFLICT(id) DO UPDATE SET
-                version=excluded.version, yaml_content=excluded.yaml_content,
-                content_hash=excluded.content_hash, is_builtin=excluded.is_builtin,
-                updated_at=excluded.updated_at""",
+                VALUES (?, ?, ?, ?, ?, 1, ?) ON CONFLICT(id) DO NOTHING""",
                 (
                     strategy.id,
                     strategy.version,

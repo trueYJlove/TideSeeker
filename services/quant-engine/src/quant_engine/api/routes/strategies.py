@@ -4,7 +4,6 @@ from asyncio import to_thread
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 import yaml
 from fastapi import APIRouter, Request, status
@@ -34,7 +33,6 @@ from quant_engine.api.strategy_service import (
     load_strategy,
     validate_strategy_id,
 )
-from quant_engine.data.store import replace_staged_file
 from quant_engine.db.repositories import WorkspaceRepository
 from quant_engine.db.sqlite import transaction
 from quant_engine.factors.registry import FactorRegistry
@@ -223,98 +221,70 @@ async def validate_strategy(payload: StrategyValidateRequest) -> dict[str, objec
     }
 
 
-def _strategy_file(config_root: Path, strategy_id: str) -> tuple[Path, Path]:
-    directory = config_root / "strategies"
-    directory.mkdir(parents=True, exist_ok=True)
-    resolved_directory = directory.resolve()
-    destination = (resolved_directory / f"{strategy_id}.yaml").resolve()
-    if destination.parent != resolved_directory:
-        raise ApiError(400, "INVALID_ARGUMENT", "Invalid strategy path")
-    return resolved_directory, destination
-
-
 def _write_strategy(
     database_path: Path,
-    config_root: Path,
     config: StrategyConfig,
     content: str,
     digest: str,
     *,
-    is_active: bool,
+    is_active: bool | None,
     create_only: bool,
+    replace_content: bool = True,
+    fallback_active: bool = True,
 ) -> StrategyMetadata:
-    directory, destination = _strategy_file(config_root, config.id)
-    old_content = destination.read_bytes() if destination.is_file() else None
-    with NamedTemporaryFile(
-        mode="w",
-        encoding="utf-8",
-        dir=directory,
-        prefix=f".{config.id}.",
-        suffix=".tmp",
-        delete=False,
-    ) as stream:
-        staged = Path(stream.name)
-        stream.write(content)
-        stream.flush()
+    """Commit one authoritative strategy record, without writing a YAML mirror."""
     timestamp = _now()
-    published = False
-    try:
-        with transaction(database_path, immediate=True) as db:
-            existing = db.execute(
-                "SELECT is_builtin FROM strategies WHERE id=?", (config.id,)
-            ).fetchone()
-            if create_only and existing is not None:
+    with transaction(database_path, immediate=True) as db:
+        existing = db.execute(
+            """SELECT version, content_hash, is_builtin, is_active
+            FROM strategies WHERE id=?""",
+            (config.id,),
+        ).fetchone()
+        if existing is not None:
+            if create_only:
                 raise ApiError(
                     409,
                     "CONFLICT",
                     "Strategy already exists",
                     {"reason": "STRATEGY_ALREADY_EXISTS"},
                 )
-            if existing is not None and bool(existing[0]):
+            if existing[2]:
                 raise ApiError(
                     403,
                     "FORBIDDEN",
                     "Built-in strategies are immutable",
                     {"reason": "BUILTIN_STRATEGY_IMMUTABLE"},
                 )
+            # An activation-only save must not restore an older, pre-lock YAML.
+            active = bool(existing[3]) if is_active is None else is_active
+            if replace_content:
+                version = config.version
+                db.execute(
+                    """UPDATE strategies SET version=?, yaml_content=?, content_hash=?,
+                    is_active=?, updated_at=? WHERE id=?""",
+                    (version, content, digest, active, timestamp, config.id),
+                )
+            else:
+                version, digest = existing[:2]
+                db.execute(
+                    "UPDATE strategies SET is_active=?, updated_at=? WHERE id=?",
+                    (active, timestamp, config.id),
+                )
+        else:
+            version = config.version
+            active = fallback_active if is_active is None else is_active
             db.execute(
                 """INSERT INTO strategies
                 (id, version, yaml_content, content_hash, is_builtin, is_active,
-                 updated_at)
-                VALUES (?, ?, ?, ?, 0, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET version=excluded.version,
-                yaml_content=excluded.yaml_content, content_hash=excluded.content_hash,
-                is_active=excluded.is_active, updated_at=excluded.updated_at""",
-                (config.id, config.version, content, digest, is_active, timestamp),
+                 updated_at) VALUES (?, ?, ?, ?, 0, ?, ?)""",
+                (config.id, version, content, digest, active, timestamp),
             )
-            replace_staged_file(staged, destination)
-            published = True
-    except Exception:
-        staged.unlink(missing_ok=True)
-        if published:
-            try:
-                if old_content is None:
-                    destination.unlink(missing_ok=True)
-                else:
-                    with NamedTemporaryFile(
-                        mode="wb",
-                        dir=directory,
-                        prefix=f".{config.id}.restore.",
-                        suffix=".tmp",
-                        delete=False,
-                    ) as restore_stream:
-                        restore = Path(restore_stream.name)
-                        restore_stream.write(old_content)
-                    replace_staged_file(restore, destination)
-            except OSError:
-                pass
-        raise
     return StrategyMetadata(
         id=config.id,
-        version=config.version,
+        version=version,
         content_hash=digest,
         is_builtin=False,
-        is_active=is_active,
+        is_active=active,
         updated_at=timestamp,
     )
 
@@ -343,7 +313,6 @@ def _create_strategy(
         )
     return _write_strategy(
         database_path,
-        config_root,
         config,
         content,
         digest,
@@ -432,13 +401,12 @@ async def update_strategy(
     metadata = await to_thread(
         _write_strategy,
         context.config.database_path,
-        context.config.root,
         config,
         content,
         digest,
-        is_active=payload.is_active
-        if payload.is_active is not None
-        else loaded.is_active,
+        is_active=payload.is_active,
         create_only=False,
+        replace_content=payload.yaml_content is not None,
+        fallback_active=loaded.is_active,
     )
     return {"metadata": metadata}

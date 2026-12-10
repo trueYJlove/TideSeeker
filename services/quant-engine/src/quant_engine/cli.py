@@ -20,6 +20,7 @@ from quant_engine.backtest.run import run_backtest
 from quant_engine.config import WorkspaceConfig, initialize_workspace
 from quant_engine.data.base import BaseDataProvider, DateRange, ProviderError
 from quant_engine.data.etl import IncrementalETL
+from quant_engine.data.generations import prune_generations
 from quant_engine.data.providers.akshare import AKShareIndexProvider
 from quant_engine.data.providers.baostock import BaoStockProvider
 from quant_engine.data.providers.local_parquet import LocalParquetProvider
@@ -317,6 +318,15 @@ def _parser() -> argparse.ArgumentParser:
     )
     backtest.set_defaults(handler=_backtest)
 
+    prune = commands.add_parser(
+        "prune-market-generations",
+        help="preview old market generations eligible for explicit cleanup",
+    )
+    prune.add_argument("--workspace", type=Path, required=True)
+    prune.add_argument("--apply", action="store_true", help="perform the cleanup")
+    prune.add_argument("--keep", type=int, default=2, help="previous generations kept")
+    prune.add_argument("--min-age-days", type=int, default=7)
+
     openapi = commands.add_parser(
         "export-openapi", help="export the local API OpenAPI 3.1 schema"
     )
@@ -353,6 +363,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.output.write_text(content, encoding="utf-8")
         return 0
     try:
+        if args.command == "prune-market-generations":
+            result = prune_generations(
+                args.workspace.expanduser() / "data",
+                apply=args.apply,
+                keep=args.keep,
+                min_age_days=args.min_age_days,
+            )
+            print(json.dumps(result, allow_nan=False))
+            return 0
         config = initialize_workspace()
         initialize_database(config.database_path)
         repository = WorkspaceRepository(config.database_path)

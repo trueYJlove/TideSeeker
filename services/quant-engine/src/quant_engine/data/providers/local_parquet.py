@@ -1,7 +1,9 @@
 """Read a local data drop laid out like a TideSeeker data directory."""
 
+from contextlib import ExitStack
 from datetime import date
 from pathlib import Path
+from threading import Lock
 
 import polars as pl
 
@@ -16,8 +18,8 @@ from quant_engine.data.base import (
     as_date,
     required_date,
 )
+from quant_engine.data.generations import pin_publication
 from quant_engine.data.providers._rows import portable_row, stock_row
-from quant_engine.data.store import published_directory
 
 _STOCK_TYPES = {"1", "A", "A_SHARE", "A股", "股票", "STOCK", "EQUITY"}
 _EXCHANGES = {
@@ -46,7 +48,29 @@ class LocalParquetProvider(BaseDataProvider):
 
     def __init__(self, directory: Path) -> None:
         super().__init__()
-        self._root = published_directory(directory.resolve())
+        self._directory = directory.resolve()
+        self._lease_lock = Lock()
+        self._lease = ExitStack()
+        self._pinned: Path | None = None
+
+    @property
+    def _root(self) -> Path:
+        with self._lease_lock:
+            if self._pinned is None:
+                self._pinned = self._lease.enter_context(
+                    pin_publication(self._directory)
+                )
+            return self._pinned
+
+    def abort(self) -> None:
+        # A Polars read cannot be interrupted here. Keep the source pinned
+        # until ETL has joined its workers and calls close().
+        self._abort_event.set()
+
+    def close(self) -> None:
+        with self._lease_lock:
+            self._lease.close()
+            self._pinned = None
 
     @property
     def identity(self) -> str:

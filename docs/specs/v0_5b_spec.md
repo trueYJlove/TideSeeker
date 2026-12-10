@@ -107,9 +107,10 @@ ALTER TABLE strategies ADD COLUMN updated_at TEXT;
 | `POST /api/v1/strategies` | `createStrategy` | 返回 **`201`**。Body: `{ "id": "my_custom_v1", "yaml_content": "...", "is_active": true }`（无外层冗余 `version`，以 YAML 内 `version` 为准）。校验 `id` 正则、禁用 `validate`、校验 `parsed.id == id`、查重（冲突返回 `409 CONFLICT` + `details.reason = "STRATEGY_ALREADY_EXISTS"`）、强制 `is_builtin = 0`。 |
 | `PUT /api/v1/strategies/{strategy_id}` | `updateStrategy` | 返回 `200`。Body: `{ "yaml_content?": "...", "is_active?": true }`。若目标 `is_builtin == 1` 返回 `403 FORBIDDEN` + `details.reason = "BUILTIN_STRATEGY_IMMUTABLE"`；若提供 `yaml_content` 则校验 `parsed.id == strategy_id` 并重算 `content_hash`。 |
 
-**策略双写与加载一致性修复**：
-- 写入顺序统一为：内存校验 → 写 `.tmp` → SQLite 事务提交 → `replace_staged_file`（含 Windows 重试）原子落盘 `workspace/strategies/{id}.yaml`（失败回滚 DB 并清理临时文件）。
-- 修复 `api/routes/screening.py`（及复用的 `backtest.py`）中的 `_strategy()`：禁止 `workspace/strategies/` 同名文件覆盖内置策略；发起新选股/新回测前校验 `is_active == 1`（停用策略返回 `409 CONFLICT` + `details.reason = "STRATEGY_INACTIVE"`）。
+**策略保存与加载一致性**：
+- 策略工坊通过单个 SQLite 事务保存已校验的 YAML 正文、版本、摘要和启用状态，不再同时写工作区 YAML。仅修改启用状态时，不覆盖已有正文。选股记录实际使用的策略版本与摘要，不用历史运行的正文覆盖当前策略。
+- 启动和保存不迁移、删除或覆盖已有 `workspace/strategies/{id}.yaml` 或 `.yml`。内置策略优先；已有 SQLite 策略以库内版本为准；只有文件时仍可按 ID 加载，首次保存或生成选股快照时登记到 SQLite。手写文件有独立修改时，可审阅后显式提交到策略工坊，不自动覆盖数据库。
+- 需要 YAML 副本时，复制策略工坊的 YAML 视图，或保存 `getStrategyDetail` 的 `yaml_content` 字段。CLI 仍接受显式 YAML 路径。创建同名策略时保护已有文件，停用策略不能启动新的选股或回测。
 
 ### 3.5 桌面端 IPC、代理与工具链同步（Stage 1 同步完成）
 

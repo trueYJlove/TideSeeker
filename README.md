@@ -171,3 +171,18 @@ pnpm --filter @tideseeker/desktop dev
 ### CLI Python 因子信任边界
 
 先审阅本地插件，计算文件原始字节的 SHA-256。每个 `--plugin FILE` 依次配一个 `--trust-plugin-sha256 HEX`；可用 `sha256sum FILE` 或 PowerShell `Get-FileHash FILE -Algorithm SHA256` 核对。CLI 在同一份已核验字节上运行表达式检查和 120/90 交易日因果性回归，成功结果会列出受信摘要。插件与 CLI 共享进程权限；执行不受信 Python 需要另行设计进程隔离。桌面策略只使用内置因子。
+
+### 旧行情代际维护
+
+`data/.generations/` 保留此前发布的行情视图。不要手动删其中的目录；先确保应用和 CLI 都已升级，关闭旧版进程、直接用 Polars/DuckDB 打开的外部读者和正在使用该目录的工具。首次操作建议关掉桌面端，并在已备份的工作区副本上预览。
+
+在 `services/quant-engine` 下执行（把 `WORKSPACE` 换成工作区根目录，不是 `data` 子目录）：
+
+```bash
+uv run quant-engine prune-market-generations --workspace "WORKSPACE"
+uv run quant-engine prune-market-generations --workspace "WORKSPACE" --apply
+```
+
+默认仅预览，不删除。显式加 `--apply` 才重新检查并执行。保留 `CURRENT`、尽可能保留至少两个前代，以及修改时间不足七天的旧代际；`--keep` 和 `--min-age-days` 可调，分别不低于 2 和 1。已有旧代际若缺少祖先记录，用目录修改时间补足保留数量，并不因此认定这些目录都是可用备份。不会清理旧式平铺工作区、未知目录或链接。删除先把选中的目录改名移出候选集合；中断遗留会在下一次显式执行时重试。
+
+已升级的 Parquet/DuckDB 读取、版本化目录导入和发布过程会一直持有跨进程保护。有活动读者或发布者时命令会报忙，不会部分清理；等任务结束再试。此保护不覆盖旧版应用、外部直接读取或不支持可靠 SQLite 文件锁的文件系统。不自动启用清理，也不运行工作区数据库迁移。

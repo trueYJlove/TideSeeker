@@ -59,7 +59,12 @@ def _coverage_tables(read: SnapshotReader, pit_mode: str | None) -> dict[str, ob
     start, end = (days[0], days[-1]) if days else (None, None)
     denominator = len(days)
 
+    empty_store = ParquetStore(read.directory) if not days else None
+
     def within(name: str, column: str = "trade_date") -> pl.LazyFrame:
+        if empty_store is not None:
+            # No session can contribute; avoid even opening dated Parquet metadata.
+            return pl.LazyFrame(schema=empty_store.schema(name))
         return read.scan(name, start=start, end=end).filter(pl.col(column).is_in(days))
 
     day = pl.col("trade_date")

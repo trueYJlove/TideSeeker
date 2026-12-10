@@ -1,6 +1,9 @@
 import asyncio
 import json
+import subprocess
+import sys
 from datetime import date, timedelta
+from hashlib import sha256
 from pathlib import Path
 from threading import Event, get_ident
 
@@ -10,6 +13,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
+from quant_engine.api.strategy_service import LoadedStrategy, load_strategy
 from quant_engine.config import initialize_workspace
 from quant_engine.data.store import ParquetStore
 from quant_engine.db.repositories import WorkspaceRepository
@@ -26,8 +30,13 @@ def _strategy_yaml(strategy_id: str) -> str:
 
 
 def test_same_snapshot_rerun_separates_notes_from_members_and_benchmark(
-    workspace: Path, daily_bars: pl.DataFrame, stock_basic: pl.DataFrame
+    workspace: Path,
+    daily_bars: pl.DataFrame,
+    stock_basic: pl.DataFrame,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from quant_engine.api.routes import screening
+
     config = initialize_workspace()
     store = ParquetStore(config.data_dir)
     store.write("stock_basic", stock_basic)
@@ -136,6 +145,9 @@ def test_same_snapshot_rerun_separates_notes_from_members_and_benchmark(
         original = client.get(path).json()["snapshot_attribution"]
         assert original["weight_source"] == "SNAPSHOT"
         assert original["strategy_hash"]
+        in_flight = load_strategy(
+            "top_one", config.root, WorkspaceRepository(config.database_path)
+        )
         changed = yaml.safe_load(content(first))
         changed["version"] = "2"
         changed["sub_strategies"]["one"]["factors"] = [
@@ -148,6 +160,12 @@ def test_same_snapshot_rerun_separates_notes_from_members_and_benchmark(
             ).status_code
             == 200
         )
+        assert client.get(path).json()["snapshot_attribution"] == original
+        with monkeypatch.context() as patcher:
+            patcher.setattr(screening, "load_strategy", lambda *args: in_flight)
+            assert screen() == snapshot
+        current = client.get(f"{strategies}/top_one").json()
+        assert current["metadata"]["version"] == "2"
         assert client.get(path).json()["snapshot_attribution"] == original
 
         trade_id = trade.json()["trade"]["id"]
@@ -609,26 +627,22 @@ def test_v05b_local_api_contract_and_research_endpoints(
             changed_config, allow_unicode=True, sort_keys=False
         )
 
-        def fail_replace(_staged: Path, _destination: Path) -> None:
-            raise PermissionError("injected strategy publish failure")
-
-        with monkeypatch.context() as patcher:
-            patcher.setattr(
-                "quant_engine.api.routes.strategies.replace_staged_file", fail_replace
-            )
-            failed_update = client.put(
-                f"/api/v1/strategies/{custom_id}",
-                headers=headers,
-                json={"yaml_content": changed_yaml},
-            )
-        assert failed_update.status_code == 500
-        strategy_file = workspace / "strategies" / f"{custom_id}.yaml"
-        assert strategy_file.read_text(encoding="utf-8") == old_yaml
+        updated = client.put(
+            f"/api/v1/strategies/{custom_id}",
+            headers=headers,
+            json={"yaml_content": changed_yaml},
+        )
+        assert updated.status_code == 200
+        assert updated.json()["metadata"]["version"] == "1.1"
+        assert not (workspace / "strategies" / f"{custom_id}.yaml").exists()
         with transaction(config.database_path) as db:
-            stored_yaml = db.execute(
-                "SELECT yaml_content FROM strategies WHERE id=?", (custom_id,)
-            ).fetchone()[0]
-        assert stored_yaml == old_yaml
+            stored_yaml, digest = db.execute(
+                "SELECT yaml_content, content_hash FROM strategies WHERE id=?",
+                (custom_id,),
+            ).fetchone()
+        assert stored_yaml != old_yaml
+        assert yaml.safe_load(stored_yaml)["version"] == "1.1"
+        assert digest == sha256(stored_yaml.encode("utf-8")).hexdigest()
         deactivated = client.put(
             f"/api/v1/strategies/{custom_id}",
             headers=headers,
@@ -649,3 +663,194 @@ def test_v05b_local_api_contract_and_research_endpoints(
         )
         assert backtest.status_code == 409
         assert backtest.json()["error"]["details"]["reason"] == "STRATEGY_INACTIVE"
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT"])
+@pytest.mark.parametrize("crash_at", ["before_commit", "after_commit"])
+def test_strategy_save_recovers_as_one_version(
+    workspace: Path, method: str, crash_at: str
+) -> None:
+    config = initialize_workspace()
+    initialize_database(config.database_path)
+    strategy_id = "crash_candidate"
+    old_yaml = _strategy_yaml(strategy_id)
+    new_record = yaml.safe_load(old_yaml)
+    new_record["version"] = "2.0"
+    new_yaml = yaml.safe_dump(new_record, sort_keys=False)
+    headers = {"X-Session-Token": "synthetic-crash"}
+    base_url = "http://127.0.0.1:8766"
+    collection = "/api/v1/strategies"
+    detail = f"{collection}/{strategy_id}"
+    legacy = workspace / "strategies" / f"{strategy_id}.yaml"
+    if method == "PUT":
+        with TestClient(
+            create_app(8766, headers["X-Session-Token"], config), base_url=base_url
+        ) as client:
+            created = client.post(
+                collection,
+                headers=headers,
+                json={"id": strategy_id, "yaml_content": old_yaml},
+            )
+            assert created.status_code == 201
+        # Simulate a pre-upgrade mirror carrying handwritten notes.
+        legacy.parent.mkdir(exist_ok=True)
+        legacy.write_bytes(("# keep this comment\n" + old_yaml).encode("utf-8"))
+    previous_bytes = legacy.read_bytes() if legacy.exists() else None
+
+    crash = """
+import json
+import os
+import sys
+from contextlib import contextmanager
+from fastapi.testclient import TestClient
+from quant_engine.api.routes import strategies
+from quant_engine.config import initialize_workspace
+from quant_engine.local_api import create_app
+
+when, method, url, payload = sys.argv[1:]
+original = strategies.transaction
+
+@contextmanager
+def crash_transaction(*args, **kwargs):
+    with original(*args, **kwargs) as db:
+        yield db
+        if when == "before_commit":
+            os._exit(97)
+    os._exit(97)
+
+strategies.transaction = crash_transaction
+with TestClient(
+    create_app(8766, "synthetic-crash", initialize_workspace()),
+    base_url="http://127.0.0.1:8766",
+    headers={"X-Session-Token": "synthetic-crash"},
+) as client:
+    result = client.request(method, url, json=json.loads(payload))
+    raise RuntimeError(f"Expected to reach the commit boundary: {result.status_code}")
+"""
+    body = {"yaml_content": new_yaml, "is_active": False}
+    if method == "POST":
+        body["id"] = strategy_id
+    run = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            crash,
+            crash_at,
+            method,
+            collection if method == "POST" else detail,
+            json.dumps(body),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert run.returncode == 97, run.stderr
+
+    with TestClient(
+        create_app(8766, headers["X-Session-Token"], config), base_url=base_url
+    ) as restarted:
+        response = restarted.get(detail, headers=headers)
+        items = restarted.get(collection, headers=headers).json()["items"]
+        listed = [entry for entry in items if entry["id"] == strategy_id]
+        if method == "POST" and crash_at == "before_commit":
+            assert response.status_code == 404
+            assert not listed
+        else:
+            assert response.status_code == 200
+            data = response.json()
+            old = crash_at == "before_commit"
+            version = yaml.safe_load(old_yaml)["version"] if old else "2.0"
+            assert listed == [data["metadata"]]
+            assert data["metadata"]["version"] == version
+            assert data["metadata"]["is_active"] is old
+            assert yaml.safe_load(data["yaml_content"])["version"] == version
+            assert data["metadata"]["content_hash"] == sha256(
+                data["yaml_content"].encode("utf-8")
+            ).hexdigest()
+    assert (legacy.read_bytes() if legacy.exists() else None) == previous_bytes
+
+
+def test_file_only_strategy_keeps_original_yaml_when_adopted(workspace: Path) -> None:
+    config = initialize_workspace()
+    initialize_database(config.database_path)
+    repository = WorkspaceRepository(config.database_path)
+    strategy_id = "handwritten"
+    content = "# handwritten comment\n" + _strategy_yaml(strategy_id)
+    original = workspace / "strategies" / f"{strategy_id}.yml"
+    original.parent.mkdir(exist_ok=True)
+    original.write_bytes(content.encode("utf-8"))
+    endpoint = f"/api/v1/strategies/{strategy_id}"
+    with TestClient(
+        create_app(8766, "synthetic-file", config),
+        base_url="http://127.0.0.1:8766",
+        headers={"X-Session-Token": "synthetic-file"},
+    ) as client:
+        assert repository.strategy(strategy_id) is None
+        detail = client.get(endpoint)
+        assert detail.status_code == 200
+        assert detail.json()["yaml_content"] == content
+        duplicate = client.post(
+            "/api/v1/strategies", json={"id": strategy_id, "yaml_content": content}
+        )
+        assert duplicate.status_code == 409
+        assert client.put(endpoint, json={"is_active": False}).status_code == 200
+        detail = client.get(endpoint).json()
+        assert detail["metadata"]["is_active"] is False
+        assert detail["yaml_content"] == content
+    stored = repository.strategy(strategy_id)
+    assert stored is not None and stored["yaml_content"] == content
+    assert original.read_bytes() == content.encode("utf-8")
+    assert not original.with_suffix(".yaml").exists()
+
+
+def test_activation_does_not_overwrite_a_newer_yaml(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from quant_engine.api.routes import strategies
+
+    config = initialize_workspace()
+    initialize_database(config.database_path)
+    strategy_id = "activate_race"
+    content = _strategy_yaml(strategy_id)
+    new_doc = yaml.safe_load(content)
+    new_doc["version"] = "2.0"
+    newer = yaml.safe_dump(new_doc, sort_keys=False)
+    endpoint = f"/api/v1/strategies/{strategy_id}"
+    with TestClient(
+        create_app(8766, "synthetic-toggle", config),
+        base_url="http://127.0.0.1:8766",
+        headers={"X-Session-Token": "synthetic-toggle"},
+    ) as client:
+        assert client.post(
+            "/api/v1/strategies",
+            json={"id": strategy_id, "yaml_content": content},
+        ).status_code == 201
+
+        # Force a complete canonical write between the API's read and its save.
+        def interleave(
+            key: str,
+            root: Path,
+            repository: WorkspaceRepository,
+            *,
+            reject_inactive: bool,
+        ) -> LoadedStrategy:
+            previous = load_strategy(
+                key, root, repository, reject_inactive=reject_inactive
+            )
+            parsed, normal, digest = strategies._normalise(newer, None)
+            with transaction(config.database_path, immediate=True) as db:
+                db.execute(
+                    """UPDATE strategies SET version=?, yaml_content=?, content_hash=?
+                    WHERE id=?""",
+                    (parsed.version, normal, digest, key),
+                )
+            return previous
+
+        with monkeypatch.context() as patcher:
+            patcher.setattr(strategies, "load_strategy", interleave)
+            toggled = client.put(endpoint, json={"is_active": False})
+        assert toggled.status_code == 200
+        actual = client.get(endpoint).json()
+        assert actual["metadata"] == toggled.json()["metadata"]
+        assert actual["metadata"]["is_active"] is False
+        assert yaml.safe_load(actual["yaml_content"])["version"] == "2.0"

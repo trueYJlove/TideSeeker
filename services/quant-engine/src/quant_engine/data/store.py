@@ -10,12 +10,20 @@ from os import replace as atomic_replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import sleep
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import duckdb
 import polars as pl
 
 from quant_engine.concurrency import StorageRWLock
+from quant_engine.data.generations import (
+    generation_access,
+    pin_publication,
+    record_parent,
+)
+from quant_engine.data.generations import (
+    published_directory as published_directory,
+)
 from quant_engine.db.sqlite import transaction
 
 _IS_WINDOWS = os.name == "nt"
@@ -237,20 +245,6 @@ def _check_parquet(path: Path, table: _Table) -> None:
         raise ValueError(f"Unexpected Parquet schema in {path}")
 
 
-def published_directory(data_dir: Path) -> Path:
-    """Pin the active generation, including an original flat workspace."""
-    try:
-        identifier = (data_dir / "CURRENT").read_text(encoding="ascii")
-    except FileNotFoundError:
-        return data_dir
-    if UUID(identifier).hex != identifier:
-        raise ValueError("Invalid market generation identifier")
-    directory = data_dir / ".generations" / identifier
-    if not directory.is_dir():
-        raise ValueError("Published market generation is missing")
-    return directory
-
-
 class SnapshotReader:
     """Queries bound to the files of a single publication."""
 
@@ -378,9 +372,12 @@ class ParquetStore:
         """Build a private generation and switch readers with one atomic rename."""
         staging = self._data_dir / ".staging"
         staging.mkdir(parents=True, exist_ok=True)
-        with _STORAGE_LOCK.read_lock():
-            baseline = published_directory(self._data_dir)
-        with TemporaryDirectory(prefix="publish_", dir=staging) as temp:
+        with (
+            generation_access(self._data_dir),
+            TemporaryDirectory(prefix="publish_", dir=staging) as temp,
+        ):
+            with _STORAGE_LOCK.read_lock():
+                baseline = published_directory(self._data_dir)
             previous = ParquetStore(baseline)
             identifier = uuid4().hex
             directory = self._data_dir / ".generations" / identifier
@@ -402,6 +399,7 @@ class ParquetStore:
                     staged = Path(temp) / f"{sequence}.parquet"
                     destination = candidate._stage(name, frame, year, staged)
                     replace_staged_file(staged, destination)
+                record_parent(directory, baseline, self._data_dir)
                 pointer = Path(temp) / "CURRENT"
                 pointer.write_text(identifier, encoding="ascii")
                 with (
@@ -459,8 +457,8 @@ class ParquetStore:
 
     def read(self, name: str) -> pl.DataFrame:
         """Read all published partitions in the specified sort order."""
-        with _STORAGE_LOCK.read_lock():
-            return ParquetStore(published_directory(self._data_dir))._read(name)
+        with self.read_snapshot() as read:
+            return read(name)
 
     def read_stock_bars(
         self,
@@ -484,11 +482,9 @@ class ParquetStore:
 
     def market_date_bounds(self) -> tuple[date, date] | None:
         """Find available trading dates without materializing the quote columns."""
-        with _STORAGE_LOCK.read_lock():
+        with pin_publication(self._data_dir) as directory, _STORAGE_LOCK.read_lock():
             table = _TABLES["daily_bars"]
-            paths = ParquetStore(published_directory(self._data_dir))._files(
-                "daily_bars", table
-            )
+            paths = ParquetStore(directory)._files("daily_bars", table)
             if not paths:
                 return None
             for path in paths:
@@ -509,8 +505,7 @@ class ParquetStore:
     @contextmanager
     def read_snapshot(self, *, start: date | None = None) -> Iterator[SnapshotReader]:
         """Read a set of tables from one consistent workspace publication."""
-        with _STORAGE_LOCK.read_lock():
-            directory = published_directory(self._data_dir)
+        with pin_publication(self._data_dir) as directory, _STORAGE_LOCK.read_lock():
             yield SnapshotReader(
                 directory, start, immutable=directory != self._data_dir
             )
@@ -518,8 +513,12 @@ class ParquetStore:
     @contextmanager
     def duckdb_views(self) -> Iterator[duckdb.DuckDBPyConnection]:
         """Keep the referenced files stable for the lifetime of the view session."""
-        with _STORAGE_LOCK.read_lock(), duckdb.connect() as connection:
-            pinned = ParquetStore(published_directory(self._data_dir))
+        with (
+            pin_publication(self._data_dir) as directory,
+            _STORAGE_LOCK.read_lock(),
+            duckdb.connect() as connection,
+        ):
+            pinned = ParquetStore(directory)
             for name, table in _TABLES.items():
                 paths = pinned._files(name, table)
                 for path in paths:
