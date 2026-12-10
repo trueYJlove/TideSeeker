@@ -15,7 +15,8 @@ router = APIRouter(prefix="/api/v1/regime", tags=["regime"])
 
 
 def _latest(store: ParquetStore) -> dict[str, object]:
-    regimes = store.read("market_regime_daily")
+    with store.read_snapshot() as read:
+        regimes = read("market_regime_daily")
     return {"regime": regimes.row(-1, named=True) if not regimes.is_empty() else None}
 
 

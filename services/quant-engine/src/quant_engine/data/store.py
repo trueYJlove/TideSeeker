@@ -305,6 +305,46 @@ class SnapshotReader:
             today = pl.concat([today, prior.select(today.columns)])
         return today.sort("ts_code", "trade_date")
 
+    def read_stock_bars(
+        self,
+        ts_code: str,
+        *,
+        start: date | None = None,
+        end: date | None = None,
+        limit: int | None = None,
+    ) -> pl.DataFrame:
+        """Read one stock's daily bars from this pinned publication."""
+        if limit is not None and limit < 1:
+            raise ValueError("limit must be positive")
+        query = self.scan("daily_bars", start=start, end=end).filter(
+            pl.col("ts_code") == ts_code
+        )
+        query = query.sort("trade_date", descending=True)
+        if limit is not None:
+            query = query.limit(limit)
+        return query.collect().sort("trade_date")
+
+    def market_date_bounds(self) -> tuple[date, date] | None:
+        """Find available trading dates in this pinned publication."""
+        table = _TABLES["daily_bars"]
+        paths = self._store._files("daily_bars", table)
+        if not paths:
+            return None
+        for path in paths:
+            _check_parquet(path, table)
+        first, last = (
+            pl.scan_parquet(paths, hive_partitioning=False)
+            .select(
+                pl.col("trade_date").min().alias("first"),
+                pl.col("trade_date").max().alias("last"),
+            )
+            .collect()
+            .row(0)
+        )
+        if isinstance(first, date) and isinstance(last, date):
+            return first, last
+        return None
+
     def __call__(self, name: str, *, start: date | None = None) -> pl.DataFrame:
         lower = start or self._start if "trade_date" in _TABLES[name].schema else None
         return (
@@ -469,38 +509,13 @@ class ParquetStore:
         limit: int | None = None,
     ) -> pl.DataFrame:
         """Read one stock's daily bars with Parquet predicate pushdown."""
-        if limit is not None and limit < 1:
-            raise ValueError("limit must be positive")
         with self.read_snapshot() as read:
-            query = read.scan("daily_bars", start=start, end=end).filter(
-                pl.col("ts_code") == ts_code
-            )
-            query = query.sort("trade_date", descending=True)
-            if limit is not None:
-                query = query.limit(limit)
-            return query.collect().sort("trade_date")
+            return read.read_stock_bars(ts_code, start=start, end=end, limit=limit)
 
     def market_date_bounds(self) -> tuple[date, date] | None:
         """Find available trading dates without materializing the quote columns."""
-        with pin_publication(self._data_dir) as directory, _STORAGE_LOCK.read_lock():
-            table = _TABLES["daily_bars"]
-            paths = ParquetStore(directory)._files("daily_bars", table)
-            if not paths:
-                return None
-            for path in paths:
-                _check_parquet(path, table)
-            first, last = (
-                pl.scan_parquet(paths, hive_partitioning=False)
-                .select(
-                    pl.col("trade_date").min().alias("first"),
-                    pl.col("trade_date").max().alias("last"),
-                )
-                .collect()
-                .row(0)
-            )
-            if isinstance(first, date) and isinstance(last, date):
-                return first, last
-            return None
+        with self.read_snapshot() as read:
+            return read.market_date_bounds()
 
     @contextmanager
     def read_snapshot(self, *, start: date | None = None) -> Iterator[SnapshotReader]:

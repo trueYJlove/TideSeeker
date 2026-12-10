@@ -13,6 +13,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from quant_engine.data.generations import GenerationBusyError
+
 
 class ApiError(Exception):
     def __init__(
@@ -97,6 +99,19 @@ def install_error_handlers(app: FastAPI) -> None:
         }.get(status_code, "INVALID_ARGUMENT")
         message = "Resource not found" if status_code == 404 else "Request not allowed"
         return StrictJSONResponse(error_body(code, message), status_code=status_code)
+
+    @app.exception_handler(GenerationBusyError)
+    async def generation_busy_handler(
+        _: Request, error: GenerationBusyError
+    ) -> StrictJSONResponse:
+        return StrictJSONResponse(
+            error_body(
+                "CONFLICT",
+                "Workspace market data is temporarily busy; retry shortly",
+                {"reason": "STORAGE_BUSY"},
+            ),
+            status_code=409,
+        )
 
     @app.exception_handler(Exception)
     async def internal_error_handler(

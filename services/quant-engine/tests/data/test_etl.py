@@ -4,7 +4,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
-from threading import Event
+from threading import Event, Timer
 from typing import Any
 from uuid import uuid4
 
@@ -21,8 +21,9 @@ from quant_engine.data.base import (
     Partition,
     ProviderCapabilities,
     ProviderError,
+    TransientProviderError,
 )
-from quant_engine.data.etl import IncrementalETL
+from quant_engine.data.etl import IncrementalETL, SyncCancelled
 from quant_engine.data.providers._rows import portable_row
 from quant_engine.data.providers.baostock import BaoStockProvider
 from quant_engine.data.providers.local_parquet import LocalParquetProvider
@@ -511,3 +512,102 @@ def test_mixed_reference_keeps_historical_st_stock(
     result = provider._stocks()
     assert [row["ts_code"] for row in result] == ["600001.SH"]
     assert result[0]["is_delisted"] and result[0]["name"] == "*ST 合成"
+
+
+def test_warmup_bad_ohlc_cannot_forward_fill_suspended_window_start(
+    workspace: Path,
+    daily_bars: pl.DataFrame,
+    stock_basic: pl.DataFrame,
+) -> None:
+    etl = IncrementalETL(initialize_workspace())
+
+    class WarmupBadSource(Source):
+        def fetch(self, partition: Partition, window: DateRange) -> Batch:
+            batch = super().fetch(partition, window)
+            if partition.key == "2025-06-03":
+                rows = list(batch["daily_bars"])
+                warmup = dict(rows[0], trade_date="2025-06-02", close="999.0")
+                suspended = dict(rows[0], volume="0", amount="0", is_suspended=True)
+                batch["daily_bars"] = [warmup, suspended]
+            return batch
+
+    result = etl.sync(_WINDOW, WarmupBadSource(daily_bars, stock_basic))
+    assert result.status == "PARTIAL"
+    assert result.failures[0][0] == Partition("publish", "workspace")
+    assert result.failures[0][1] == "SYNC_INVALID_PRICE"
+    assert etl.store.read("daily_bars").is_empty()
+
+
+def test_invalid_index_ohlc_blocks_publication(
+    workspace: Path,
+    daily_bars: pl.DataFrame,
+    stock_basic: pl.DataFrame,
+) -> None:
+    etl = IncrementalETL(initialize_workspace())
+
+    class BadIndexSource(Source):
+        def fetch(self, partition: Partition, window: DateRange) -> Batch:
+            batch = super().fetch(partition, window)
+            if partition.key == "reference":
+                batch["index_daily"] = [
+                    {
+                        "index_code": "000300.SH",
+                        "trade_date": "2025-06-03",
+                        "open": 3500.0,
+                        "high": 1000.0,
+                        "low": 5000.0,
+                        "close": 3500.0,
+                        "pct_chg": 0.0,
+                        "amount": 1_000_000_000.0,
+                    }
+                ]
+            return batch
+
+    result = etl.sync(_WINDOW, BadIndexSource(daily_bars, stock_basic))
+    assert result.status == "PARTIAL"
+    assert result.failures[0][0] == Partition("publish", "workspace")
+    assert result.failures[0][1] == "SYNC_INVALID_PRICE"
+    assert etl.store.read("index_daily").is_empty()
+
+
+def test_direct_sync_cancel_event_wakes_retry_without_marking_failed(
+    workspace: Path,
+    daily_bars: pl.DataFrame,
+    stock_basic: pl.DataFrame,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = initialize_workspace()
+    etl = IncrementalETL(config)
+    entered = Event()
+    cancel_event = Event()
+    timers: list[Timer] = []
+    monkeypatch.setattr("quant_engine.data.base.uniform", lambda _low, _high: 1.3)
+
+    class RetryingSource(Source):
+        def fetch(self, partition: Partition, window: DateRange) -> Batch:
+            if partition.key == "2025-06-03":
+                def fail_once() -> Batch:
+                    entered.set()
+                    timer = Timer(0.05, cancel_event.set)
+                    timers.append(timer)
+                    timer.start()
+                    raise TransientProviderError("transient", limited=False)
+
+                return self.request(fail_once)
+            return super().fetch(partition, window)
+
+    source = RetryingSource(daily_bars, stock_basic)
+    try:
+        with pytest.raises(SyncCancelled):
+            etl.sync(_WINDOW, source, cancel_event=cancel_event)
+    finally:
+        for timer in timers:
+            timer.cancel()
+
+    assert entered.is_set()
+    with transaction(config.database_path) as db:
+        row = db.execute(
+            """SELECT status, error_message FROM sync_checkpoints
+            WHERE sync_scope='1' AND partition_key='2025-06-03'"""
+        ).fetchone()
+    assert row == ("PENDING", None)

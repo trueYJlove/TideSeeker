@@ -6,13 +6,14 @@ import sqlite3
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from hashlib import sha256
 from itertools import islice
 from math import isfinite
 from pathlib import Path
-from threading import Event, Lock
+from threading import Event, Lock, Thread
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -22,12 +23,14 @@ from quant_engine.config import WorkspaceConfig
 from quant_engine.data.ashare_rules import (
     complete_daily_bars,
     validate_adjustment_continuity,
+    validate_index_bar,
 )
 from quant_engine.data.base import (
     BaseDataProvider,
     Batch,
     DateRange,
     Partition,
+    ProviderCancelled,
     ProviderError,
     Row,
     as_date,
@@ -69,6 +72,7 @@ class _Fetched:
     data: Batch | None
     retries: int
     error: str | None = None
+    cancelled: bool = False
 
     @property
     def rows(self) -> int:
@@ -274,6 +278,8 @@ class IncrementalETL:
                 if missing := sessions - dates:
                     raise ProviderError(f"Missing {part.key} history on {min(missing)}")
             return _Fetched(part, data, source.retry_count - previous)
+        except ProviderCancelled:
+            return _Fetched(part, None, source.retry_count - previous, cancelled=True)
         except (
             ProviderError,
             KeyError,
@@ -372,8 +378,12 @@ class IncrementalETL:
                     executor.submit(self._fetch, source, part, window, sessions)
                     for part in group
                 ]
+                cancelled = False
                 for task in tasks:
                     item = task.result()
+                    if item.cancelled:
+                        cancelled = True
+                        continue
                     buffer.append(item)
                     row_count += item.rows
                     if item.error is not None:
@@ -392,7 +402,7 @@ class IncrementalETL:
                     progress_callback(
                         percent, "SYNC_DOWNLOAD", f"{completed}/{total} partitions"
                     )
-                if cancel_event is not None and cancel_event.is_set():
+                if cancelled or (cancel_event is not None and cancel_event.is_set()):
                     if buffer:
                         self._stage(run_id, directory, sequence, buffer)
                         buffer.clear()
@@ -630,6 +640,9 @@ class IncrementalETL:
                 modes,
             )
 
+        if incoming.get("index_daily"):
+            for row in incoming["index_daily"]:
+                validate_index_bar(row)
         for name, keys in (
             ("index_daily", ["index_code", "trade_date"]),
             ("valuation_daily", ["ts_code", "trade_date"]),
@@ -651,6 +664,30 @@ class IncrementalETL:
             or not persisted.equals(merged_calendar)
         ):
             yield "market_regime_daily", build_market_regime(read), None
+
+    @staticmethod
+    @contextmanager
+    def _bridge_cancel(
+        source: BaseDataProvider, cancel_event: Event | None
+    ) -> Iterator[None]:
+        if cancel_event is None:
+            yield
+            return
+        stop = Event()
+
+        def watch() -> None:
+            while not stop.is_set():
+                if cancel_event.wait(0.05):
+                    source.abort()
+                    return
+
+        thread = Thread(target=watch, name="etl-cancel-bridge", daemon=True)
+        thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            thread.join(timeout=1.0)
 
     def _sync(
         self,
@@ -676,50 +713,56 @@ class IncrementalETL:
                 shutil.rmtree(directory)
             return SyncResult(run_id, "DONE")
         directory.mkdir(parents=True, exist_ok=True)
-        try:
-            calendar, parts = self._plan(directory, source, window)
-        except (
-            ProviderError,
-            OSError,
-            ValueError,
-            KeyError,
-            pl.exceptions.PolarsError,
-        ) as error:
-            if cancel_event is not None and cancel_event.is_set():
+        with self._bridge_cancel(source, cancel_event):
+            try:
+                calendar, parts = self._plan(directory, source, window)
+            except (
+                ProviderError,
+                OSError,
+                ValueError,
+                KeyError,
+                pl.exceptions.PolarsError,
+            ) as error:
+                if isinstance(error, ProviderCancelled) or (
+                    cancel_event is not None and cancel_event.is_set()
+                ):
+                    with transaction(self._db, immediate=True) as db:
+                        db.execute(
+                            "UPDATE data_sync_runs SET status='PARTIAL' WHERE id=?",
+                            (run_id,),
+                        )
+                    raise SyncCancelled from error
+                message = sync_failure("plan", error)
+                plan = Partition("plan", "metadata")
+                self._stage(
+                    run_id,
+                    directory,
+                    0,
+                    [_Fetched(plan, None, source.retry_count, message)],
+                )
+                return self._partial(run_id, ((plan, message),))
+            self._register(run_id, parts)
+            done_parts = self._checkpoints(run_id)
+            try:
+                failures = self._download(
+                    source,
+                    window,
+                    run_id,
+                    directory,
+                    (part for part in parts if part not in done_parts),
+                    frozenset(
+                        day for day in calendar if window.start <= day <= window.end
+                    ),
+                    cancel_event,
+                    progress_callback,
+                )
+            except SyncCancelled:
                 with transaction(self._db, immediate=True) as db:
                     db.execute(
                         "UPDATE data_sync_runs SET status='PARTIAL' WHERE id=?",
                         (run_id,),
                     )
-                raise SyncCancelled from error
-            message = sync_failure("plan", error)
-            plan = Partition("plan", "metadata")
-            self._stage(
-                run_id,
-                directory,
-                0,
-                [_Fetched(plan, None, source.retry_count, message)],
-            )
-            return self._partial(run_id, ((plan, message),))
-        self._register(run_id, parts)
-        done_parts = self._checkpoints(run_id)
-        try:
-            failures = self._download(
-                source,
-                window,
-                run_id,
-                directory,
-                (part for part in parts if part not in done_parts),
-                frozenset(day for day in calendar if window.start <= day <= window.end),
-                cancel_event,
-                progress_callback,
-            )
-        except SyncCancelled:
-            with transaction(self._db, immediate=True) as db:
-                db.execute(
-                    "UPDATE data_sync_runs SET status='PARTIAL' WHERE id=?", (run_id,)
-                )
-            raise
+                raise
         if cancel_event is not None and cancel_event.is_set():
             with transaction(self._db, immediate=True) as db:
                 db.execute(

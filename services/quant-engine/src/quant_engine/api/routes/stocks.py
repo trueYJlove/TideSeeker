@@ -19,7 +19,7 @@ from quant_engine.api.response_schemas import (
 )
 from quant_engine.api.routes.journal import _trade_fields
 from quant_engine.api.strategy_service import STRATEGY_ID_PATTERN, validate_strategy_id
-from quant_engine.data.store import ParquetStore
+from quant_engine.data.store import ParquetStore, SnapshotReader
 from quant_engine.db.repositories import WorkspaceRepository
 
 router = APIRouter(prefix="/api/v1/stocks", tags=["stocks"])
@@ -39,7 +39,19 @@ def _bars(
     limit: int,
     adjust: Literal["qfq", "hfq", "none"],
 ) -> list[dict[str, object]]:
-    frame = store.read_stock_bars(ts_code, start=start, end=end, limit=limit)
+    with store.read_snapshot() as read:
+        return _bars_from_snapshot(read, ts_code, start, end, limit, adjust)
+
+
+def _bars_from_snapshot(
+    read: SnapshotReader,
+    ts_code: str,
+    start: date | None,
+    end: date | None,
+    limit: int,
+    adjust: Literal["qfq", "hfq", "none"],
+) -> list[dict[str, object]]:
+    frame = read.read_stock_bars(ts_code, start=start, end=end, limit=limit)
     if frame.is_empty():
         return []
     rows = frame.iter_rows(named=True)
@@ -52,7 +64,7 @@ def _bars(
         and float(row["adj_factor"]) > 0
     ]
     anchor = valid_factors[-1] if valid_factors else None
-    regimes = store.read("market_regime_daily")
+    regimes = read("market_regime_daily")
     regime_by_day = (
         {
             row["trade_date"]: row["confirmed_regime"]
@@ -151,65 +163,73 @@ def _attribution(
     strategy_id: str | None,
     trade_date: date | None,
 ) -> dict[str, object]:
-    profile_frame = store.read("stock_basic").filter(pl.col("ts_code") == ts_code)
-    profile: dict[str, object] | None = None
-    if not profile_frame.is_empty():
-        row = profile_frame.row(0, named=True)
-        profile = {
-            key: row[key]
-            for key in (
-                "ts_code",
-                "name",
-                "exchange",
-                "board",
-                "industry_l1",
-                "list_date",
-            )
-        }
-    latest_rows = _bars(store, ts_code, None, None, 1, "qfq")
-    latest_bar = latest_rows[-1] if latest_rows else None
     snapshot = repository.stock_snapshot_attribution(
         ts_code,
         snapshot_id=snapshot_id,
         strategy_id=strategy_id,
         trade_date=trade_date,
     )
-    selected_date: date | None = None
-    if snapshot is not None:
-        selected_date = date.fromisoformat(str(snapshot["trade_date"]))
-    elif trade_date is not None:
-        selected_date = trade_date
-    elif snapshot_id is not None:
-        snapshot_detail = repository.get_screening_snapshot(snapshot_id)
-        if snapshot_detail is not None:
-            selected_date = date.fromisoformat(str(snapshot_detail["trade_date"]))
-    elif latest_bar is not None:
-        latest_date = latest_bar.get("trade_date")
-        if isinstance(latest_date, date):
-            selected_date = latest_date
-    risk_frame = store.read("risk_events")
-    risk_tags: list[dict[str, object]] = []
-    if selected_date is not None and not risk_frame.is_empty():
-        known = risk_frame.filter(
-            (pl.col("ts_code") == ts_code)
-            & pl.col("ann_date").is_not_null()
-            & (pl.col("ann_date") <= selected_date)
-        )
-        risk_tags.extend(
-            {
-                "code": str(row["event_type"]),
-                "severity": str(row["severity"]),
-                "summary": str(row["summary"]),
-                "ann_date": row["ann_date"],
-                "event_date": row["event_date"],
-            }
-            for row in known.iter_rows(named=True)
-        )
-    at_context_date = (
-        _bars(store, ts_code, selected_date, selected_date, 1, "none")
-        if selected_date is not None
-        else []
+    snapshot_detail = (
+        repository.get_screening_snapshot(snapshot_id)
+        if snapshot is None and trade_date is None and snapshot_id is not None
+        else None
     )
+    with store.read_snapshot() as read:
+        profile_frame = (
+            read.scan("stock_basic")
+            .filter(pl.col("ts_code") == ts_code)
+            .collect()
+        )
+        profile: dict[str, object] | None = None
+        if not profile_frame.is_empty():
+            row = profile_frame.row(0, named=True)
+            profile = {
+                key: row[key]
+                for key in (
+                    "ts_code",
+                    "name",
+                    "exchange",
+                    "board",
+                    "industry_l1",
+                    "list_date",
+                )
+            }
+        latest_rows = _bars_from_snapshot(read, ts_code, None, None, 1, "qfq")
+        latest_bar = latest_rows[-1] if latest_rows else None
+        selected_date: date | None = None
+        if snapshot is not None:
+            selected_date = date.fromisoformat(str(snapshot["trade_date"]))
+        elif trade_date is not None:
+            selected_date = trade_date
+        elif snapshot_detail is not None:
+            selected_date = date.fromisoformat(str(snapshot_detail["trade_date"]))
+        elif latest_bar is not None:
+            latest_date = latest_bar.get("trade_date")
+            if isinstance(latest_date, date):
+                selected_date = latest_date
+        risk_frame = read("risk_events")
+        risk_tags: list[dict[str, object]] = []
+        if selected_date is not None and not risk_frame.is_empty():
+            known = risk_frame.filter(
+                (pl.col("ts_code") == ts_code)
+                & pl.col("ann_date").is_not_null()
+                & (pl.col("ann_date") <= selected_date)
+            )
+            risk_tags.extend(
+                {
+                    "code": str(row["event_type"]),
+                    "severity": str(row["severity"]),
+                    "summary": str(row["summary"]),
+                    "ann_date": row["ann_date"],
+                    "event_date": row["event_date"],
+                }
+                for row in known.iter_rows(named=True)
+            )
+        at_context_date = (
+            _bars_from_snapshot(read, ts_code, selected_date, selected_date, 1, "none")
+            if selected_date is not None
+            else []
+        )
     state_bar = at_context_date[-1] if at_context_date else None
     is_st = bool(state_bar and state_bar["is_st"])
     is_suspended = bool(state_bar and state_bar["is_suspended"])
@@ -240,7 +260,18 @@ def _attribution(
         except (TypeError, json.JSONDecodeError):
             breakdown = {}
         stored_weights = snapshot.get("factor_weights_json")
-        weights = json.loads(str(stored_weights)) if stored_weights is not None else {}
+        weights: dict[str, float] = {}
+        if stored_weights is not None:
+            try:
+                parsed_weights = json.loads(str(stored_weights))
+            except (TypeError, json.JSONDecodeError):
+                parsed_weights = {}
+            if isinstance(parsed_weights, dict):
+                weights = {
+                    str(key): float(val)
+                    for key, val in parsed_weights.items()
+                    if isinstance(val, (int, float)) and not isinstance(val, bool)
+                }
         factors: list[dict[str, object]] = []
         if isinstance(breakdown, dict):
             for factor_id, value in breakdown.items():

@@ -60,8 +60,9 @@ def _build_status(
     repository: WorkspaceRepository,
     database_path: Path,
 ) -> dict[str, object]:
-    bounds = store.market_date_bounds()
-    regimes = store.read("market_regime_daily")
+    with store.read_snapshot() as read:
+        bounds = read.market_date_bounds()
+        regimes = read("market_regime_daily")
     latest = regimes.row(-1, named=True) if not regimes.is_empty() else None
     with transaction(database_path) as db:
         version = int(db.execute("PRAGMA user_version").fetchone()[0])

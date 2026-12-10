@@ -50,6 +50,8 @@ ALTER TABLE strategies ADD COLUMN updated_at TEXT;
 
 仓储层同步更新：`ManualTrade` 与 `record_trade` 写入 `snapshot_id, note, created_at, updated_at`；`save_screen` 更新策略时写入 `strategies.updated_at`；`list_strategies` 与 `StrategyMetadata` 透出 `updated_at`。
 
+> **后续迁移演进（当前 `schema_version == 5`）**：Migration #4 将候选人工注记拆分为独立表 `screening_annotations`；Migration #5 为 `daily_screening_snapshots` 新增历史策略版本/摘要/权重列，并为 `trade_journal` 新增 `realized_return_source` 与 `benchmark_source` 显式来源列。
+
 ---
 
 ## 3. Stage 1：后端 Local API 契约扩展（`v0.3.0`）

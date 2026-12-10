@@ -19,7 +19,7 @@
 - [ARCHITECTURE.md](ARCHITECTURE.md) 记录跨版本分层、五页工作台交互与轻量打包蓝图。
 - `services/quant-engine/` 是 Python 3.11+ 本地量化计算内核，使用 `uv` 管理依赖。
 - `services/data-adapters/` 是 BaoStock 与可选 AKShare 的独立 SDK 环境。核心通过本机子进程读取适配数据。
-- `apps/desktop/` 是基于 Electron 的本地桌面工作台；V0.5a 提供风格回测实验室与今日决策看板双页垂直切片。
+- `apps/desktop/` 是基于 Electron 的本地桌面工作台（当前 `0.6.0`，提供五页研究工作台；V0.5a 为早期双页垂直切片）。
 - [内置策略](strategies/builtin/a_share_regime_v1.yaml) 和 [Python 因子插件范例](strategies/examples/custom_factor_template.py) 保存在 `strategies/`。
 - 用户工作区默认为 `~/.a-share-quant-workbench`，可通过 `QUANT_WORKSPACE_DIR` 指定。行情、财务、因子与回测产物使用 Parquet 与 DuckDB，业务与复盘数据使用 SQLite WAL。工作区还存放用户策略、插件和日志，应与源码及只读安装目录隔离。
 
@@ -139,13 +139,13 @@ BaoStock 同步提供行情和原始 `peTTM`。如需同时发布 PIT 财报，�
 
 父进程通过 `uv run python -m quant_engine.main` 启动服务，并保持 stdin 管道打开。服务绑定 `127.0.0.1` 的动态端口，启动成功后向 stdout 写入一行 `ENGINE_READY` JSON，包含 `event`、`host`、`port`、`session_token` 和 `pid`。客户端使用该端口调用 `GET /api/v1/system/health`，在 `X-Session-Token` 发送握手令牌。Host 仅接受 `127.0.0.1` 或 `localhost`，可附握手端口。非法 Host 返回 403，令牌缺失或错误返回 401。父进程关闭 stdin 后服务自行退出。服务日志写入工作区 `logs/engine.log`，单份 10 MiB，保留 5 份备份。
 
-V0.2a 提供今日看板与回测实验室的 17 个本地 API 端点，包括异步回测作业、KPI、净值/基准曲线、分层结果与成交查询。运行 `uv run quant-engine export-openapi` 可离线输出 OpenAPI 3.1 JSON；使用 `--output <path>` 写入文件。该命令不启动服务，也不初始化工作区。
+当前本地服务（API `0.3.0`，SQLite 迁移版本 `5`）在早期 V0.2a 17 个端点的基础上扩展至 30 个端点，覆盖同步历史、今日看板、个股归因、策略工坊、异步回测与人工交易复盘。运行 `uv run quant-engine export-openapi` 可离线输出 OpenAPI 3.1 JSON；使用 `--output <path>` 写入文件。该命令不启动服务，也不初始化工作区。
 
 生命周期门禁需允许本机回环连接，用实际子进程验证启动、鉴权和退出，并在测试线程池满载时测量健康检查延迟。
 
-## V0.5a 桌面端（双页垂直切片）
+## 桌面端（当前 `0.6.0` 五页工作台，含 V0.5a/V0.5b 演进）
 
-桌面端通过 Electron 主进程托管本地量化引擎，Renderer 使用生成的 OpenAPI 类型调用今日决策看板与风格回测实验室 API。首次开发时先安装 Python 与前端依赖，再同步 API 类型并启动桌面应用：
+桌面端通过 Electron 主进程托管本地量化引擎（API `0.3.0` / 30 端点 / SQLite Migration `5`），Renderer 使用生成的 OpenAPI 类型与白名单 IPC 驱动今日决策看板、个股归因详情、策略工坊、风格回测实验室与交易复盘/数据中心五个页面。首次开发时先安装 Python 与前端依赖，再同步 API 类型并启动桌面应用：
 
 ```bash
 cd services/quant-engine

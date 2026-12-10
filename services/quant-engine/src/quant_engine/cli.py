@@ -156,10 +156,19 @@ def _screen(
 ) -> tuple[int, dict[str, object]]:
     registry, strategy, yaml_content, builtin = _strategy(args, config, repository)
     store = ParquetStore(config.data_dir)
-    day = args.date if args.date is not None else _market_bounds(store)[1]
-    result = StrategyRouter(strategy, registry).screen_day(
-        store, day, manual_override=args.override
-    )
+    with store.read_snapshot() as read:
+        if args.date is not None:
+            day = args.date
+        else:
+            bounds = read.market_date_bounds()
+            if bounds is None:
+                raise ValueError(
+                    "No workspace daily bars. Run sync or use a populated workspace."
+                )
+            day = bounds[1]
+        result = StrategyRouter(strategy, registry).screen_snapshot(
+            read, day, manual_override=args.override
+        )
     snapshot_id = repository.save_screen(
         day, strategy, yaml_content, result, is_builtin=builtin
     )

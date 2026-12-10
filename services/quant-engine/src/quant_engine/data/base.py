@@ -56,6 +56,10 @@ class ProviderError(Exception):
     """A permanent provider rejection or an exhausted retry policy."""
 
 
+class ProviderCancelled(ProviderError):
+    """Raised when an in-flight provider request is interrupted by cancellation."""
+
+
 class TransientProviderError(ProviderError):
     def __init__(
         self, message: str, *, limited: bool = False, disconnected: bool = False
@@ -80,7 +84,7 @@ class TokenBucket:
         while True:
             cancel_event = self._cancel_event
             if cancel_event is not None and cancel_event.is_set():
-                raise ProviderError("Provider request cancelled")
+                raise ProviderCancelled("Provider request cancelled")
             with self._lock:
                 now = monotonic()
                 self._tokens = min(1.0, self._tokens + (now - self._last) * self._rate)
@@ -89,7 +93,11 @@ class TokenBucket:
                     self._tokens -= 1
                     return
                 wait = (1.0 - self._tokens) / self._rate
-            sleep(min(wait, 0.05) if cancel_event is not None else wait)
+            if cancel_event is not None:
+                if cancel_event.wait(wait):
+                    raise ProviderCancelled("Provider request cancelled")
+            else:
+                sleep(wait)
 
     def feedback(self, limited: bool) -> None:
         with self._lock:
@@ -119,14 +127,14 @@ class BaseDataProvider(ABC):
     def request(self, action: Callable[[], T]) -> T:
         for attempt in range(6):
             if self._abort_event.is_set():
-                raise ProviderError("Provider request cancelled")
+                raise ProviderCancelled("Provider request cancelled")
             self._bucket.acquire()
             try:
                 result = action()
             except TransientProviderError as error:
                 self._bucket.feedback(error.limited)
                 if self._abort_event.is_set():
-                    raise ProviderError("Provider request cancelled") from error
+                    raise ProviderCancelled("Provider request cancelled") from error
                 if attempt == 5:
                     raise
                 self._thread.retries = self.retry_count + 1
@@ -134,7 +142,7 @@ class BaseDataProvider(ABC):
                     self.close()
                 backoff = (2 * 2**attempt) * uniform(0.7, 1.3)
                 if self._abort_event.wait(backoff):
-                    raise ProviderError("Provider request cancelled") from error
+                    raise ProviderCancelled("Provider request cancelled") from error
             except ProviderError:
                 self._bucket.feedback(False)
                 raise

@@ -150,6 +150,37 @@ def _validate_bar(row: Row) -> None:
         )
 
 
+def validate_index_bar(row: Row) -> None:
+    """Reject non-finite, non-positive or inconsistent index OHLC bars."""
+    close = number(row.get("close"))
+    if close is None or close <= 0:
+        raise MarketValidationError(
+            ValidationCode.PRICE,
+            f"Invalid index close for {row.get('index_code')} on "
+            f"{row.get('trade_date')}",
+        )
+    ohlc_columns = ("open", "high", "low")
+    if all(row.get(column) is None for column in ohlc_columns):
+        return
+    prices: dict[str, float] = {}
+    for column in ohlc_columns:
+        value = number(row.get(column))
+        if value is None or value <= 0:
+            raise MarketValidationError(
+                ValidationCode.PRICE,
+                f"Invalid index {column} for {row.get('index_code')} on "
+                f"{row.get('trade_date')}",
+            )
+        prices[column] = value
+    opening, high, low = prices["open"], prices["high"], prices["low"]
+    if not (low <= opening <= high and low <= close <= high):
+        raise MarketValidationError(
+            ValidationCode.PRICE,
+            f"Invalid index OHLC envelope for {row.get('index_code')} on "
+            f"{row.get('trade_date')}",
+        )
+
+
 def validate_adjustment_continuity(previous: Row, current: Row) -> None:
     """Reject a daily adjustment factor that breaks the adjusted reference price."""
     previous_close = number(previous.get("close"))
@@ -221,6 +252,7 @@ def complete_daily_bars(
             and number(row["volume"])
         ]
         previous = bars[max(active_before)] if active_before else None
+        previous_validated = False
         for pos in range(max(first, begin - 59), len(calendar)):
             day = calendar[pos]
             if day > window.end or (delisted is not None and day >= delisted):
@@ -236,8 +268,12 @@ def complete_daily_bars(
             if not suspended and raw is not None:
                 _validate_bar(raw)
                 previous = raw
+                previous_validated = True
             if previous is None:
                 continue
+            if not previous_validated:
+                _validate_bar(previous)
+                previous_validated = True
 
             known = _historical_st(st_intervals[code], day)
             native = raw.get("is_st") if raw is not None else None
