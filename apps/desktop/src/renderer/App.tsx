@@ -69,17 +69,15 @@ export function App() {
   return (
     <div className="flex h-screen min-w-[1080px] overflow-hidden bg-canvas text-ink">
       <aside className={`flex w-[56px] shrink-0 flex-col items-center border-r border-line bg-rail pb-3 ${isMacInset ? 'pt-10' : 'pt-0'}`}>
-        <div className={`titlebar-drag flex w-full items-center justify-center ${isMacInset ? 'mb-3' : 'mb-2 h-10'}`}>
-          <div
-            className="flex size-8 items-center justify-center rounded-[9px] border border-line bg-panel shadow-card"
-            title="TideSeeker 寻潮者 · 盘后量化研究工作台"
-          >
-            <img
-              src={resolved === 'dark' ? logoDarkUrl : logoUrl}
-              alt="TideSeeker"
-              className="size-[22px] shrink-0 object-contain"
-            />
-          </div>
+        <div
+          className={`titlebar-drag flex w-full items-center justify-center ${isMacInset ? 'mb-3' : 'mb-2 h-10'}`}
+          title="TideSeeker 寻潮者 · 盘后量化研究工作台"
+        >
+          <img
+            src={resolved === 'dark' ? logoDarkUrl : logoUrl}
+            alt="TideSeeker"
+            className="size-7 shrink-0 object-contain"
+          />
         </div>
 
         <nav className="flex flex-col items-center gap-1.5" aria-label="主导航">
