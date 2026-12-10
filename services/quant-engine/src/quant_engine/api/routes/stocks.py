@@ -154,6 +154,176 @@ async def get_stock_bars(
     return {"ts_code": ts_code, "adjust_mode": adjust, "items": items}
 
 
+def _stock_profile(read: SnapshotReader, ts_code: str) -> dict[str, object] | None:
+    profile_frame = (
+        read.scan("stock_basic").filter(pl.col("ts_code") == ts_code).collect()
+    )
+    if profile_frame.is_empty():
+        return None
+    row = profile_frame.row(0, named=True)
+    return {
+        key: row[key]
+        for key in (
+            "ts_code",
+            "name",
+            "exchange",
+            "board",
+            "industry_l1",
+            "list_date",
+        )
+    }
+
+
+def _resolve_context_date(
+    snapshot: dict[str, object] | None,
+    trade_date: date | None,
+    snapshot_detail: dict[str, object] | None,
+    latest_bar: dict[str, object] | None,
+) -> date | None:
+    if snapshot is not None:
+        return date.fromisoformat(str(snapshot["trade_date"]))
+    if trade_date is not None:
+        return trade_date
+    if snapshot_detail is not None:
+        return date.fromisoformat(str(snapshot_detail["trade_date"]))
+    if latest_bar is not None:
+        latest_date = latest_bar.get("trade_date")
+        if isinstance(latest_date, date):
+            return latest_date
+    return None
+
+
+def _collect_risk_tags(
+    read: SnapshotReader, ts_code: str, selected_date: date | None
+) -> list[dict[str, object]]:
+    risk_tags: list[dict[str, object]] = []
+    if selected_date is None:
+        return risk_tags
+    risk_frame = read("risk_events")
+    if not risk_frame.is_empty():
+        known = risk_frame.filter(
+            (pl.col("ts_code") == ts_code)
+            & pl.col("ann_date").is_not_null()
+            & (pl.col("ann_date") <= selected_date)
+        )
+        risk_tags.extend(
+            {
+                "code": str(row["event_type"]),
+                "severity": str(row["severity"]),
+                "summary": str(row["summary"]),
+                "ann_date": row["ann_date"],
+                "event_date": row["event_date"],
+            }
+            for row in known.iter_rows(named=True)
+        )
+    at_context_date = _bars_from_snapshot(
+        read, ts_code, selected_date, selected_date, 1, "none"
+    )
+    state_bar = at_context_date[-1] if at_context_date else None
+    if state_bar and state_bar["is_st"]:
+        risk_tags.append(
+            {
+                "code": "ST",
+                "severity": "warning",
+                "summary": "ST status",
+                "ann_date": None,
+                "event_date": selected_date,
+            }
+        )
+    if state_bar and state_bar["is_suspended"]:
+        risk_tags.append(
+            {
+                "code": "SUSPENDED",
+                "severity": "warning",
+                "summary": "Suspended",
+                "ann_date": None,
+                "event_date": selected_date,
+            }
+        )
+    return risk_tags
+
+
+def _parse_stored_weights(stored_weights: object) -> dict[str, float]:
+    if stored_weights is None:
+        return {}
+    try:
+        parsed_weights = json.loads(str(stored_weights))
+    except (TypeError, json.JSONDecodeError):
+        return {}
+    if not isinstance(parsed_weights, dict):
+        return {}
+    return {
+        str(key): float(val)
+        for key, val in parsed_weights.items()
+        if isinstance(val, (int, float)) and not isinstance(val, bool)
+    }
+
+
+def _build_snapshot_attribution(snapshot: dict[str, object]) -> dict[str, object]:
+    try:
+        breakdown = json.loads(str(snapshot["factor_breakdown_json"]))
+    except (TypeError, json.JSONDecodeError):
+        breakdown = {}
+    stored_weights = snapshot.get("factor_weights_json")
+    weights = _parse_stored_weights(stored_weights)
+    factors: list[dict[str, object]] = []
+    if isinstance(breakdown, dict):
+        for factor_id, value in breakdown.items():
+            if not isinstance(value, dict):
+                continue
+            percentile = value.get("percentile")
+            contribution = value.get("contribution")
+            weight = weights.get(str(factor_id))
+            if (
+                weight is None
+                and isinstance(percentile, (int, float))
+                and 0 < percentile <= 100
+                and isinstance(contribution, (int, float))
+                and 0 < contribution <= percentile
+            ):
+                # Historical stored contribution = percentile * weight.
+                weight = float(contribution) / float(percentile)
+            excess = (
+                (float(percentile) - 50.0) * weight
+                if isinstance(percentile, (int, float)) and weight is not None
+                else None
+            )
+            factors.append(
+                {
+                    "factor_id": str(factor_id),
+                    "raw_value": value.get("raw"),
+                    "percentile": percentile,
+                    "weight": weight,
+                    "contribution": contribution,
+                    "excess_contribution": excess,
+                }
+            )
+    weight_source = (
+        "SNAPSHOT"
+        if stored_weights is not None
+        else (
+            "STORED_CONTRIBUTION"
+            if any(factor["weight"] is not None for factor in factors)
+            else "UNKNOWN"
+        )
+    )
+    return {
+        "snapshot_id": snapshot["snapshot_id"],
+        "strategy_id": snapshot["strategy_id"],
+        "strategy_version": snapshot["strategy_version"],
+        "strategy_hash": snapshot["strategy_hash"],
+        "weight_source": weight_source,
+        "trade_date": snapshot["trade_date"],
+        "regime": snapshot["effective_regime"],
+        "rank_no": snapshot["rank_no"],
+        "total_score": snapshot["total_score"],
+        "factors": factors,
+        "risk_tags": json.loads(str(snapshot["risk_tags_json"])),
+        "user_action": snapshot["user_action"],
+        "user_note": snapshot["user_note"],
+    }
+
+
 def _attribution(
     ts_code: str,
     repository: WorkspaceRepository,
@@ -175,156 +345,16 @@ def _attribution(
         else None
     )
     with store.read_snapshot() as read:
-        profile_frame = (
-            read.scan("stock_basic")
-            .filter(pl.col("ts_code") == ts_code)
-            .collect()
-        )
-        profile: dict[str, object] | None = None
-        if not profile_frame.is_empty():
-            row = profile_frame.row(0, named=True)
-            profile = {
-                key: row[key]
-                for key in (
-                    "ts_code",
-                    "name",
-                    "exchange",
-                    "board",
-                    "industry_l1",
-                    "list_date",
-                )
-            }
+        profile = _stock_profile(read, ts_code)
         latest_rows = _bars_from_snapshot(read, ts_code, None, None, 1, "qfq")
         latest_bar = latest_rows[-1] if latest_rows else None
-        selected_date: date | None = None
-        if snapshot is not None:
-            selected_date = date.fromisoformat(str(snapshot["trade_date"]))
-        elif trade_date is not None:
-            selected_date = trade_date
-        elif snapshot_detail is not None:
-            selected_date = date.fromisoformat(str(snapshot_detail["trade_date"]))
-        elif latest_bar is not None:
-            latest_date = latest_bar.get("trade_date")
-            if isinstance(latest_date, date):
-                selected_date = latest_date
-        risk_frame = read("risk_events")
-        risk_tags: list[dict[str, object]] = []
-        if selected_date is not None and not risk_frame.is_empty():
-            known = risk_frame.filter(
-                (pl.col("ts_code") == ts_code)
-                & pl.col("ann_date").is_not_null()
-                & (pl.col("ann_date") <= selected_date)
-            )
-            risk_tags.extend(
-                {
-                    "code": str(row["event_type"]),
-                    "severity": str(row["severity"]),
-                    "summary": str(row["summary"]),
-                    "ann_date": row["ann_date"],
-                    "event_date": row["event_date"],
-                }
-                for row in known.iter_rows(named=True)
-            )
-        at_context_date = (
-            _bars_from_snapshot(read, ts_code, selected_date, selected_date, 1, "none")
-            if selected_date is not None
-            else []
+        selected_date = _resolve_context_date(
+            snapshot, trade_date, snapshot_detail, latest_bar
         )
-    state_bar = at_context_date[-1] if at_context_date else None
-    is_st = bool(state_bar and state_bar["is_st"])
-    is_suspended = bool(state_bar and state_bar["is_suspended"])
-    if is_st:
-        risk_tags.append(
-            {
-                "code": "ST",
-                "severity": "warning",
-                "summary": "ST status",
-                "ann_date": None,
-                "event_date": selected_date,
-            }
-        )
-    if is_suspended:
-        risk_tags.append(
-            {
-                "code": "SUSPENDED",
-                "severity": "warning",
-                "summary": "Suspended",
-                "ann_date": None,
-                "event_date": selected_date,
-            }
-        )
-    snapshot_value: dict[str, object] | None = None
-    if snapshot is not None:
-        try:
-            breakdown = json.loads(str(snapshot["factor_breakdown_json"]))
-        except (TypeError, json.JSONDecodeError):
-            breakdown = {}
-        stored_weights = snapshot.get("factor_weights_json")
-        weights: dict[str, float] = {}
-        if stored_weights is not None:
-            try:
-                parsed_weights = json.loads(str(stored_weights))
-            except (TypeError, json.JSONDecodeError):
-                parsed_weights = {}
-            if isinstance(parsed_weights, dict):
-                weights = {
-                    str(key): float(val)
-                    for key, val in parsed_weights.items()
-                    if isinstance(val, (int, float)) and not isinstance(val, bool)
-                }
-        factors: list[dict[str, object]] = []
-        if isinstance(breakdown, dict):
-            for factor_id, value in breakdown.items():
-                if not isinstance(value, dict):
-                    continue
-                percentile = value.get("percentile")
-                contribution = value.get("contribution")
-                weight = weights.get(str(factor_id))
-                if (
-                    weight is None
-                    and isinstance(percentile, (int, float))
-                    and 0 < percentile <= 100
-                    and isinstance(contribution, (int, float))
-                    and 0 < contribution <= percentile
-                ):
-                    # Historical stored contribution = percentile * weight.
-                    weight = float(contribution) / float(percentile)
-                excess = (
-                    (float(percentile) - 50.0) * weight
-                    if isinstance(percentile, (int, float)) and weight is not None
-                    else None
-                )
-                factors.append(
-                    {
-                        "factor_id": str(factor_id),
-                        "raw_value": value.get("raw"),
-                        "percentile": percentile,
-                        "weight": weight,
-                        "contribution": contribution,
-                        "excess_contribution": excess,
-                    }
-                )
-        snapshot_value = {
-            "snapshot_id": snapshot["snapshot_id"],
-            "strategy_id": snapshot["strategy_id"],
-            "strategy_version": snapshot["strategy_version"],
-            "strategy_hash": snapshot["strategy_hash"],
-            "weight_source": "SNAPSHOT"
-            if stored_weights is not None
-            else (
-                "STORED_CONTRIBUTION"
-                if any(factor["weight"] is not None for factor in factors)
-                else "UNKNOWN"
-            ),
-            "trade_date": snapshot["trade_date"],
-            "regime": snapshot["effective_regime"],
-            "rank_no": snapshot["rank_no"],
-            "total_score": snapshot["total_score"],
-            "factors": factors,
-            "risk_tags": json.loads(str(snapshot["risk_tags_json"])),
-            "user_action": snapshot["user_action"],
-            "user_note": snapshot["user_note"],
-        }
+        risk_tags = _collect_risk_tags(read, ts_code, selected_date)
+    snapshot_value = (
+        _build_snapshot_attribution(snapshot) if snapshot is not None else None
+    )
     appearances = repository.recent_stock_appearances(ts_code, 10)
     trades = [_trade_fields(row) for row in repository.related_stock_trades(ts_code)]
     return {

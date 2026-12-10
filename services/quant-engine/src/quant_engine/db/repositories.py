@@ -141,7 +141,8 @@ class WorkspaceRepository:
                 for checkpoint in db.execute(
                     """SELECT sync_scope, partition_key, status, rows_fetched,
                     retry_count, error_message FROM sync_checkpoints WHERE run_id=?
-                    ORDER BY sync_scope, partition_key LIMIT ? OFFSET ?""",
+                    ORDER BY CASE WHEN status = 'FAILED' THEN 0 ELSE 1 END,
+                    sync_scope, partition_key LIMIT ? OFFSET ?""",
                     (run_id, limit, offset),
                 )
             ]

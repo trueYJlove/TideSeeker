@@ -216,6 +216,64 @@ def validate_adjustment_continuity(previous: Row, current: Row) -> None:
         )
 
 
+def _resolve_is_st(
+    intervals: list[Row],
+    raw: Row | None,
+    board: str,
+    day: date,
+    observations: deque[tuple[bool, bool]],
+) -> tuple[bool, bool]:
+    known = _historical_st(intervals, day)
+    if known is not None:
+        return known, False
+    native = raw.get("is_st") if raw is not None else None
+    if isinstance(native, bool):
+        return native, False
+    is_st = (
+        board == "MAIN"
+        and len(observations) == 60
+        and sum(touch for touch, _ in observations) >= 2
+        and not any(breach for _, breach in observations)
+    )
+    return is_st, True
+
+
+def _build_completed_bar(
+    previous: Row,
+    *,
+    code: str,
+    board: str,
+    day: date,
+    pos: int,
+    first: int,
+    listed: date,
+    calendar_start: date,
+    is_st: bool,
+    suspended: bool,
+) -> Row:
+    bar = dict(previous)
+    bar.update(
+        ts_code=code,
+        trade_date=day.isoformat(),
+        is_st=is_st,
+        is_suspended=suspended,
+    )
+    listing_age = pos - first if listed >= calendar_start else max(pos - first, 5)
+    previous_close = number(bar["pre_close"])
+    assert previous_close is not None
+    bar["up_limit"], bar["down_limit"] = price_limits(
+        previous_close,
+        board,
+        day,
+        is_st=is_st,
+        listing_age=listing_age,
+        listed_on=listed,
+    )
+    if suspended:
+        bar.update(volume=0.0, amount=0.0, turnover_rate=0.0, pe_ttm=None)
+    return bar
+
+
 def complete_daily_bars(
     stocks: Iterable[Row],
     history: Iterable[Row],
@@ -275,40 +333,22 @@ def complete_daily_bars(
                 _validate_bar(previous)
                 previous_validated = True
 
-            known = _historical_st(st_intervals[code], day)
-            native = raw.get("is_st") if raw is not None else None
-            if known is not None:
-                is_st = known
-            elif isinstance(native, bool):
-                is_st = native
-            else:
-                inferred = True
-                is_st = (
-                    board == "MAIN"
-                    and len(observations) == 60
-                    and sum(touch for touch, _ in observations) >= 2
-                    and not any(breach for _, breach in observations)
+            is_st, used_inferred = _resolve_is_st(
+                st_intervals[code], raw, board, day, observations
+            )
+            inferred = inferred or used_inferred
+            result.append(
+                _build_completed_bar(
+                    previous,
+                    code=code,
+                    board=board,
+                    day=day,
+                    pos=pos,
+                    first=first,
+                    listed=listed,
+                    calendar_start=calendar[0],
+                    is_st=is_st,
+                    suspended=suspended,
                 )
-
-            bar = dict(previous)
-            bar.update(
-                ts_code=code,
-                trade_date=day.isoformat(),
-                is_st=is_st,
-                is_suspended=suspended,
             )
-            listing_age = pos - first if listed >= calendar[0] else max(pos - first, 5)
-            previous_close = number(bar["pre_close"])
-            assert previous_close is not None
-            bar["up_limit"], bar["down_limit"] = price_limits(
-                previous_close,
-                board,
-                day,
-                is_st=is_st,
-                listing_age=listing_age,
-                listed_on=listed,
-            )
-            if suspended:
-                bar.update(volume=0.0, amount=0.0, turnover_rate=0.0, pe_ttm=None)
-            result.append(bar)
     return result, inferred

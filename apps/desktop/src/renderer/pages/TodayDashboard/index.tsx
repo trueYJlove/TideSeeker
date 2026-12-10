@@ -356,6 +356,12 @@ export function TodayDashboardPage({
       } else {
         // The flat run response is used for control flow only; rows always come from a persisted snapshot.
         setSelectedSnapshotId(null);
+        if (response.snapshot_id !== null) {
+          await queryClient.invalidateQueries({
+            queryKey: ['screening-snapshot', response.snapshot_id], exact: true, refetchType: 'all',
+          });
+        }
+        await queryClient.invalidateQueries({ queryKey: ['screening-snapshots', strategyId] });
       }
     } catch (cause) {
       const apiError = cause instanceof ApiRequestError ? cause.apiError : null;

@@ -334,6 +334,143 @@ def _candidate_lists(
     return candidates
 
 
+def _should_rebalance(
+    route: tuple[str | None, int] | None,
+    last_rebalance: int | None,
+    last_regime: str | None,
+    session: int,
+    settings: PortfolioSettings,
+) -> bool:
+    if route is None:
+        return False
+    regime, limit = route
+    return (
+        limit == 0
+        or last_rebalance is None
+        or (settings.rebalance_on_regime_change and regime != last_regime)
+        or session - last_rebalance >= settings.rebalance_period_days
+    )
+
+
+def _execute_session_orders(
+    portfolio: _Portfolio,
+    book: _QuoteBook,
+    delisted: dict[str, date],
+    session: int,
+    day: date,
+    previous: date | None,
+    limit: int,
+    can_rebalance: bool,
+    ranked_today: list[tuple[int, str]],
+) -> dict[str, _Quote | None]:
+    targets = {code for rank, code in ranked_today if rank <= limit}
+    quotes = {ticker: book.get(ticker, session) for ticker in portfolio.holdings}
+    for ticker, held in list(portfolio.holdings.items()):
+        if ticker in delisted and delisted[ticker] <= day:
+            continue
+        if held.pending_sell or (can_rebalance and ticker not in targets):
+            reason = "PENDING" if held.pending_sell else "REBALANCE"
+            portfolio.sell_open(day, previous, ticker, quotes[ticker], reason)
+    if (
+        can_rebalance
+        and previous is not None
+        and limit > len(portfolio.holdings)
+        and portfolio.cash > 0
+    ):
+        _buy_candidates(
+            portfolio,
+            book,
+            quotes,
+            ranked_today,
+            delisted,
+            session,
+            day,
+            previous,
+            limit,
+        )
+    return quotes
+
+
+def _estimate_slippage_cost(
+    trades: pl.DataFrame, book: _QuoteBook, sessions: Sequence[date]
+) -> float:
+    if trades.is_empty():
+        return 0.0
+    cost = 0.0
+    session_by_date = {day: index for index, day in enumerate(sessions)}
+    for ticker, trade_day, opening, fill, shares in trades.select(
+        "ts_code", "trade_date", "raw_open", "fill_price", "adj_shares"
+    ).iter_rows():
+        trade_session = session_by_date.get(trade_day)
+        if opening is None or trade_session is None:
+            continue
+        quote = book.get(ticker, trade_session)
+        if quote is None or not _positive(quote.adj_factor):
+            continue
+        assert quote.adj_factor is not None
+        cost += abs(fill - opening * quote.adj_factor) * shares
+    return cost
+
+
+def _build_portfolio_audit(
+    portfolio: _Portfolio,
+    daily: pl.DataFrame,
+    trades: pl.DataFrame,
+    plans: pl.DataFrame,
+    candidates: dict[date, list[tuple[int, str]]],
+    book: _QuoteBook,
+    sessions: Sequence[date],
+    settings: PortfolioSettings,
+    start: date,
+    end: date,
+    factor_coverage_summary: FactorCoverageSummary | None,
+) -> PortfolioAudit:
+    final_equity = (
+        float(daily["equity"][-1]) if not daily.is_empty() else settings.initial_cash
+    )
+    active_dates = set(
+        plans.filter(
+            pl.col("trade_date").is_between(start, end) & (pl.col("top_k") > 0)
+        )["trade_date"].to_list()
+    )
+    # Ranked signals start at rank 1, which is always within a positive route's
+    # candidate scan. Reuse the compact candidate-date index instead of copying
+    # the full ranking panel to derive unique signal dates.
+    active_signal_days = sum(day in candidates for day in active_dates)
+    empty_signal_days = len(active_dates) - active_signal_days
+    total_commission = (
+        float(trades["commission"].sum()) if not trades.is_empty() else 0.0
+    )
+    total_stamp_duty = (
+        float(trades["stamp_duty"].sum()) if not trades.is_empty() else 0.0
+    )
+    mean_equity = daily["equity"].mean() if not daily.is_empty() else None
+    average_equity = (
+        float(mean_equity)
+        if isinstance(mean_equity, (int, float))
+        else settings.initial_cash
+    )
+    total_turnover = (
+        float(trades["gross_value"].sum()) / average_equity
+        if average_equity > 0 and not trades.is_empty()
+        else 0.0
+    )
+    return {
+        **portfolio.counters,
+        "trade_count": trades.height,
+        "initial_cash": settings.initial_cash,
+        "final_equity": final_equity,
+        "total_return": final_equity / settings.initial_cash - 1,
+        "total_commission": total_commission,
+        "total_stamp_duty": total_stamp_duty,
+        "estimated_slippage_cost": _estimate_slippage_cost(trades, book, sessions),
+        "total_turnover": total_turnover,
+        "active_signal_days": active_signal_days,
+        "empty_signal_days": empty_signal_days,
+        "factor_coverage_summary": factor_coverage_summary or {},
+    }
+
+
 def simulate_portfolio(
     market: pl.DataFrame,
     ranked: pl.DataFrame,
@@ -376,41 +513,27 @@ def simulate_portfolio(
         )
         route = routes.get(previous) if previous is not None else None
         regime, limit = route if route is not None else (None, 0)
-        can_rebalance = route is not None and (
-            limit == 0
-            or last_rebalance is None
-            or settings.rebalance_on_regime_change
-            and regime != last_regime
-            or session - last_rebalance >= settings.rebalance_period_days
+        can_rebalance = _should_rebalance(
+            route, last_rebalance, last_regime, session, settings
         )
         ranked_today = (
             candidates.get(previous, [])
             if previous is not None and can_rebalance
             else []
         )
-        targets = {code for rank, code in ranked_today if rank <= limit}
-        quotes = {ticker: book.get(ticker, session) for ticker in portfolio.holdings}
-        for ticker, held in list(portfolio.holdings.items()):
-            if ticker in delisted and delisted[ticker] <= day:
-                continue
-            if held.pending_sell or (can_rebalance and ticker not in targets):
-                reason = "PENDING" if held.pending_sell else "REBALANCE"
-                portfolio.sell_open(day, previous, ticker, quotes[ticker], reason)
-
+        quotes = _execute_session_orders(
+            portfolio,
+            book,
+            delisted,
+            session,
+            day,
+            previous,
+            limit,
+            can_rebalance,
+            ranked_today,
+        )
         if can_rebalance and previous is not None:
             last_rebalance = session
-            if limit > len(portfolio.holdings) and portfolio.cash > 0:
-                _buy_candidates(
-                    portfolio,
-                    book,
-                    quotes,
-                    ranked_today,
-                    delisted,
-                    session,
-                    day,
-                    previous,
-                    limit,
-                )
         if route is not None:
             last_regime = regime
         market_value = portfolio.close_day(day, previous, quotes, delisted)
@@ -431,66 +554,19 @@ def simulate_portfolio(
 
     daily = pl.DataFrame(nav, schema=_NAV_SCHEMA, orient="row")
     trades = pl.DataFrame(portfolio.trades, schema=_TRADE_SCHEMA, orient="row")
-    final_equity = (
-        float(daily["equity"][-1]) if not daily.is_empty() else settings.initial_cash
+    audit = _build_portfolio_audit(
+        portfolio,
+        daily,
+        trades,
+        plans,
+        candidates,
+        book,
+        sessions,
+        settings,
+        start,
+        end,
+        factor_coverage_summary,
     )
-    active_dates = set(
-        plans.filter(
-            pl.col("trade_date").is_between(start, end) & (pl.col("top_k") > 0)
-        )["trade_date"].to_list()
-    )
-    # Ranked signals start at rank 1, which is always within a positive route's
-    # candidate scan. Reuse the compact candidate-date index instead of copying
-    # the full ranking panel to derive unique signal dates.
-    active_signal_days = sum(day in candidates for day in active_dates)
-    empty_signal_days = len(active_dates) - active_signal_days
-    total_commission = (
-        float(trades["commission"].sum()) if not trades.is_empty() else 0.0
-    )
-    total_stamp_duty = (
-        float(trades["stamp_duty"].sum()) if not trades.is_empty() else 0.0
-    )
-    estimated_slippage_cost = 0.0
-    if not trades.is_empty():
-        session_by_date = {day: index for index, day in enumerate(sessions)}
-        for ticker, trade_day, opening, fill, shares in trades.select(
-            "ts_code", "trade_date", "raw_open", "fill_price", "adj_shares"
-        ).iter_rows():
-            trade_session = session_by_date.get(trade_day)
-            if opening is None or trade_session is None:
-                continue
-            quote = book.get(ticker, trade_session)
-            if quote is None or not _positive(quote.adj_factor):
-                continue
-            assert quote.adj_factor is not None
-            estimated_slippage_cost += (
-                abs(fill - opening * quote.adj_factor) * shares
-            )
-    mean_equity = daily["equity"].mean() if not daily.is_empty() else None
-    average_equity = (
-        float(mean_equity)
-        if isinstance(mean_equity, (int, float))
-        else settings.initial_cash
-    )
-    total_turnover = (
-        float(trades["gross_value"].sum()) / average_equity
-        if average_equity > 0 and not trades.is_empty()
-        else 0.0
-    )
-    audit: PortfolioAudit = {
-        **portfolio.counters,
-        "trade_count": trades.height,
-        "initial_cash": settings.initial_cash,
-        "final_equity": final_equity,
-        "total_return": final_equity / settings.initial_cash - 1,
-        "total_commission": total_commission,
-        "total_stamp_duty": total_stamp_duty,
-        "estimated_slippage_cost": estimated_slippage_cost,
-        "total_turnover": total_turnover,
-        "active_signal_days": active_signal_days,
-        "empty_signal_days": empty_signal_days,
-        "factor_coverage_summary": factor_coverage_summary or {},
-    }
     return PortfolioResult(daily, trades, audit)
 
 

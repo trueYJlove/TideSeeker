@@ -22,6 +22,11 @@ type Period = 60 | 120 | 250;
 
 const STOCK_CODE = /^\d{6}\.(SH|SZ|BJ)$/;
 const ACTION_LABEL: Record<CandidateAction, string> = { WATCH: '关注', BOUGHT: '已买入', SKIPPED: '跳过' };
+const WEIGHT_SOURCE_LABEL: Record<string, string> = {
+  SNAPSHOT: '快照权重',
+  STORED_CONTRIBUTION: '历史反推权重',
+  UNKNOWN: '权重未知',
+};
 const PERIODS: Period[] = [60, 120, 250];
 const ADJUST_MODES: Array<{ value: AdjustMode; label: string }> = [
   { value: 'qfq', label: '前复权' },
@@ -286,7 +291,7 @@ export function StockDetailPage({ context, onContextChange, onReturn, onCreateJo
               <section className="rounded-2xl border border-line bg-white p-5 shadow-[0_8px_28px_rgba(29,45,50,0.035)]" aria-labelledby="attribution-title">
                 <div className="mb-4 flex items-center justify-between gap-3"><div><div className="flex items-center gap-2"><TrendingUp size={16} className="text-tide" aria-hidden="true" /><h2 className="text-sm font-semibold" id="attribution-title">因子归因</h2></div><p className="mt-1 text-[11px] text-muted">相对当日截面中位数的加权超额贡献。</p></div>{snapshot && <span className="rounded-full bg-tide-soft px-3 py-1.5 text-[10px] font-semibold text-tide">{snapshot.trade_date} · {snapshot.strategy_id}</span>}</div>
                 {attributionQuery.isLoading && ready ? <div className="flex min-h-32 items-center justify-center text-sm text-muted">读取个股归因…</div> : snapshot ? <FactorContributionChart items={snapshot.factors} /> : context?.source === 'backtest' ? <div className="rounded-xl border border-slate-200 bg-slate-50 p-5 text-sm leading-6 text-muted" role="status">历史回测不生成盘后快照，仅展示当时量价与风险审计。</div> : <div className="rounded-xl border border-dashed border-line bg-slate-50 p-5 text-sm text-muted" role="status">当前代码与查询上下文没有匹配的选股快照。</div>}
-                {snapshot && <div className="mt-4 flex flex-wrap items-center gap-3 text-xs"><span className="rounded-full bg-slate-100 px-2.5 py-1.5 text-muted">排名 #{snapshot.rank_no}</span><span className="rounded-full bg-slate-100 px-2.5 py-1.5 text-muted">{snapshot.regime}</span><span className="rounded-full bg-slate-100 px-2.5 py-1.5 text-muted">总分 {formatNullableNumber(snapshot.total_score, 3)}</span></div>}
+                {snapshot && <div className="mt-4 flex flex-wrap items-center gap-3 text-xs"><span className="rounded-full bg-slate-100 px-2.5 py-1.5 text-muted">排名 #{snapshot.rank_no}</span><span className="rounded-full bg-slate-100 px-2.5 py-1.5 text-muted">{snapshot.regime}</span><span className="rounded-full bg-slate-100 px-2.5 py-1.5 text-muted">总分 {formatNullableNumber(snapshot.total_score, 3)}</span>{snapshot.strategy_version && <span className="rounded-full bg-slate-100 px-2.5 py-1.5 text-muted">版本 {snapshot.strategy_version}</span>}<span className="rounded-full bg-slate-100 px-2.5 py-1.5 text-muted">{WEIGHT_SOURCE_LABEL[snapshot.weight_source] ?? snapshot.weight_source}</span></div>}
               </section>
 
               <section className="rounded-2xl border border-line bg-white p-5 shadow-[0_8px_28px_rgba(29,45,50,0.035)]" aria-labelledby="candidate-mark-title">
