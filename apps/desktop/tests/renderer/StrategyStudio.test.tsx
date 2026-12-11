@@ -168,7 +168,7 @@ describe('StrategyStudio', () => {
     expect(await screen.findByRole('heading', { name: 'copy_alpha' })).toBeTruthy();
   });
 
-  it('maps all five regimes, requires a direction when the factor has no default, and shows the weight sum', async () => {
+  it('maps all five regimes, focuses one sub-strategy at a time, requires direction when null, and shows weight sum', async () => {
     renderPage();
     expect(await screen.findByRole('heading', { name: 'a_share_regime_v1' })).toBeTruthy();
     expect(screen.getByLabelText('五态路由 BEAR_RISK_OFF')).toHaveProperty('value', 'bear_risk_off');
@@ -176,22 +176,40 @@ describe('StrategyStudio', () => {
     expect(direction).toHaveProperty('required', true);
     expect(direction).toHaveProperty('value', '');
     expect(screen.getByText(/权重和 0\.6000/)).toBeTruthy();
+    expect(screen.queryByLabelText('top_k osc_large')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /大盘震荡/ }));
+    expect(await screen.findByLabelText('top_k osc_large')).toBeTruthy();
+    expect(screen.queryByLabelText('top_k bull_large')).toBeNull();
   });
 
   it('locks a zero top_k branch to cash-only and clears its factors', async () => {
     renderPage();
-    await screen.findByLabelText('top_k bull_large');
+    fireEvent.click(await screen.findByRole('button', { name: /custom_alpha/ }));
+    await screen.findByRole('heading', { name: 'custom_alpha' });
     fireEvent.change(screen.getByLabelText('top_k bull_large'), { target: { value: '0' } });
 
-    expect(await screen.findAllByText('空仓模式')).toHaveLength(3);
+    expect(await screen.findByText(/因子列表已清空且不参与权重和校验/)).toBeTruthy();
     expect(screen.queryByLabelText('因子 bull_large 1')).toBeNull();
-    expect(screen.getAllByText(/因子列表已清空且不参与权重和校验/)).toHaveLength(3);
+    expect(screen.getAllByText('空仓模式').length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('normalizes factor weights to 1.0000 with one click on custom strategies', async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /custom_alpha/ }));
+    await screen.findByRole('heading', { name: 'custom_alpha' });
+    await screen.findByText(/权重和 0\.6000/);
+
+    fireEvent.click(screen.getByRole('button', { name: '一键归一化' }));
+    expect(await screen.findByText(/权重和 1\.0000 · 已满足 1\.0000/)).toBeTruthy();
   });
 
   it('shows strong safety warnings when excluding filters are removed and explains industry reference timing', async () => {
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: /custom_alpha/ }));
     await screen.findByRole('heading', { name: 'custom_alpha' });
+
+    fireEvent.click(screen.getByRole('tab', { name: /股票池过滤/ }));
     await screen.findByText('行业分类基于当前最新参考表，长周期历史回测可能存在轻微行业归属偏移。');
     fireEvent.click(screen.getByRole('button', { name: '删除过滤条件 1' }));
 
@@ -200,17 +218,18 @@ describe('StrategyStudio', () => {
     expect(warning.textContent).toContain('可能纳入 ST 股票');
   });
 
-  it('uses engine validation for both editor directions and keeps invalid YAML visible with field errors', async () => {
+  it('uses engine validation for both editor directions, keeps invalid YAML visible, and does not mark built-in as dirty', async () => {
     const api = makeApi();
     renderPage(api);
     await screen.findByRole('heading', { name: 'a_share_regime_v1' });
 
-    fireEvent.click(screen.getByRole('button', { name: '切换到 YAML 源码' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'YAML 源码' }));
     const editor = await screen.findByRole('textbox', { name: '策略 YAML 源码' });
     await waitFor(() => expect(api.validateStrategy).toHaveBeenCalledWith({
       parsed_config: expect.objectContaining({ id: 'a_share_regime_v1' }),
     }));
     expect(editor).toHaveProperty('value', 'normalized strategy yaml\n');
+    expect(screen.queryByText(/有未保存草稿/)).toBeNull();
 
     fireEvent.change(editor, { target: { value: 'invalid_yaml: [' } });
     fireEvent.click(screen.getByRole('button', { name: '校验配置' }));
@@ -219,10 +238,26 @@ describe('StrategyStudio', () => {
     expect(screen.getByRole('textbox', { name: '策略 YAML 源码' })).toHaveProperty('value', 'invalid_yaml: [');
 
     fireEvent.change(screen.getByRole('textbox', { name: '策略 YAML 源码' }), { target: { value: 'valid_yaml: true' } });
-    fireEvent.click(screen.getByRole('button', { name: '校验并返回结构化视图' }));
+    fireEvent.click(screen.getByRole('tab', { name: '五态与因子' }));
     expect(await screen.findByLabelText('五态路由 BEAR_RISK_OFF')).toBeTruthy();
     expect(api.validateStrategy).toHaveBeenCalledWith({ yaml_content: 'invalid_yaml: [' });
     expect(api.validateStrategy).toHaveBeenCalledWith({ yaml_content: 'valid_yaml: true' });
+  });
+
+  it('preserves unsaved draft edits when the same strategy detail is refetched with an unchanged hash', async () => {
+    const api = makeApi();
+    const { client } = renderPage(api);
+    fireEvent.click(await screen.findByRole('button', { name: /custom_alpha/ }));
+    await screen.findByRole('heading', { name: 'custom_alpha' });
+    fireEvent.change(screen.getByLabelText('top_k bull_large'), { target: { value: '8' } });
+    expect(screen.getByLabelText('top_k bull_large')).toHaveProperty('value', '8');
+
+    await client.refetchQueries({ queryKey: ['strategy-detail', 'custom_alpha'] });
+    await waitFor(() => {
+      const customCalls = api.getStrategyDetail.mock.calls.filter(([id]) => id === 'custom_alpha');
+      expect(customCalls.length).toBeGreaterThanOrEqual(2);
+    });
+    expect(screen.getByLabelText('top_k bull_large')).toHaveProperty('value', '8');
   });
 
   it('disables backtest for inactive strategies and displays precise reason details from the API', async () => {
