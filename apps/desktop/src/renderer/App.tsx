@@ -126,9 +126,9 @@ export function App() {
         </div>
       </aside>
 
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <TopStatusBar activePageLabel={activeNav?.shortLabel} onOpenDataCenter={openDataCenter} />
-        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+        <div className="app-main-scroll flex min-h-0 flex-1 flex-col overflow-y-auto">
           <JobProgressBar />
           <main className="flex-1 px-6 py-5" id="main-content">
             {activePage === 'backtest' && (

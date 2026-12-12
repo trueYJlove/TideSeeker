@@ -68,14 +68,34 @@
 }
 
 * { box-sizing: border-box; }
+html,
+body,
+#root {
+  height: 100%;
+  overflow: hidden;
+}
+
 body {
   margin: 0;
   min-width: 1080px;
-  min-height: 100vh;
   background: rgb(var(--ts-canvas));
   color: rgb(var(--ts-ink));
   transition: background-color 180ms var(--ease-out), color 180ms var(--ease-out);
 }
+
+.app-main-scroll {
+  scrollbar-color: var(--ts-line-strong) rgb(var(--ts-surface));
+  scrollbar-width: thin;
+}
+.app-main-scroll::-webkit-scrollbar { width: 8px; }
+.app-main-scroll::-webkit-scrollbar-track { background-color: rgb(var(--ts-surface)); }
+.app-main-scroll::-webkit-scrollbar-thumb {
+  background-color: var(--ts-line-strong);
+  border: 2px solid rgb(var(--ts-surface));
+  border-radius: 999px;
+}
+.app-main-scroll::-webkit-scrollbar-thumb:hover { background-color: rgb(var(--ts-muted)); }
+
 button, input, select, textarea { font: inherit; }
 button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
   outline: 2px solid rgb(var(--ts-tide) / 0.55);
