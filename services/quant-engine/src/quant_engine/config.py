@@ -83,8 +83,9 @@ def _initialize_workspace(root: Path) -> WorkspaceConfig:
     if not isinstance(settings, dict):
         raise ValueError(f"Expected a JSON object in {path}")
 
+    token = (os.environ.get("TUSHARE_TOKEN") or "").strip() or None
     return WorkspaceConfig(
         root,
         cast(dict[str, object], settings),
-        os.environ.get("TUSHARE_TOKEN"),
+        token,
     )

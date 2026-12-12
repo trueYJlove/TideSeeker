@@ -488,6 +488,7 @@ class WorkspaceRepository:
         error_message: str | None = None,
         started_at: str | None = None,
         finished_at: str | None = None,
+        only_active: bool = False,
     ) -> None:
         values: dict[str, object] = {}
         for key, value in (
@@ -508,9 +509,14 @@ class WorkspaceRepository:
         if not values:
             return
         assignments = ", ".join(f"{key}=?" for key in values)
+        where = (
+            "WHERE id=? AND status IN ('QUEUED', 'RUNNING')"
+            if only_active
+            else "WHERE id=?"
+        )
         with transaction(self._path, immediate=True) as db:
             db.execute(
-                f"UPDATE background_jobs SET {assignments} WHERE id=?",
+                f"UPDATE background_jobs SET {assignments} {where}",
                 [*values.values(), job_id],
             )
 

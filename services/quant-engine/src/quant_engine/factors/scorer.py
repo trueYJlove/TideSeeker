@@ -60,7 +60,9 @@ class CrossSectionalScorer:
             estimates.append(
                 clipped.otherwise(pl.col(name)).fill_null(center).alias(value)
             )
-        scored = scored.with_columns(estimates).drop_nulls(values)
+        scored = scored.with_columns(estimates).filter(
+            pl.any_horizontal(pl.col(value).is_not_null() for value in values)
+        )
 
         percentiles = []
         population = pl.len().over(_DATE)
@@ -70,7 +72,7 @@ class CrossSectionalScorer:
                 pl.col(value).rank("average", descending=direction == "asc").over(_DATE)
             )
             percentiles.append(
-                pl.when(population == 1)
+                pl.when(pl.col(value).is_null() | (population == 1))
                 .then(50.0)
                 .otherwise(100 * (rank - 1) / (population - 1))
                 .alias(f"pct_{spec.id}")

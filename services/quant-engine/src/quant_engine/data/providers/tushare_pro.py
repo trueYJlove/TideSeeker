@@ -61,9 +61,9 @@ class TushareProProvider(BaseDataProvider):
                         "fields": fields,
                     },
                 )
-            except httpx.TransportError as error:
+            except (httpx.TransportError, RuntimeError) as error:
                 raise TransientProviderError(
-                    f"Tushare transport error for {api}"
+                    f"Tushare transport error for {api}", disconnected=True
                 ) from error
             status = response.status_code
             if status == 429 or status >= 500:
@@ -305,6 +305,8 @@ class TushareProProvider(BaseDataProvider):
         raise ProviderError(f"Unsupported Tushare partition: {partition}")
 
     def close(self) -> None:
-        if self._client is not None:
-            self._client.close()
+        with self._client_lock:
+            client = self._client
             self._client = None
+        if client is not None:
+            client.close()

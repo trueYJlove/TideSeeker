@@ -91,24 +91,29 @@ class JobManager:
             return self._repository.get_job(job_id) or {}
 
     def _execute(self, control: _Control) -> None:
-        if control.cancel_event.is_set():
-            self._finish(control, "CANCELLED", message="Cancelled before start")
-            return
-        self._repository.update_job(
-            control.job_id,
-            status="RUNNING",
-            stage="RUNNING",
-            message="Job started",
-            started_at=_now(),
-        )
+        with self._lock:
+            if control.cancel_event.is_set():
+                self._finish(control, "CANCELLED", message="Cancelled before start")
+                return
+            self._repository.update_job(
+                control.job_id,
+                status="RUNNING",
+                stage="RUNNING",
+                message="Job started",
+                started_at=_now(),
+                only_active=True,
+            )
 
         def progress(percent: float, stage: str, message: str) -> None:
+            if control.cancel_event.is_set():
+                return
             bounded = min(100.0, max(0.0, float(percent)))
             self._repository.update_job(
                 control.job_id,
                 progress_pct=bounded,
                 stage=stage,
                 message=message,
+                only_active=True,
             )
 
         def register_provider(provider: object) -> None:
@@ -184,17 +189,18 @@ class JobManager:
         result: Mapping[str, object] | None = None,
         error_message: str | None = None,
     ) -> None:
-        self._repository.update_job(
-            control.job_id,
-            status=status,
-            stage=status,
-            message=message,
-            result=result,
-            error_message=error_message,
-            finished_at=_now(),
-            progress_pct=100.0 if status == "SUCCEEDED" else None,
-        )
         with self._lock:
+            self._repository.update_job(
+                control.job_id,
+                status=status,
+                stage=status,
+                message=message,
+                result=result,
+                error_message=error_message,
+                finished_at=_now(),
+                progress_pct=100.0 if status == "SUCCEEDED" else None,
+                only_active=True,
+            )
             self._controls.pop(control.job_id, None)
 
     def get(self, job_id: str) -> dict[str, object] | None:
@@ -219,7 +225,10 @@ class JobManager:
                     return self._repository.get_job(job_id)
             provider = control.provider
             self._repository.update_job(
-                job_id, stage="CANCEL_REQUESTED", message="Cancellation requested"
+                job_id,
+                stage="CANCEL_REQUESTED",
+                message="Cancellation requested",
+                only_active=True,
             )
         if provider is not None:
             self._abort_provider(provider)

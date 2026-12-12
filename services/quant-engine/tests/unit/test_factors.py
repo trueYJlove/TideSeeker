@@ -339,10 +339,16 @@ def test_scoring_cannot_fill_an_empty_daily_factor_from_another_date() -> None:
         plan,
         [UniverseFilter(field="total_mv", op="gt", value=0)],
     )
-    assert ranked["trade_date"].to_list() == [second_day]
-    assert ranked["ts_code"].to_list() == ["B"]
-    assert ranked["pct_ep_ttm"].to_list() == [50.0]
-    assert ranked["total_score"].to_list() == pytest.approx([50.0])
+    assert ranked["trade_date"].to_list() == [_DAY, _DAY, second_day]
+    first_day = ranked.filter(pl.col("trade_date") == _DAY)
+    assert sorted(first_day["ts_code"].to_list()) == ["A", "B"]
+    assert first_day["raw_ep_ttm"].to_list() == [None, None]
+    assert first_day["pct_ep_ttm"].to_list() == [50.0, 50.0]
+    next_day = ranked.filter(pl.col("trade_date") == second_day)
+    assert next_day["ts_code"].to_list() == ["B"]
+    assert next_day["raw_ep_ttm"].to_list() == [0.2]
+    assert next_day["pct_ep_ttm"].to_list() == [50.0]
+    assert next_day["total_score"].to_list() == pytest.approx([50.0])
 
 
 def test_factor_history_crosses_year_and_long_suspension(tmp_path: Path) -> None:

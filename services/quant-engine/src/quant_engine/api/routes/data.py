@@ -33,6 +33,8 @@ def _coverage(store: ParquetStore, database_path: Path) -> dict[str, object]:
     with transaction(database_path) as db:
         sync_row = db.execute(
             """SELECT provider, pit_mode FROM data_sync_runs
+            WHERE pit_mode IS NOT NULL
+              AND status IN ('DONE', 'SUCCEEDED', 'PARTIAL')
             ORDER BY created_at DESC, rowid DESC LIMIT 1"""
         ).fetchone()
     pit_mode = sync_row[1] if sync_row is not None else None
