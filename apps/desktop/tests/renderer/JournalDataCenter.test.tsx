@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { components } from '../../src/shared/api-types';
 import { JournalDataCenterPage } from '../../src/renderer/pages/JournalDataCenter';
+import { jobStore } from '../../src/renderer/lib/job-store';
 
 const jobState = vi.hoisted(() => ({ status: 'READY' as 'READY' | 'STARTING' }));
 
@@ -180,5 +181,80 @@ describe('JournalDataCenter', () => {
     await waitFor(() => expect(onConsumeDraft).toHaveBeenCalledOnce());
     rerender(<QueryClientProvider client={client}><JournalDataCenterPage activeTab="trades" onTabChange={vi.fn()} draft={draft} onConsumeDraft={onConsumeDraft} onOpenStock={vi.fn()} /></QueryClientProvider>);
     expect(onConsumeDraft).toHaveBeenCalledOnce();
+  });
+
+  it('resumes a partial sync run directly with its original provider and date range', async () => {
+    const api = defaultApi();
+    const job = {
+      id: 'job-resume-1',
+      kind: 'DATA_SYNC' as const,
+      status: 'RUNNING' as const,
+      progress_pct: 0,
+      stage_code: 'SYNC_PLAN',
+      stage_message: 'Planning partitions',
+      created_at: '2026-12-11T01:40:00Z',
+      updated_at: '2026-12-11T01:40:00Z',
+      error: null,
+      result: null,
+    };
+    api.startDataSync.mockResolvedValue({ data: { job } });
+    api.listDataSyncRuns.mockResolvedValue({
+      data: {
+        items: [
+          {
+            id: 'sync-partial',
+            provider: 'baostock',
+            sync_scope: '2026-06-11:2026-12-10:baostock',
+            status: 'PARTIAL',
+            pit_mode: null,
+            st_mode: null,
+            mv_mode: null,
+            has_delisted: null,
+            created_at: '2026-12-10T09:35:09Z',
+            checkpoints: { total: 5244, done: 691, failed: 1, pending: 4552 },
+          },
+          {
+            id: 'sync-tushare',
+            provider: 'tushare_pro',
+            sync_scope: '2026-06-11:2026-12-10:tushare_pro',
+            status: 'PARTIAL',
+            pit_mode: null,
+            st_mode: null,
+            mv_mode: null,
+            has_delisted: null,
+            created_at: '2026-12-10T08:00:00Z',
+            checkpoints: { total: 10, done: 5, failed: 1, pending: 4 },
+          },
+          {
+            id: 'sync-done',
+            provider: 'baostock',
+            sync_scope: '2026-05-01:2026-05-31:baostock',
+            status: 'DONE',
+            pit_mode: null,
+            st_mode: null,
+            mv_mode: null,
+            has_delisted: null,
+            created_at: '2026-12-09T08:00:00Z',
+            checkpoints: { total: 10, done: 10, failed: 0, pending: 0 },
+          },
+        ],
+        total: 3,
+        limit: 20,
+        offset: 0,
+      },
+    });
+    renderPage(api, { activeTab: 'data' });
+    const [baostockResume, tushareResume, extra] = await screen.findAllByRole('button', { name: '继续同步' });
+    expect(extra).toBeUndefined();
+    expect(baostockResume).toBeTruthy();
+    expect(tushareResume).toHaveProperty('disabled', true);
+
+    if (baostockResume) fireEvent.click(baostockResume);
+    await waitFor(() => expect(api.startDataSync).toHaveBeenCalledWith({
+      provider: 'baostock',
+      start: '2026-06-11',
+      end: '2026-12-10',
+    }));
+    expect(jobStore.trackJob).toHaveBeenCalledWith(job);
   });
 });

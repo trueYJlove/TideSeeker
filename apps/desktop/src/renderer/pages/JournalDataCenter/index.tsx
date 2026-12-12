@@ -1,20 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, ArrowDownToLine, ChevronDown, ChevronRight, Database, FileClock, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { Activity, ArrowDownToLine, ChevronDown, ChevronRight, Database, FileClock, Plus, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
 import type { components } from '../../../shared/api-types';
-import type { ApiError } from '../../../shared/ipc-contract';
+import type { ApiError, ApiMethods } from '../../../shared/ipc-contract';
 import { formatDateRange, formatNullableNumber, formatPercent, changeTone } from '../../../shared/formatters';
 import { ErrorBanner } from '../../components/ErrorBanner';
 import { SyncForm } from '../../components/SyncForm';
 import { regimeLabel } from '../../components/RegimeBadge';
 import { ApiRequestError, requireApiData } from '../../lib/api-client';
-import { useJobStore } from '../../lib/job-store';
+import { jobStore, useJobStore } from '../../lib/job-store';
 import type { JournalDraft, JournalTab, StockContext } from '../../lib/navigation';
 
 type JournalTrade = components['schemas']['JournalTradeItem'];
 type Coverage = components['schemas']['DataCoverageResponse'];
 type SyncRun = components['schemas']['DataSyncRunItem'];
 type SyncRunDetail = components['schemas']['DataSyncRunDetailResponse'];
+type SyncRequest = Parameters<ApiMethods['startDataSync']>[0];
+type SyncProvider = SyncRequest['provider'];
 type TradeStatus = 'ALL' | 'OPEN' | 'CLOSED';
 type FormState = {
   tsCode: string;
@@ -75,12 +77,41 @@ function TradeMetric({ label, value, note, tone }: { label: string; value: strin
   );
 }
 
-function SyncRunRow({ run, selected, detail, loading, error, onToggle, onPage }: {
+const RESUMABLE_PROVIDERS: ReadonlySet<string> = new Set<SyncProvider>(['baostock', 'tushare_pro', 'akshare']);
+const SYNC_SCOPE_RANGE = /^(\d{4}-\d{2}-\d{2}):(\d{4}-\d{2}-\d{2}):/;
+const SYNC_ERROR_LABELS: Record<string, string> = {
+  SYNC_RATE_LIMITED: 'SYNC_RATE_LIMITED（数据源触发限流）',
+  SYNC_DISCONNECTED: 'SYNC_DISCONNECTED（数据源连接中断）',
+  SYNC_FETCH_FAILED: 'SYNC_FETCH_FAILED（分区拉取失败）',
+  SYNC_PLAN_FAILED: 'SYNC_PLAN_FAILED（同步规划失败）',
+  SYNC_PUBLISH_FAILED: 'SYNC_PUBLISH_FAILED（数据落库校验失败）',
+};
+
+function parseResumableSync(run: SyncRun): SyncRequest | null {
+  if (run.status !== 'PARTIAL' && run.status !== 'FAILED') return null;
+  if (!RESUMABLE_PROVIDERS.has(run.provider)) return null;
+  const match = SYNC_SCOPE_RANGE.exec(run.sync_scope);
+  if (!match) return null;
+  const [, start, end] = match;
+  if (!start || !end || start > end) return null;
+  return { provider: run.provider as SyncProvider, start, end };
+}
+
+function formatSyncErrorMessage(value: string | null): string {
+  if (!value) return '—';
+  return SYNC_ERROR_LABELS[value] ?? value;
+}
+
+function SyncRunRow({ run, selected, detail, loading, error, resumable, resumeDisabled, resuming, onResume, onToggle, onPage }: {
   run: SyncRun;
   selected: boolean;
   detail: SyncRunDetail | undefined;
   loading: boolean;
   error: unknown;
+  resumable: SyncRequest | null;
+  resumeDisabled: boolean;
+  resuming: boolean;
+  onResume: (request: SyncRequest) => void;
   onToggle: () => void;
   onPage: (offset: number) => void;
 }) {
@@ -95,17 +126,38 @@ function SyncRunRow({ run, selected, detail, loading, error, onToggle, onPage }:
         </td>
         <td className="whitespace-nowrap px-3 py-3">{run.provider}</td>
         <td className="whitespace-nowrap px-3 py-3 text-muted">{run.sync_scope}</td>
-        <td className="px-3 py-3"><span className={`rounded-md px-2 py-0.5 text-xs font-medium ${run.status === 'SUCCEEDED' ? 'bg-fall-soft text-fall' : run.status === 'FAILED' ? 'bg-rise-soft text-rise' : 'bg-warning-soft text-warning'}`}>{run.status}</span></td>
+        <td className="px-3 py-3"><span className={`rounded-md px-2 py-0.5 text-xs font-medium ${run.status === 'SUCCEEDED' || run.status === 'DONE' ? 'bg-fall-soft text-fall' : run.status === 'FAILED' ? 'bg-rise-soft text-rise' : 'bg-warning-soft text-warning'}`}>{run.status}</span></td>
         <td className="px-3 py-3 text-right tabular-nums">{formatNullableNumber(run.checkpoints.done, 0)}/{formatNullableNumber(run.checkpoints.total, 0)} 完成{run.checkpoints.failed > 0 && <span className="ml-2 text-rise">{run.checkpoints.failed} 失败</span>}</td>
+        <td className="whitespace-nowrap px-3 py-2 text-right">
+          {resumable ? (
+            <button
+              className="button-secondary button-sm"
+              type="button"
+              disabled={resumeDisabled || resuming}
+              title="跳过已完成分区，仅重跑失败与待处理分区"
+              onClick={() => onResume(resumable)}
+            >
+              <RotateCcw size={13} aria-hidden="true" />
+              {resuming ? '提交中…' : '继续同步'}
+            </button>
+          ) : (
+            <span className="text-muted">—</span>
+          )}
+        </td>
       </tr>
       {selected && (
         <tr className="border-t border-line/70 bg-surface">
-          <td colSpan={5} className="px-4 py-4">
+          <td colSpan={6} className="px-4 py-4">
+            {resumable && (
+              <p className="mb-3 text-xs text-muted">
+                点击“继续同步”将沿用原范围（{resumable.start} 至 {resumable.end}）跳过已完成分区，仅重跑失败与待处理分区。
+              </p>
+            )}
             {loading ? <p className="text-xs text-muted">读取分区明细…</p> : error ? <ErrorBanner error={toApiError(error, '无法读取同步分区明细。')} /> : detail?.checkpoints.length ? (
               <div className="overflow-x-auto rounded-lg border border-line bg-panel">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-surface text-muted"><tr><th className="px-3 py-2">数据分区</th><th className="px-3 py-2">状态</th><th className="px-3 py-2 text-right">写入行数</th><th className="px-3 py-2 text-right">重试</th><th className="px-3 py-2">错误信息</th></tr></thead>
-                  <tbody>{detail.checkpoints.map((item) => <tr className="border-t border-line/70" key={`${item.sync_scope}-${item.partition_key}`}><td className="px-3 py-2">{item.sync_scope} · {item.partition_key}</td><td className="px-3 py-2">{item.status}</td><td className="px-3 py-2 text-right tabular-nums">{formatNullableNumber(item.rows_fetched, 0)}</td><td className="px-3 py-2 text-right tabular-nums">{formatNullableNumber(item.retry_count, 0)}</td><td className="max-w-[420px] px-3 py-2 text-muted">{item.error_message ?? '—'}</td></tr>)}</tbody>
+                  <tbody>{detail.checkpoints.map((item) => <tr className="border-t border-line/70" key={`${item.sync_scope}-${item.partition_key}`}><td className="px-3 py-2">{item.sync_scope} · {item.partition_key}</td><td className="px-3 py-2">{item.status}</td><td className="px-3 py-2 text-right tabular-nums">{formatNullableNumber(item.rows_fetched, 0)}</td><td className="px-3 py-2 text-right tabular-nums">{formatNullableNumber(item.retry_count, 0)}</td><td className="max-w-[420px] px-3 py-2 text-muted">{formatSyncErrorMessage(item.error_message)}</td></tr>)}</tbody>
                 </table>
                 {detail.total > detail.limit && <nav aria-label="检查点分页" className="flex items-center gap-3 p-2">
                   <button type="button" disabled={detail.offset === 0} onClick={() => onPage(Math.max(0, detail.offset - detail.limit))}>上一页</button>
@@ -146,6 +198,8 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
   const [deleting, setDeleting] = useState(false);
   const [checkpointOffset, setCheckpointOffset] = useState(0);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [resumingRunId, setResumingRunId] = useState<string | null>(null);
+  const [resumeError, setResumeError] = useState<ApiError | null>(null);
   const consumedDraftRef = useRef<JournalDraft | null>(null);
 
   const systemQuery = useQuery({
@@ -330,6 +384,27 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
     setSelectedRunId((current) => current === runId ? null : runId);
   };
 
+  const resumeSyncRun = async (runId: string, request: SyncRequest) => {
+    if (!ready || syncBlocked || resumingRunId !== null) return;
+    if (request.provider === 'tushare_pro' && systemQuery.data?.tushare_configured === false) return;
+    setResumingRunId(runId);
+    setResumeError(null);
+    try {
+      const response = await requireApiData(window.tideseeker.api.startDataSync(request));
+      jobStore.trackJob(response.job);
+      await queryClient.invalidateQueries({ queryKey: ['data-sync-runs'] });
+    } catch (caught) {
+      if (caught instanceof ApiRequestError && caught.apiError.code === 'CONFLICT') {
+        jobStore.reportSyncConflict();
+        return;
+      }
+      if (caught instanceof ApiRequestError) setResumeError(caught.apiError);
+      else setResumeError({ code: 'ENGINE_UNAVAILABLE', message: '无法续传同步作业，请检查引擎状态。', details: null });
+    } finally {
+      setResumingRunId(null);
+    }
+  };
+
   return (
     <div className="mx-auto max-w-[1680px]">
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
@@ -425,8 +500,28 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
 
             <div className="rounded-2xl border border-line bg-panel p-5 shadow-card" aria-labelledby="sync-history-title">
               <div className="mb-3 flex items-center justify-between gap-3"><div><div className="flex items-center gap-2"><FileClock size={16} strokeWidth={1.5} className="text-muted" aria-hidden="true" /><h2 className="text-sm font-semibold" id="sync-history-title">同步运行历史</h2></div><p className="mt-1 text-xs text-muted">展开记录查看分区、写入行数、重试次数与错误信息。</p></div><button className="icon-button" type="button" aria-label="刷新同步历史" onClick={() => void syncRunsQuery.refetch()} disabled={!ready}><RefreshCw size={15} aria-hidden="true" /></button></div>
+              {resumeError && <div className="mb-3"><ErrorBanner error={resumeError} /></div>}
               {syncRunsQuery.isLoading && ready ? <div className="flex min-h-36 items-center justify-center text-sm text-muted">读取同步历史…</div> : runs.length === 0 ? <div className="flex min-h-36 flex-col items-center justify-center rounded-xl border border-dashed border-line bg-surface px-4 text-center" role="status"><p className="text-sm font-semibold text-ink">还没有同步运行记录</p><p className="mt-1 max-w-sm text-xs leading-5 text-muted">完成首次本地同步后，运行与分区核验结果会显示在这里。</p></div> : (
-                <div className="max-h-[440px] overflow-auto rounded-xl border border-line"><table className="w-full min-w-[600px] text-left text-xs"><thead className="sticky top-0 bg-surface text-xs text-muted"><tr><th className="px-3 py-2.5">创建时间 / 详情</th><th className="px-3 py-2.5">来源</th><th className="px-3 py-2.5">范围</th><th className="px-3 py-2.5">状态</th><th className="px-3 py-2.5 text-right">检查点</th></tr></thead><tbody>{runs.map((run) => <SyncRunRow key={run.id} run={run} selected={selectedRunId === run.id} detail={selectedRunQuery.data} loading={selectedRunId === run.id && selectedRunQuery.isLoading} error={selectedRunId === run.id ? selectedRunQuery.error : null} onPage={setCheckpointOffset} onToggle={() => toggleRun(run.id)} />)}</tbody></table></div>
+                <div className="max-h-[440px] overflow-auto rounded-xl border border-line"><table className="w-full min-w-[680px] text-left text-xs"><thead className="sticky top-0 bg-surface text-xs text-muted"><tr><th className="px-3 py-2.5">创建时间 / 详情</th><th className="px-3 py-2.5">来源</th><th className="px-3 py-2.5">范围</th><th className="px-3 py-2.5">状态</th><th className="px-3 py-2.5 text-right">检查点</th><th className="px-3 py-2.5 text-right">操作</th></tr></thead><tbody>{runs.map((run) => {
+                  const resumable = parseResumableSync(run);
+                  const resumeDisabled = !ready || syncBlocked || resumingRunId !== null || (resumable?.provider === 'tushare_pro' && systemQuery.data?.tushare_configured === false);
+                  return (
+                    <SyncRunRow
+                      key={run.id}
+                      run={run}
+                      selected={selectedRunId === run.id}
+                      detail={selectedRunQuery.data}
+                      loading={selectedRunId === run.id && selectedRunQuery.isLoading}
+                      error={selectedRunId === run.id ? selectedRunQuery.error : null}
+                      resumable={resumable}
+                      resumeDisabled={resumeDisabled}
+                      resuming={resumingRunId === run.id}
+                      onResume={(request) => void resumeSyncRun(run.id, request)}
+                      onPage={setCheckpointOffset}
+                      onToggle={() => toggleRun(run.id)}
+                    />
+                  );
+                })}</tbody></table></div>
               )}
             </div>
           </section>

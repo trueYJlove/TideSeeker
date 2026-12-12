@@ -611,3 +611,18 @@ def test_direct_sync_cancel_event_wakes_retry_without_marking_failed(
             WHERE sync_scope='1' AND partition_key='2025-06-03'"""
         ).fetchone()
     assert row == ("PENDING", None)
+
+
+def test_sync_failure_distinguishes_transient_rate_limit_and_disconnect() -> None:
+    from quant_engine.data.sync_errors import public_sync_error, sync_failure
+
+    limited = TransientProviderError("Adapter rate limited", limited=True)
+    disconnected = TransientProviderError("Adapter disconnected", disconnected=True)
+    generic = TransientProviderError("transient")
+
+    assert sync_failure("fetch", limited) == "SYNC_RATE_LIMITED"
+    assert sync_failure("fetch", disconnected) == "SYNC_DISCONNECTED"
+    assert sync_failure("fetch", generic) == "SYNC_FETCH_FAILED"
+    assert public_sync_error("SYNC_RATE_LIMITED") == "SYNC_RATE_LIMITED"
+    assert public_sync_error("SYNC_DISCONNECTED") == "SYNC_DISCONNECTED"
+    assert public_sync_error("raw secret path") == "SYNC_FAILED"

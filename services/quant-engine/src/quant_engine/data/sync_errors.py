@@ -11,6 +11,11 @@ _ERRORS = {
 }
 
 
+class TransientCode(StrEnum):
+    RATE_LIMITED = "SYNC_RATE_LIMITED"
+    DISCONNECTED = "SYNC_DISCONNECTED"
+
+
 class ValidationCode(StrEnum):
     PRICE = "SYNC_INVALID_PRICE"
     UNITS = "SYNC_INVALID_UNITS"
@@ -26,9 +31,14 @@ class MarketValidationError(ValueError):
 
 
 def sync_failure(stage: Literal["plan", "fetch", "publish"], error: Exception) -> str:
-    code = (
-        error.code.value if isinstance(error, MarketValidationError) else _ERRORS[stage]
-    )
+    if isinstance(error, MarketValidationError):
+        code = error.code.value
+    elif bool(getattr(error, "limited", False)):
+        code = TransientCode.RATE_LIMITED.value
+    elif bool(getattr(error, "disconnected", False)):
+        code = TransientCode.DISCONNECTED.value
+    else:
+        code = _ERRORS[stage]
     logging.getLogger(__name__).warning("%s (%s)", code, type(error).__name__)
     return code
 
@@ -37,5 +47,7 @@ def public_sync_error(value: object) -> str | None:
     if value is None:
         return None
     return (
-        str(value) if value in (*_ERRORS.values(), *ValidationCode) else "SYNC_FAILED"
+        str(value)
+        if value in (*_ERRORS.values(), *ValidationCode, *TransientCode)
+        else "SYNC_FAILED"
     )
