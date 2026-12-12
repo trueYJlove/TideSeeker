@@ -227,11 +227,14 @@ export function StrategyStudioPage({
     }
     const validated: ValidatedStrategy = { ...result, parsed_config: parsedConfig, normalized_yaml: normalizedYaml };
     const wasConfigDirty = !isBuiltin && Boolean(savedConfig && JSON.stringify(configDraft) !== JSON.stringify(savedConfig));
+    const preserveCustomYaml = source === 'structured' && !isBuiltin && !wasConfigDirty && yamlDraft === savedYaml;
     if (source === 'structured' && wasConfigDirty && normalizedYaml !== savedYaml) {
       setYamlOverwriteNotice(true);
     }
     setConfigDraft(cloneConfig(parsedConfig));
-    setYamlDraft(normalizedYaml);
+    if (!preserveCustomYaml) {
+      setYamlDraft(normalizedYaml);
+    }
     setValidationIssues([]);
     setValidationInvalid(false);
     return validated;

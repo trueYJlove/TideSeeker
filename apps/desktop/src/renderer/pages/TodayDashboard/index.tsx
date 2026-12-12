@@ -4,7 +4,7 @@ import { AlertTriangle, ArrowUpRight, BarChart3, CalendarDays, CheckCircle2, Cir
 import type { EChartsOption } from 'echarts';
 import type { components } from '../../../shared/api-types';
 import type { ApiError } from '../../../shared/ipc-contract';
-import { changeTone, formatDateRange, formatNullableNumber, formatPercent } from '../../../shared/formatters';
+import { changeTone, formatDateRange, formatNullableNumber, formatPercent, formatRatePercent } from '../../../shared/formatters';
 import { RegimeBadge, regimeLabel } from '../../components/RegimeBadge';
 import { ErrorBanner } from '../../components/ErrorBanner';
 import { ApiRequestError, requireApiData } from '../../lib/api-client';
@@ -31,13 +31,13 @@ const MANUAL_REGIMES: Array<{ value: ManualRegime; label: string }> = [
   { value: 'BEAR_RISK_OFF', label: '风险防御' },
 ];
 
-const OBSERVATIONS: Array<{ key: keyof RegimeRecord; label: string; format: 'percent' | 'ratio' }> = [
-  { key: 'breadth_ma20', label: '个股站上 20 日均线', format: 'percent' },
+const OBSERVATIONS: Array<{ key: keyof RegimeRecord; label: string; format: 'rate' | 'percent' | 'ratio' }> = [
+  { key: 'breadth_ma20', label: '个股站上 20 日均线', format: 'rate' },
   { key: 'comp_idx_dev', label: '综合指数偏离', format: 'percent' },
   { key: 'comp_ma20_slope', label: '综合指数均线斜率', format: 'percent' },
   { key: 'style_spread_20d', label: '大小盘风格差', format: 'percent' },
   { key: 'mkt_amt_ratio', label: '市场成交额比', format: 'ratio' },
-  { key: 'panic_drop_ratio', label: '急跌个股占比', format: 'percent' },
+  { key: 'panic_drop_ratio', label: '急跌个股占比', format: 'rate' },
 ];
 
 const ACTION_PILLS: Array<{ value: CandidateAction | ''; label: string }> = [
@@ -126,9 +126,11 @@ function StateObservationCard({ regime }: { regime: RegimeRecord | null }) {
         {OBSERVATIONS.map((item) => {
           const raw = regime[item.key];
           const numeric = finiteNumber(raw);
-          const formatted = item.format === 'percent'
-            ? formatPercent(numeric)
-            : numeric === null ? '—' : `${formatNullableNumber(numeric, 2)}×`;
+          const formatted = item.format === 'rate'
+            ? formatRatePercent(numeric)
+            : item.format === 'percent'
+              ? formatPercent(numeric)
+              : numeric === null ? '—' : `${formatNullableNumber(numeric, 2)}×`;
           return (
             <MetricTile
               label={item.label}
@@ -184,9 +186,10 @@ function ContributionDock({ candidate, onClose, onUpdateCandidate }: {
       borderColor: palette.tooltipBorder,
       textStyle: { color: palette.tooltipText, fontSize: 12 },
       formatter: (input: unknown) => {
-        const params = Array.isArray(input) ? input as Array<{ axisValue?: unknown; data?: unknown }> : [];
+        const params = Array.isArray(input) ? input as Array<{ axisValue?: unknown; value?: unknown; data?: unknown }> : [];
         const first = params[0];
-        const amount = finiteNumber(first?.data);
+        const raw = first?.value ?? (typeof first?.data === 'object' && first.data !== null && 'value' in first.data ? (first.data as { value?: unknown }).value : first?.data);
+        const amount = finiteNumber(raw);
         return `${escapeHtml(first?.axisValue ?? '')}<br/>加权贡献：${formatNullableNumber(amount, 3)}`;
       },
     },
@@ -277,7 +280,7 @@ function ContributionDock({ candidate, onClose, onUpdateCandidate }: {
   return (
     <aside
       ref={dialogRef}
-      className="flex flex-col overflow-hidden rounded-2xl border border-line bg-panel shadow-card xl:sticky xl:top-16 xl:max-h-[calc(100vh-92px)]"
+      className="flex flex-col overflow-hidden rounded-2xl border border-line bg-panel shadow-card xl:sticky xl:top-4 xl:max-h-[calc(100vh-92px)]"
       role="dialog"
       aria-modal="false"
       aria-labelledby="attribution-title"
@@ -581,7 +584,7 @@ export function TodayDashboardPage({
   const [screeningStatus, setScreeningStatus] = useState<ScreeningStatus>('idle');
   const [screeningError, setScreeningError] = useState<ApiError | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [selectedCandidate, setSelectedCandidate] = useState<Candidate | null>(null);
+  const [selectedCandidateCode, setSelectedCandidateCode] = useState<string | null>(null);
   const candidateTriggerRef = useRef<HTMLTableRowElement | null>(null);
   const didPrefillDate = useRef(false);
 
@@ -603,6 +606,10 @@ export function TodayDashboardPage({
     retry: false,
   });
   const snapshot: Snapshot | undefined = snapshotQuery.isError ? undefined : snapshotQuery.data;
+  const selectedCandidate = useMemo(
+    () => (selectedCandidateCode && snapshot ? snapshot.candidates.find((item) => item.ts_code === selectedCandidateCode) ?? null : null),
+    [selectedCandidateCode, snapshot],
+  );
   const regime = regimeQuery.data?.regime ?? null;
   const error = screeningError
     ?? (regimeQuery.error instanceof ApiRequestError ? regimeQuery.error.apiError : null)
@@ -618,7 +625,7 @@ export function TodayDashboardPage({
 
   useEffect(() => {
     if (selectedSnapshotId === null || screeningStatus !== 'idle' || snapshotQuery.isLoading || !snapshot) return;
-    setScreeningStatus(snapshot.effective_regime === 'BEAR_RISK_OFF' ? 'cash_only' : 'ok');
+    setScreeningStatus(snapshot.effective_regime === 'BEAR_RISK_OFF' && snapshot.candidates.length === 0 ? 'cash_only' : 'ok');
   }, [screeningStatus, selectedSnapshotId, snapshot, snapshotQuery.isLoading]);
 
   useEffect(() => {
@@ -629,7 +636,7 @@ export function TodayDashboardPage({
     setStrategyId(value);
     setSelectedSnapshotId(null);
     setScreeningStatus('idle');
-    setSelectedCandidate(null);
+    setSelectedCandidateCode(null);
   };
 
   const runScreening = async (event: React.FormEvent<HTMLFormElement>) => {
@@ -644,7 +651,7 @@ export function TodayDashboardPage({
         ...(manualOverride ? { manual_override: manualOverride } : {}),
       }));
       setScreeningStatus(response.status);
-      setSelectedCandidate(null);
+      setSelectedCandidateCode(null);
       if (response.status === 'ok' && response.snapshot_id !== null) {
         await queryClient.invalidateQueries({
           queryKey: ['screening-snapshot', response.snapshot_id], exact: true, refetchType: 'all',
@@ -683,8 +690,8 @@ export function TodayDashboardPage({
     if (!Number.isSafeInteger(id)) return;
     setSelectedSnapshotId(id);
     const item = snapshots.find((entry) => entry.id === id);
-    setScreeningStatus(item?.effective_regime === 'BEAR_RISK_OFF' ? 'cash_only' : 'ok');
-    setSelectedCandidate(null);
+    setScreeningStatus(item?.effective_regime === 'BEAR_RISK_OFF' && item.candidate_count === 0 ? 'cash_only' : 'ok');
+    setSelectedCandidateCode(null);
   };
 
   const chooseManualOverride = () => {
@@ -847,7 +854,7 @@ export function TodayDashboardPage({
                         onUpdateCandidate={persistCandidate}
                         onSelect={(row) => {
                           candidateTriggerRef.current = row;
-                          setSelectedCandidate(candidate);
+                          setSelectedCandidateCode(candidate.ts_code);
                         }}
                         key={`${candidate.ts_code}-${candidate.rank_no}`}
                       />
@@ -861,7 +868,7 @@ export function TodayDashboardPage({
           {selectedCandidate && (
             <ContributionDock
               candidate={selectedCandidate}
-              onClose={() => setSelectedCandidate(null)}
+              onClose={() => setSelectedCandidateCode(null)}
               onUpdateCandidate={updateCandidate}
             />
           )}

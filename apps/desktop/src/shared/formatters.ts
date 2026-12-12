@@ -10,6 +10,11 @@ export function formatPercent(value: number | null | undefined, digits = 2): str
   return percent > 0 ? `+${formatted}` : formatted;
 }
 
+export function formatRatePercent(value: number | null | undefined, digits = 2): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
+  return `${formatNullableNumber(value * 100, digits)}%`;
+}
+
 export function formatDateRange(
   bounds: { start?: string | null; end?: string | null } | null | undefined,
 ): string {

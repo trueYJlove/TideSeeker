@@ -348,10 +348,15 @@ export class EngineManager extends EventEmitter {
           authenticated();
         } else if (!'owned\n'.startsWith(response)) {
           socket.destroy();
+          this.failHandshake(child);
         }
       });
       socket.on('error', (error: NodeJS.ErrnoException) => {
         console.error('[TideSeeker] Engine ownership channel failed', { code: error.code });
+        if (!control.authenticated) this.failHandshake(child);
+      });
+      socket.once('close', () => {
+        if (!control.authenticated) this.failHandshake(child);
       });
     } catch {
       this.failHandshake(child);

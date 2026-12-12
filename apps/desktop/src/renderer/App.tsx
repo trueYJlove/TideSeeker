@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Activity, BarChart3, BriefcaseBusiness, ChartNoAxesCombined, CircleUserRound, Compass, Database } from 'lucide-react';
 import logoUrl from './assets/logo.png';
 import logoDarkUrl from './assets/logo-dark.png';
@@ -29,6 +29,11 @@ export function App() {
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [backtestPreset, setBacktestPreset] = useState<{ strategyId: string } | null>(null);
   const navigationGuardRef = useRef<((target: Page) => boolean) | null>(null);
+  const mainScrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (mainScrollRef.current) mainScrollRef.current.scrollTop = 0;
+  }, [activePage]);
   const registerNavigationGuard = useCallback((guard: ((target: Page) => boolean) | null) => {
     navigationGuardRef.current = guard;
   }, []);
@@ -128,7 +133,7 @@ export function App() {
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <TopStatusBar activePageLabel={activeNav?.shortLabel} onOpenDataCenter={openDataCenter} />
-        <div className="app-main-scroll flex min-h-0 flex-1 flex-col overflow-y-auto">
+        <div ref={mainScrollRef} className="app-main-scroll flex min-h-0 flex-1 flex-col overflow-y-auto">
           <JobProgressBar />
           <main className="flex-1 px-6 py-5" id="main-content">
             {activePage === 'backtest' && (

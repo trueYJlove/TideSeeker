@@ -3,7 +3,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Activity, AlertTriangle, ArrowDownUp, BarChart3, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Play, RefreshCw, RotateCw, Search, Settings2, Table2, WalletCards } from 'lucide-react';
 import type { components } from '../../../shared/api-types';
 import type { ApiError } from '../../../shared/ipc-contract';
-import { changeTone, formatDateRange, formatNullableNumber, formatPercent } from '../../../shared/formatters';
+import { changeTone, formatDateRange, formatNullableNumber, formatPercent, formatRatePercent } from '../../../shared/formatters';
+import { blockedReasonLabel, formatDiagnosticWarningMessage } from '../../../shared/labels';
 import type { EChartsOption } from 'echarts';
 import { ApiRequestError, requireApiData } from '../../lib/api-client';
 import { jobStore, useJobStore } from '../../lib/job-store';
@@ -142,8 +143,8 @@ function CoverageTable({ audit }: { audit: Audit }) {
             const item = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
             return <tr className="border-t border-line/70" key={factor}>
               <td className="py-2 font-medium text-ink">{factor}</td>
-              <td className="py-2">{formatPercent(fractionCoverage(item.average))}</td>
-              <td className="py-2">{formatPercent(fractionCoverage(item.minimum))}</td>
+              <td className="py-2">{formatRatePercent(fractionCoverage(item.average))}</td>
+              <td className="py-2">{formatRatePercent(fractionCoverage(item.minimum))}</td>
               <td className="py-2">{formatNullableNumber(typeof item.sample_days === 'number' ? item.sample_days : null, 0)}</td>
             </tr>;
           })}
@@ -177,9 +178,10 @@ function QuantilePanel({ runId, onArtifactMissing }: { runId: string; onArtifact
     animation: false,
     grid: { left: 58, right: 20, top: 20, bottom: 34 },
     tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, backgroundColor: palette.tooltipBg, borderColor: palette.tooltipBorder, textStyle: { color: palette.tooltipText, fontSize: 12 }, formatter: (input: unknown) => {
-      const params = Array.isArray(input) ? input as Array<{ axisValue?: unknown; data?: unknown }> : [];
+      const params = Array.isArray(input) ? input as Array<{ axisValue?: unknown; value?: unknown; data?: unknown }> : [];
       const first = params[0];
-      const raw = typeof first?.data === 'number' && Number.isFinite(first.data) ? first.data : null;
+      const candidate = first?.value ?? (typeof first?.data === 'object' && first.data !== null && 'value' in first.data ? (first.data as { value?: unknown }).value : first?.data);
+      const raw = typeof candidate === 'number' && Number.isFinite(candidate) ? candidate : null;
       return `${escapeHtml(first?.axisValue ?? '')}<br/>超额收益：${formatPercent(raw)}`;
     } },
     xAxis: { type: 'category', data: ordered.map((row) => `Q${row.quantile}`), axisLine: { lineStyle: { color: palette.axisLine } }, axisLabel: { color: palette.axisLabel } },
@@ -229,7 +231,7 @@ function QuantilePanel({ runId, onArtifactMissing }: { runId: string; onArtifact
 }
 
 function QuantileTableRow({ row }: { row: QuantileRow }) {
-  return <tr className="border-t border-line/70"><td className="px-3 py-2.5 font-semibold">Q{row.quantile}</td><td className="px-3 py-2.5">{formatNullableNumber(row.observations, 0)}</td><td className={`px-3 py-2.5 ${changeTone(row.mean_return)}`}>{formatPercent(row.mean_return)}</td><td className={`px-3 py-2.5 ${changeTone(row.mean_excess_return)}`}>{formatPercent(row.mean_excess_return)}</td><td className="px-3 py-2.5">{formatPercent(row.win_rate)}</td><td className="px-3 py-2.5">{formatNullableNumber(row.profit_loss_ratio, 2)}</td></tr>;
+  return <tr className="border-t border-line/70"><td className="px-3 py-2.5 font-semibold">Q{row.quantile}</td><td className="px-3 py-2.5">{formatNullableNumber(row.observations, 0)}</td><td className={`px-3 py-2.5 ${changeTone(row.mean_return)}`}>{formatPercent(row.mean_return)}</td><td className={`px-3 py-2.5 ${changeTone(row.mean_excess_return)}`}>{formatPercent(row.mean_excess_return)}</td><td className="px-3 py-2.5">{formatRatePercent(row.win_rate)}</td><td className="px-3 py-2.5">{formatNullableNumber(row.profit_loss_ratio, 2)}</td></tr>;
 }
 
 function TradesPanel({ runId, strategyId, onArtifactMissing, onOpenStock }: {
@@ -521,7 +523,7 @@ export function BacktestLabPage({
             <div className="flex min-h-[580px] flex-col items-center justify-center rounded-2xl border border-dashed border-line bg-panel px-8 text-center"><div className="flex size-14 items-center justify-center rounded-2xl bg-tide-soft text-tide"><WalletCards size={24} /></div><h2 className="mt-4 text-base font-semibold">选择一条回测运行</h2><p className="mt-2 max-w-sm text-sm leading-6 text-muted">提交新回测，或从左侧历史记录中选择一条运行查看完整诊断与可视化。</p></div>
           ) : detail.isLoading ? <LoadingPanel label="读取回测诊断…" /> : detail.data ? (
             <>
-              {warnings.length > 0 && <section className="rounded-2xl border border-warning/30 bg-warning-soft p-4" aria-label="回测诊断告警"><div className="mb-2 flex items-center gap-2 text-xs font-semibold text-warning"><AlertTriangle size={15} aria-hidden="true" />诊断提醒</div><div className="space-y-2">{warnings.map((warning) => <div className="flex items-start gap-2 rounded-xl bg-panel/70 px-3 py-2" key={`${warning.code}-${warning.message}`}><span className="mt-0.5 rounded-md bg-warning-soft px-1.5 py-0.5 font-mono text-xs font-medium text-warning">{warning.code}</span><p className="text-xs leading-5 text-warning">{warning.message}</p></div>)}</div></section>}
+              {warnings.length > 0 && <section className="rounded-2xl border border-warning/30 bg-warning-soft p-4" aria-label="回测诊断告警"><div className="mb-2 flex items-center gap-2 text-xs font-semibold text-warning"><AlertTriangle size={15} aria-hidden="true" />诊断提醒</div><div className="space-y-2">{warnings.map((warning) => <div className="flex items-start gap-2 rounded-xl bg-panel/70 px-3 py-2" key={`${warning.code}-${warning.message}`}><span className="mt-0.5 rounded-md bg-warning-soft px-1.5 py-0.5 font-mono text-xs font-medium text-warning">{warning.code}</span><p className="text-xs leading-5 text-warning">{formatDiagnosticWarningMessage(warning)}</p></div>)}</div></section>}
 
               <section className="rounded-2xl border border-line bg-panel p-5">
                 <div className="flex flex-wrap items-start justify-between gap-4"><div><div className="flex flex-wrap items-center gap-2"><h2 className="text-sm font-semibold">{strategyLabel(detail.data.strategy_id, strategyItems)}</h2><span className="rounded-md bg-surface-raised px-2 py-0.5 text-xs font-medium text-muted">{detail.data.run_id.slice(0, 12)}</span></div><p className="mt-1 text-xs text-muted">{formatDateRange({ start: detail.data.start_date, end: detail.data.end_date })} · {displayDateTime(detail.data.created_at)}</p></div><span className="inline-flex items-center gap-1.5 text-xs text-muted"><CircleHelp size={13} />指标来源于本地回测产物</span></div>
@@ -530,19 +532,19 @@ export function BacktestLabPage({
                   <MetricCard label="年化收益" value={formatPercent(detail.data.kpis.annualized_return)} tone={changeTone(detail.data.kpis.annualized_return)} />
                   <MetricCard label="最大回撤" value={formatPercent(detail.data.kpis.max_drawdown)} tone="text-fall" />
                   <MetricCard label="夏普比率" value={formatNullableNumber(detail.data.kpis.sharpe_ratio, 2)} tone={changeTone(detail.data.kpis.sharpe_ratio)} />
-                  <MetricCard label="日胜率" value={formatPercent(detail.data.kpis.win_rate)} />
+                  <MetricCard label="日胜率" value={formatRatePercent(detail.data.kpis.win_rate)} />
                 </div>
               </section>
 
               <section className="grid grid-cols-[minmax(0,1.5fr)_minmax(310px,1fr)] gap-4">
                 <div className="rounded-2xl border border-line bg-panel p-5">
                   <div className="flex flex-wrap items-start justify-between gap-3"><div><div className="flex items-center gap-2"><ArrowDownUp size={16} strokeWidth={1.5} className="text-muted" /><h3 className="text-sm font-semibold">交易摩擦与约束</h3></div><p className="mt-1 text-xs text-muted">实际成交账单聚合与信号执行情况</p></div><div className="flex items-center gap-1 rounded-lg border border-line bg-surface p-1 text-xs"><button type="button" className={`rounded-md px-2.5 py-1.5 ${benchmark === '000300.SH' ? 'bg-panel font-semibold text-ink shadow-sm' : 'text-muted'}`} onClick={() => setBenchmark('000300.SH')}>沪深 300</button><button type="button" className={`rounded-md px-2.5 py-1.5 ${benchmark === '000985.CSI' ? 'bg-panel font-semibold text-ink shadow-sm' : 'text-muted'}`} onClick={() => setBenchmark('000985.CSI')}>中证全指</button></div></div>
-                  <div className="mt-4 grid grid-cols-3 gap-2.5"><MetricCard label="成交笔数" value={formatNullableNumber(tradeCount, 0)} /><MetricCard label="双边换手率" value={formatPercent(turnover)} /><MetricCard label="估算总摩擦" value={friction === null ? '—' : `¥${formatNullableNumber(friction, 2)}`} tone="text-warning" note="佣金 + 印花税 + 估算滑点" /><MetricCard label="佣金" value={commission === null ? '—' : `¥${formatNullableNumber(commission, 2)}`} /><MetricCard label="印花税" value={stampDuty === null ? '—' : `¥${formatNullableNumber(stampDuty, 2)}`} /><MetricCard label="估算滑点" value={slippage === null ? '—' : `¥${formatNullableNumber(slippage, 2)}`} /></div>
+                  <div className="mt-4 grid grid-cols-3 gap-2.5"><MetricCard label="成交笔数" value={formatNullableNumber(tradeCount, 0)} /><MetricCard label="双边换手率" value={formatRatePercent(turnover)} /><MetricCard label="估算总摩擦" value={friction === null ? '—' : `¥${formatNullableNumber(friction, 2)}`} tone="text-warning" note="佣金 + 印花税 + 估算滑点" /><MetricCard label="佣金" value={commission === null ? '—' : `¥${formatNullableNumber(commission, 2)}`} /><MetricCard label="印花税" value={stampDuty === null ? '—' : `¥${formatNullableNumber(stampDuty, 2)}`} /><MetricCard label="估算滑点" value={slippage === null ? '—' : `¥${formatNullableNumber(slippage, 2)}`} /></div>
                   <div className="mt-3 grid grid-cols-2 gap-2.5"><MetricCard label="有效信号日" value={formatNullableNumber(activeDays, 0)} /><MetricCard label="空信号日" value={formatNullableNumber(emptyDays, 0)} tone={emptyDays !== null && emptyDays > 0 ? 'text-warning' : 'text-ink'} /></div>
-                  {blockedEntries.length > 0 && <div className="mt-4 flex flex-wrap gap-2">{blockedEntries.map(([key, value]) => <span className="rounded-md bg-surface-raised px-2 py-0.5 text-xs text-muted" key={key}>{key.replace('blocked_', '拦截·')} {formatNullableNumber(value, 0)}</span>)}</div>}
+                  {blockedEntries.length > 0 && <div className="mt-4 flex flex-wrap gap-2">{blockedEntries.map(([key, value]) => <span className="rounded-md bg-surface-raised px-2 py-0.5 text-xs text-muted" key={key}>{blockedReasonLabel(key)} {formatNullableNumber(value, 0)}</span>)}</div>}
                   <details className="mt-4 border-t border-line pt-3"><summary className="cursor-pointer text-xs font-semibold text-tide">查看因子覆盖率明细</summary><CoverageTable audit={detail.data.audit} /></details>
                 </div>
-                <div className="rounded-2xl border border-line bg-panel p-5"><div className="flex items-center gap-2"><Activity size={16} strokeWidth={1.5} className="text-muted" /><h3 className="text-sm font-semibold">回测运行摘要</h3></div><div className="mt-4 space-y-3 text-xs"><SummaryLine label="策略版本" value={detail.data.strategy_version ?? '—'} /><SummaryLine label="样本区间" value={formatDateRange({ start: detail.data.start_date, end: detail.data.end_date })} /><SummaryLine label="运行时间" value={displayDateTime(detail.data.created_at)} /><SummaryLine label="交易笔数" value={formatNullableNumber(tradeCount, 0)} /><SummaryLine label="双边换手" value={formatPercent(turnover)} /></div></div>
+                <div className="rounded-2xl border border-line bg-panel p-5"><div className="flex items-center gap-2"><Activity size={16} strokeWidth={1.5} className="text-muted" /><h3 className="text-sm font-semibold">回测运行摘要</h3></div><div className="mt-4 space-y-3 text-xs"><SummaryLine label="策略版本" value={detail.data.strategy_version ?? '—'} /><SummaryLine label="样本区间" value={formatDateRange({ start: detail.data.start_date, end: detail.data.end_date })} /><SummaryLine label="运行时间" value={displayDateTime(detail.data.created_at)} /><SummaryLine label="交易笔数" value={formatNullableNumber(tradeCount, 0)} /><SummaryLine label="双边换手" value={formatRatePercent(turnover)} /></div></div>
               </section>
 
               <section className="rounded-2xl border border-line bg-panel p-5" aria-labelledby="nav-title">
@@ -552,7 +554,7 @@ export function BacktestLabPage({
                   <span className="flex items-center gap-1.5"><i className="size-2 rounded-full bg-muted" />{benchmark === '000300.SH' ? '沪深 300' : '中证全指'}</span>
                   <span className="flex items-center gap-1.5"><i className="size-2 rounded-full bg-rose-600" />大盘趋势</span>
                   <span className="flex items-center gap-1.5"><i className="size-2 rounded-full bg-orange-500" />小盘趋势</span>
-                  <span className="flex items-center gap-1.5"><i className="size-2 rounded-full bg-warning-soft0" />大盘震荡</span>
+                  <span className="flex items-center gap-1.5"><i className="size-2 rounded-full bg-amber-500" />大盘震荡</span>
                   <span className="flex items-center gap-1.5"><i className="size-2 rounded-full bg-teal-600" />小盘震荡</span>
                   <span className="flex items-center gap-1.5"><i className="size-2 rounded-full bg-emerald-600" />风险防御</span>
                 </div>
@@ -576,7 +578,7 @@ export function BacktestLabPage({
 }
 
 function RunListItem({ run, selected, strategies, onClick }: { run: RunSummary; selected: boolean; strategies: Strategy[]; onClick: () => void }) {
-  return <button className={`w-full rounded-xl border p-3 text-left transition-colors ${selected ? 'border-tide/40 bg-tide-soft/60' : 'border-line hover:border-line-strong hover:bg-surface'}`} type="button" onClick={onClick} aria-pressed={selected}><div className="flex items-start justify-between gap-2"><span className="truncate text-xs font-semibold text-ink">{strategyLabel(run.strategy_id, strategies)}</span><span className={`shrink-0 text-xs font-semibold ${changeTone(run.total_return)}`}>{formatPercent(run.total_return)}</span></div><div className="mt-1.5 flex justify-between gap-2 text-xs text-muted"><span className="truncate">{formatDateRange({ start: run.start_date, end: run.end_date })}</span><span>换手 {formatPercent(run.total_turnover)}</span></div><div className="mt-1.5 flex justify-between text-xs text-muted"><span>{formatNullableNumber(run.trade_count, 0)} 笔成交</span><span>{displayDateTime(run.created_at ?? null)}</span></div></button>;
+  return <button className={`w-full rounded-xl border p-3 text-left transition-colors ${selected ? 'border-tide/40 bg-tide-soft/60' : 'border-line hover:border-line-strong hover:bg-surface'}`} type="button" onClick={onClick} aria-pressed={selected}><div className="flex items-start justify-between gap-2"><span className="truncate text-xs font-semibold text-ink">{strategyLabel(run.strategy_id, strategies)}</span><span className={`shrink-0 text-xs font-semibold ${changeTone(run.total_return)}`}>{formatPercent(run.total_return)}</span></div><div className="mt-1.5 flex justify-between gap-2 text-xs text-muted"><span className="truncate">{formatDateRange({ start: run.start_date, end: run.end_date })}</span><span>换手 {formatRatePercent(run.total_turnover)}</span></div><div className="mt-1.5 flex justify-between text-xs text-muted"><span>{formatNullableNumber(run.trade_count, 0)} 笔成交</span><span>{displayDateTime(run.created_at ?? null)}</span></div></button>;
 }
 
 function SummaryLine({ label, value }: { label: string; value: string }) {

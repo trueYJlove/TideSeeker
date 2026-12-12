@@ -1,0 +1,72 @@
+const BLOCKED_REASON_LABELS: Record<string, string> = {
+  blocked_buy_limit_up: '拦截·涨停禁买',
+  blocked_buy_suspended: '拦截·停牌禁买',
+  blocked_sell_limit_down: '拦截·跌停禁卖',
+  blocked_sell_suspended: '拦截·停牌禁卖',
+  blocked_sell_t_plus_1: '拦截·T+1 禁卖',
+  blocked_limit_up: '拦截·涨停',
+  blocked_limit_down: '拦截·跌停',
+  blocked_suspended: '拦截·停牌',
+  blocked_t_plus_1: '拦截·T+1',
+  blocked_insufficient_cash: '拦截·资金不足',
+};
+
+const BOARD_LABELS: Record<string, string> = {
+  MAIN: '主板',
+  STAR: '科创板',
+  CHINEXT: '创业板',
+  BSE: '北交所',
+  GEM: '创业板',
+  SME: '中小板',
+};
+
+const REGIME_LABELS: Record<string, string> = {
+  BULL_LARGE: '大盘趋势',
+  BULL_SMALL: '小盘趋势',
+  OSC_LARGE: '大盘震荡',
+  OSC_SMALL: '小盘震荡',
+  BEAR_RISK_OFF: '风险防御',
+};
+
+const SYNC_STATUS_LABELS: Record<string, string> = {
+  DONE: '已完成',
+  SUCCEEDED: '已完成',
+  PARTIAL: '部分完成',
+  FAILED: '失败',
+  RUNNING: '同步中',
+  QUEUED: '排队中',
+  CANCELLED: '已取消',
+};
+
+const LOW_COVERAGE_PATTERN = /^Factor\s+(\S+)\s+has minimum coverage below 10%\.$/;
+const EMPTY_SIGNALS_PATTERN = /^(\d+)\s+active signal day\(s\) had no ranked candidates\.$/;
+
+export function blockedReasonLabel(key: string): string {
+  return BLOCKED_REASON_LABELS[key] ?? key.replace(/^blocked_/, '拦截·');
+}
+
+export function boardLabel(board: string | null | undefined): string {
+  if (!board) return '板块未知';
+  return BOARD_LABELS[board.toUpperCase()] ?? board;
+}
+
+export function regimeLabel(regime: string | null | undefined): string {
+  if (!regime) return '暂无市场状态';
+  return REGIME_LABELS[regime] ?? regime;
+}
+
+export function syncRunStatusLabel(status: string): string {
+  return SYNC_STATUS_LABELS[status.toUpperCase()] ?? status;
+}
+
+export function formatDiagnosticWarningMessage(warning: { code: string; message: string }): string {
+  const lowCoverage = LOW_COVERAGE_PATTERN.exec(warning.message);
+  if (lowCoverage) {
+    return `因子 ${lowCoverage[1]} 最低覆盖率不足 10%（当前数据源可能缺少对应数据或历史窗口不足）`;
+  }
+  const emptySignals = EMPTY_SIGNALS_PATTERN.exec(warning.message);
+  if (emptySignals) {
+    return `${emptySignals[1]} 个活跃信号日无入选标的`;
+  }
+  return warning.message;
+}

@@ -32,6 +32,7 @@ export interface ChartPalette {
   rise: string;
   riseArea: string;
   fall: string;
+  fallArea: string;
   neutral: string;
   axisLine: string;
   axisLabel: string;
@@ -52,6 +53,7 @@ const LIGHT_PALETTE: ChartPalette = {
   rise: '#c43842',
   riseArea: 'rgba(196, 56, 66, 0.12)',
   fall: '#167b59',
+  fallArea: 'rgba(22, 123, 89, 0.12)',
   neutral: '#b5b8b4',
   axisLine: '#e3e1d9',
   axisLabel: '#6c777b',
@@ -72,6 +74,7 @@ const DARK_PALETTE: ChartPalette = {
   rise: '#f06570',
   riseArea: 'rgba(240, 101, 112, 0.16)',
   fall: '#3bc492',
+  fallArea: 'rgba(59, 196, 146, 0.16)',
   neutral: '#536068',
   axisLine: 'rgba(236, 242, 245, 0.12)',
   axisLabel: '#8d9ba3',

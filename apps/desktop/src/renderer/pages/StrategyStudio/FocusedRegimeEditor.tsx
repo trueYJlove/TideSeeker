@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { ArrowRight, Plus, Scale, ShieldAlert, Trash2 } from 'lucide-react';
 import {
   REGIMES,
@@ -37,6 +38,16 @@ export function FocusedRegimeEditor({
   const focusedRegimeMeta = REGIMES.find((item) => item.key === focusedRegime) ?? REGIMES[0];
   const focusedSubKey = config.routes[focusedRegime] ?? '';
   const focusedSubStrategy = focusedSubKey ? config.sub_strategies[focusedSubKey] : undefined;
+  const focusedTopK = focusedSubStrategy?.top_k;
+  const [topKInput, setTopKInput] = useState(() => (focusedTopK === undefined ? '' : String(focusedTopK)));
+
+  useEffect(() => {
+    if (!focusedSubKey || focusedTopK === undefined) {
+      setTopKInput('');
+      return;
+    }
+    setTopKInput(String(focusedTopK));
+  }, [focusedSubKey, focusedTopK]);
   const focusedSummary = subStrategyWeightSummary(focusedSubStrategy);
   const focusedRows = focusedSubStrategy?.factors ?? [];
 
@@ -177,14 +188,24 @@ export function FocusedRegimeEditor({
                   type="number"
                   min="0"
                   step="1"
-                  value={focusedSubStrategy.top_k}
+                  value={topKInput}
                   onChange={(event) => {
-                    const nextTopK = Math.max(0, Math.trunc(Number(event.target.value) || 0));
+                    const raw = event.target.value;
+                    setTopKInput(raw);
+                    if (raw.trim() === '') return;
+                    const parsed = Number(raw);
+                    if (!Number.isFinite(parsed)) return;
+                    const nextTopK = Math.max(0, Math.trunc(parsed));
                     updateSubStrategy(focusedSubKey, (current) => ({
                       ...current,
                       top_k: nextTopK,
                       factors: nextTopK === 0 ? [] : current.factors ?? [],
                     }));
+                  }}
+                  onBlur={() => {
+                    if (topKInput.trim() === '') {
+                      setTopKInput(String(focusedSubStrategy.top_k));
+                    }
                   }}
                   disabled={readOnly || busy}
                 />

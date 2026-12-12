@@ -56,7 +56,7 @@ export function buildNavChartOption(items: NavPoint[], theme: ResolvedTheme = 'l
 
   return {
     animation: false,
-    color: [palette.accent, palette.benchmark, palette.rise],
+    color: [palette.accent, palette.benchmark, palette.fall],
     grid: [
       { left: 58, right: 24, top: 28, height: '48%' },
       { left: 58, right: 24, top: '69%', bottom: 35 },
@@ -114,7 +114,7 @@ export function buildNavChartOption(items: NavPoint[], theme: ResolvedTheme = 'l
         name: '回撤', type: 'line', xAxisIndex: 1, yAxisIndex: 1,
         data: items.map((point) => Number.isFinite(point.drawdown) ? point.drawdown : null),
         showSymbol: items.length === 1, symbolSize: 6, connectNulls: false,
-        lineStyle: { width: 1.6, color: palette.rise }, areaStyle: { color: palette.riseArea },
+        lineStyle: { width: 1.6, color: palette.fall }, areaStyle: { color: palette.fallArea },
         markArea: { silent: true, data: areas },
       },
     ],

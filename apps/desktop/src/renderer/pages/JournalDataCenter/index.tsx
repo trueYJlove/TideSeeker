@@ -3,7 +3,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Activity, ArrowDownToLine, ChevronDown, ChevronRight, Database, FileClock, Plus, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
 import type { components } from '../../../shared/api-types';
 import type { ApiError, ApiMethods } from '../../../shared/ipc-contract';
-import { formatDateRange, formatNullableNumber, formatPercent, changeTone } from '../../../shared/formatters';
+import { formatDateRange, formatNullableNumber, formatPercent, formatRatePercent, changeTone } from '../../../shared/formatters';
+import { syncRunStatusLabel } from '../../../shared/labels';
 import { ErrorBanner } from '../../components/ErrorBanner';
 import { SyncForm } from '../../components/SyncForm';
 import { regimeLabel } from '../../components/RegimeBadge';
@@ -126,7 +127,7 @@ function SyncRunRow({ run, selected, detail, loading, error, resumable, resumeDi
         </td>
         <td className="whitespace-nowrap px-3 py-3">{run.provider}</td>
         <td className="whitespace-nowrap px-3 py-3 text-muted">{run.sync_scope}</td>
-        <td className="px-3 py-3"><span className={`rounded-md px-2 py-0.5 text-xs font-medium ${run.status === 'SUCCEEDED' || run.status === 'DONE' ? 'bg-fall-soft text-fall' : run.status === 'FAILED' ? 'bg-rise-soft text-rise' : 'bg-warning-soft text-warning'}`}>{run.status}</span></td>
+        <td className="px-3 py-3"><span className={`rounded-md px-2 py-0.5 text-xs font-medium ${run.status === 'SUCCEEDED' || run.status === 'DONE' ? 'bg-fall-soft text-fall' : run.status === 'FAILED' ? 'bg-rise-soft text-rise' : 'bg-warning-soft text-warning'}`}>{syncRunStatusLabel(run.status)}</span></td>
         <td className="px-3 py-3 text-right tabular-nums">{formatNullableNumber(run.checkpoints.done, 0)}/{formatNullableNumber(run.checkpoints.total, 0)} 完成{run.checkpoints.failed > 0 && <span className="ml-2 text-rise">{run.checkpoints.failed} 失败</span>}</td>
         <td className="whitespace-nowrap px-3 py-2 text-right">
           {resumable ? (
@@ -428,7 +429,7 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
           <div className="mb-4 rounded-xl border border-warning/30 bg-warning-soft px-4 py-3 text-xs leading-5 text-ink">税前毛收益，不含佣金与印花税；分批卖出请拆单录入。</div>
           <div className="mb-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             <TradeMetric label="总记录 / 持仓中" value={`${summary?.total_trades ?? 0} / ${summary?.open_trades ?? 0}`} note="按当前筛选条件汇总" />
-            <TradeMetric label="已平仓胜率" value={formatPercent(summary?.win_rate)} note={`${summary?.closed_trades ?? 0} 笔已平仓`} />
+            <TradeMetric label="已平仓胜率" value={formatRatePercent(summary?.win_rate)} note={`${summary?.closed_trades ?? 0} 笔已平仓`} />
             <TradeMetric label="平均税前毛收益" value={formatPercent(summary?.avg_realized_return_pct)} note="按已平仓记录计算" tone={changeTone(summary?.avg_realized_return_pct ?? null)} />
             <TradeMetric label="相对模型 Top-K 平均超额" value={formatPercent(summary?.avg_excess_return_pct)} note="按有效模型基准记录计算" tone={changeTone(summary?.avg_excess_return_pct ?? null)} />
           </div>

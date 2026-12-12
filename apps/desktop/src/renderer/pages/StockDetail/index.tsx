@@ -5,6 +5,7 @@ import type { EChartsOption } from 'echarts';
 import type { components } from '../../../shared/api-types';
 import type { ApiError } from '../../../shared/ipc-contract';
 import { changeTone, formatNullableNumber, formatPercent } from '../../../shared/formatters';
+import { boardLabel, regimeLabel } from '../../../shared/labels';
 import { ErrorBanner } from '../../components/ErrorBanner';
 import { FactorContributionChart } from '../../components/FactorContributionChart';
 import { ApiRequestError, requireApiData } from '../../lib/api-client';
@@ -37,11 +38,6 @@ const ADJUST_MODES: Array<{ value: AdjustMode; label: string }> = [
 
 function finite(value: number | null | undefined): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
-}
-
-function displayCode(board: string | null | undefined): string {
-  if (!board) return '板块未知';
-  return board;
 }
 
 function useStockChart(bars: StockBar[], adjust: AdjustMode, attribution: StockAttribution | undefined) {
@@ -79,12 +75,11 @@ function useStockChart(bars: StockBar[], adjust: AdjustMode, attribution: StockA
       if (!bar) return '';
       const status = bar.is_suspended ? '停牌' : bar.is_st ? 'ST' : '正常交易';
       const lines = [
-        `<strong>${escapeHtml(bar.trade_date)}</strong> · ${escapeHtml(bar.confirmed_regime ?? '暂无市场状态')}`,
+        `<strong>${escapeHtml(bar.trade_date)}</strong> · ${escapeHtml(regimeLabel(bar.confirmed_regime))}`,
         `开 ${formatNullableNumber(bar.open, 2)} / 高 ${formatNullableNumber(bar.high, 2)} / 低 ${formatNullableNumber(bar.low, 2)} / 收 ${formatNullableNumber(bar.close, 2)}`,
         `涨跌幅 ${formatPercent(bar.pct_chg === null ? null : bar.pct_chg / 100)} · 成交量 ${formatNullableNumber(bar.volume, 0)}`,
         `状态：${status}`,
       ];
-      if (params.length > 1) lines.push(...params.slice(1).map((item) => `${escapeHtml(item.seriesName ?? '成交量')}：${formatNullableNumber(typeof item.data === 'number' ? item.data : null, 0)}`));
       return lines.join('<br/>');
     };
     return {
@@ -262,7 +257,7 @@ export function StockDetailPage({ context, onContextChange, onReturn, onCreateJo
         <>
           <section className="mb-5 rounded-2xl border border-line bg-panel p-5 shadow-card" aria-labelledby="stock-header-title">
             <div className="flex flex-wrap items-start justify-between gap-4">
-              <div><p className="text-xs font-medium text-muted">{profile?.exchange ?? 'A 股'} · {displayCode(profile?.board)}</p><h2 className="mt-1 text-xl font-semibold text-ink" id="stock-header-title">{profile?.name ?? '本地档案暂无名称'} <span className="ml-2 font-mono text-sm font-normal text-muted">{selectedCode}</span></h2><p className="mt-1 text-xs text-muted">{profile?.industry_l1 ?? '行业未知'}{profile?.list_date ? ` · 上市 ${profile.list_date}` : ''}</p></div>
+              <div><p className="text-xs font-medium text-muted">{profile?.exchange ?? 'A 股'} · {boardLabel(profile?.board)}</p><h2 className="mt-1 text-xl font-semibold text-ink" id="stock-header-title">{profile?.name ?? '本地档案暂无名称'} <span className="ml-2 font-mono text-sm font-normal text-muted">{selectedCode}</span></h2><p className="mt-1 text-xs text-muted">{profile?.industry_l1 ?? '行业未知'}{profile?.list_date ? ` · 上市 ${profile.list_date}` : ''}</p></div>
               <div className="flex flex-wrap items-center gap-2">
                 <div className="rounded-xl bg-surface px-4 py-2"><div className="text-xs text-muted">最新收盘</div><div className="mt-1 text-base font-semibold tabular-nums">{latest?.close === null || latest?.close === undefined ? '—' : `¥${formatNullableNumber(latest.close, 2)}`}</div></div>
                 <div className="rounded-xl bg-surface px-4 py-2"><div className="text-xs text-muted">日涨跌幅</div><div className={`mt-1 text-base font-semibold tabular-nums ${changeTone(latest?.pct_chg ?? null)}`}>{latest?.pct_chg === null || latest?.pct_chg === undefined ? '—' : `${latest.pct_chg > 0 ? '+' : ''}${formatNullableNumber(latest.pct_chg, 2)}%`}</div></div>
