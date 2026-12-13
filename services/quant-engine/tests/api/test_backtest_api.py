@@ -298,3 +298,39 @@ def test_backtest_endpoints_and_async_completion(
             sleep(0.01)
         assert repository.backtest_run("cancelled-run") is None
         assert not (config.root / "backtest_artifacts" / "cancelled-run").exists()
+
+
+def test_backtest_list_preserves_run_version_after_strategy_edits(
+    workspace: Path,
+) -> None:
+    config = initialize_workspace()
+    initialize_database(config.database_path)
+    repository = WorkspaceRepository(config.database_path)
+    directory = config.root / "backtest_artifacts" / "v1"
+    _artifact(directory, start=date(2025, 6, 3))
+    audit = json.loads((directory / "audit_summary.json").read_text(encoding="utf-8"))
+    audit["strategy"] = "custom"
+    repository.save_backtest("v1", directory, audit)
+    repository.save_backtest(
+        "legacy", directory, {"strategy_hash": "unknown", "strategy": "custom"}
+    )
+    with TestClient(
+        create_app(8766, "version-test", config),
+        base_url="http://127.0.0.1:8766",
+        headers={"X-Session-Token": "version-test"},
+    ) as client:
+        current = client.get("/api/v1/strategies/a_share_regime_v1").json()
+        content = current["yaml_content"].replace("a_share_regime_v1", "custom")
+        content = content.replace('version: "1"', 'version: "2"')
+        create = client.post(
+            "/api/v1/strategies", json={"id": "custom", "yaml_content": content}
+        )
+        assert create.status_code == 201, create.text
+        saved = client.get("/api/v1/strategies/custom").json()
+        assert saved["metadata"]["version"] == "2"
+        items = client.get("/api/v1/backtests?strategy_id=custom").json()["items"]
+        versions = {item["run_id"]: item["strategy_version"] for item in items}
+        assert versions["v1"] == client.get("/api/v1/backtests/v1").json()[
+            "strategy_version"
+        ] == "1"
+        assert versions["legacy"] is None
