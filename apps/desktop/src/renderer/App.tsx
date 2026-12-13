@@ -92,7 +92,7 @@ export function App() {
             return (
               <div className="group relative flex items-center" key={item.id}>
                 <button
-                  className={`rail-btn ${selected ? 'rail-btn-active' : ''}`}
+                  className={`peer rail-btn ${selected ? 'rail-btn-active' : ''}`}
                   type="button"
                   aria-label={item.label}
                   title={item.label}
@@ -102,7 +102,7 @@ export function App() {
                   <Icon size={18} strokeWidth={1.6} aria-hidden="true" />
                 </button>
                 <span
-                  className="pointer-events-none absolute left-[46px] z-30 whitespace-nowrap rounded-lg border border-line bg-panel px-2.5 py-1 text-xs font-medium text-ink opacity-0 shadow-panel transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100"
+                  className="pointer-events-none absolute left-[46px] z-30 whitespace-nowrap rounded-lg border border-line bg-panel px-2.5 py-1 text-xs font-medium text-ink opacity-0 shadow-panel transition-opacity duration-150 group-hover:opacity-100 peer-focus-visible:opacity-100"
                   aria-hidden="true"
                 >
                   {item.label}

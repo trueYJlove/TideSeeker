@@ -22,6 +22,7 @@ type CandidateAction = NonNullable<components['schemas']['ScreeningCandidatePatc
 type AdjustMode = components['schemas']['StockBarsResponse']['adjust_mode'];
 type Period = 60 | 120 | 250;
 
+const volumeTicks = new Intl.NumberFormat('zh-CN', { notation: 'compact', maximumSignificantDigits: 3 });
 const STOCK_CODE = /^\d{6}\.(SH|SZ|BJ)$/;
 const ACTION_LABEL: Record<CandidateAction, string> = { WATCH: '关注', BOUGHT: '已买入', SKIPPED: '跳过' };
 const WEIGHT_SOURCE_LABEL: Record<string, string> = {
@@ -96,7 +97,11 @@ function useStockChart(bars: StockBar[], adjust: AdjustMode, attribution: StockA
       ],
       yAxis: [
         { type: 'value', scale: true, axisLabel: { color: palette.axisLabel }, splitLine: { lineStyle: { color: palette.splitLine } } },
-        { type: 'value', gridIndex: 1, scale: true, axisLabel: { color: palette.axisLabel }, splitLine: { lineStyle: { color: palette.splitLine } } },
+        {
+          type: 'value', gridIndex: 1, min: 0, splitNumber: 2,
+          axisLabel: { color: palette.axisLabel, hideOverlap: true, formatter: (v: number) => volumeTicks.format(v) },
+          splitLine: { lineStyle: { color: palette.splitLine } },
+        },
       ],
       series: [
         {

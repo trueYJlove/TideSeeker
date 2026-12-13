@@ -479,7 +479,7 @@ export function StrategyStudioPage({
             <span className="sr-only">搜索策略</span>
             <Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted" aria-hidden="true" />
             <input
-              className="field-input !min-h-8 pl-8 text-xs"
+              className="field-input !min-h-8 !pl-8 text-xs"
               aria-label="搜索策略"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
