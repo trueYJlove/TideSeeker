@@ -191,6 +191,18 @@ describe('BacktestLab chart diagnostics', () => {
     expect((singleChart.yAxis?.[0]?.max ?? 0) > (singleChart.yAxis?.[0]?.min ?? 0)).toBe(true);
   });
 
+  it('keeps small drawdowns distinct from zero and skips padded endpoints', () => {
+    const option = buildNavChartOption([
+      navItem('2025-02-03', 'BULL_SMALL', 1, null),
+      { ...navItem('2025-02-04', 'BULL_SMALL', 0.99985, null), drawdown: -0.00015 },
+    ]);
+    const { yAxis } = option as { yAxis: Array<{ axisLabel: { formatter: (v: number) => string } }> };
+    expect(yAxis[0]?.axisLabel).toMatchObject({ showMinLabel: false, showMaxLabel: false });
+    expect(yAxis[0]?.axisLabel.formatter(0.99985)).toBe('0.99985');
+    expect(yAxis[1]?.axisLabel.formatter(-0.00015)).toBe('-0.015%');
+    expect(yAxis[1]?.axisLabel.formatter(0)).toBe('0%');
+  });
+
   it('escapes dynamic chart tooltip text', () => {
     const option = buildNavChartOption([
       { ...navItem('<img src=x>', '<script>alert(1)</script>', 1, 1), signal_date: '<b>signal</b>' },
@@ -265,7 +277,12 @@ describe('BacktestLab workflow', () => {
         && option.series?.[0]?.data?.[1] === 1.01)).toBe(true);
     });
 
-    fireEvent.click(screen.getByRole('button', { name: '中证全指' }));
+    const nav = screen.getByRole('region', { name: '策略净值、基准与市场状态' });
+    const costs = screen.getByRole('region', { name: '交易摩擦与约束' });
+    expect(nav.compareDocumentPosition(costs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(nav).getByRole('button', { name: '沪深 300', pressed: true })).toBeTruthy();
+    fireEvent.click(within(nav).getByRole('button', { name: '中证全指', pressed: false }));
+    expect(within(nav).getByRole('button', { name: '中证全指', pressed: true })).toBeTruthy();
     await waitFor(() => expect(api.getBacktestNav).toHaveBeenCalledWith('run-001', {
       benchmark: '000985.CSI', downsample: 1000,
     }));

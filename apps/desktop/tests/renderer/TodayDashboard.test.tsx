@@ -93,7 +93,7 @@ describe('TodayDashboard', () => {
     const { rerender, client } = renderDashboard(api);
     rerender(<QueryClientProvider client={client}><TodayDashboardPage selectedSnapshotId={42} /></QueryClientProvider>);
     expect(await screen.findByText('当前策略没有排名候选')).toBeTruthy();
-    expect(screen.queryByText('防御空仓：模型建议观望')).toBeNull();
+    expect(screen.queryByText('本次策略配置为空仓')).toBeNull();
   });
 
   it('guides the user when latest_regime is null', async () => {
@@ -171,14 +171,14 @@ describe('TodayDashboard', () => {
     expect(api.getScreeningSnapshot).not.toHaveBeenCalled();
   });
 
-  it('shows the cash-only defense card', async () => {
+  it.each(['BEAR_RISK_OFF', 'BULL_SMALL'] as const)('explains cash-only configuration for %s without inferring advice', async (regime) => {
     const api = defaultApi();
-    api.runScreening.mockResolvedValue({ data: makeRun('cash_only', 51) } as never);
+    api.runScreening.mockResolvedValue({ data: { ...makeRun('cash_only', 51), effective_regime: regime } });
     renderDashboard(api);
-    fireEvent.change(await screen.findByLabelText('市场视角'), { target: { value: 'BEAR_RISK_OFF' } });
+    fireEvent.change(await screen.findByLabelText('市场视角'), { target: { value: regime } });
     await generateScreening();
-    expect(await screen.findByText('防御空仓：模型建议观望')).toBeTruthy();
-    expect(api.runScreening).toHaveBeenCalledWith(expect.objectContaining({ manual_override: 'BEAR_RISK_OFF' }));
+    expect(await screen.findByText('本次策略配置为空仓')).toBeTruthy();
+    expect(api.runScreening).toHaveBeenCalledWith(expect.objectContaining({ manual_override: regime }));
     expect(api.getScreeningSnapshot).not.toHaveBeenCalled();
   });
 

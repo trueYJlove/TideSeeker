@@ -73,7 +73,7 @@ function MetricTile({ label, value, note, tone }: { label: string; value: string
 function StateObservationCard({ regime }: { regime: RegimeRecord | null }) {
   if (!regime) {
     return (
-      <section className="flex min-h-[190px] flex-wrap items-center justify-between gap-6 rounded-2xl border border-dashed border-line bg-panel p-6" aria-label="市场状态暂无数据">
+      <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-dashed border-line bg-panel p-4" aria-label="市场状态暂无数据">
         <div className="flex items-start gap-4">
           <div className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-tide-soft text-tide-ink">
             <CalendarDays size={20} strokeWidth={1.5} aria-hidden="true" />
@@ -197,7 +197,7 @@ function ContributionDock({ candidate, onClose, onUpdateCandidate }: {
       type: 'value',
       min: minValue - padding,
       max: maxValue + padding,
-      axisLabel: { color: palette.axisLabel },
+      axisLabel: { color: palette.axisLabel, hideOverlap: true, showMinLabel: false, showMaxLabel: false },
       splitLine: { lineStyle: { color: palette.splitLine } },
     },
     yAxis: {
@@ -224,6 +224,7 @@ function ContributionDock({ candidate, onClose, onUpdateCandidate }: {
       markLine: {
         silent: true,
         symbol: 'none',
+        label: { show: false },
         lineStyle: { color: palette.zeroLine, type: 'dashed' },
         data: [{ xAxis: 0 }],
       },
@@ -469,13 +470,13 @@ function CandidateRow({ candidate, snapshot, maxScore, selected, onSelect, onOpe
       <td className={`whitespace-nowrap px-3 py-3 text-right font-mono tabular-nums ${changeTone(candidate.pct_chg)}`}>{pctChange(candidate.pct_chg)}</td>
       <td className="whitespace-nowrap px-3 py-3 text-right">
         <div className="inline-flex items-center justify-end gap-2">
-          <span className="hidden h-1.5 w-10 overflow-hidden rounded-full bg-surface-raised sm:inline-block" aria-hidden="true">
+          <span className="score-bar hidden h-1.5 w-10 overflow-hidden rounded-full bg-surface-raised sm:inline-block" aria-hidden="true">
             <span className="block h-full rounded-full bg-tide/70" style={{ width: `${scoreRatio}%` }} />
           </span>
           <span className="font-mono font-semibold tabular-nums text-ink">{formatNullableNumber(candidate.total_score, 3)}</span>
         </div>
       </td>
-      <td className="min-w-[160px] px-3 py-3">
+      <td className="candidate-overview min-w-[160px] px-3 py-3">
         <div className="flex flex-wrap gap-1">
           {overview.length === 0 ? (
             <span className="text-muted">—</span>
@@ -496,7 +497,7 @@ function CandidateRow({ candidate, snapshot, maxScore, selected, onSelect, onOpe
           <button className="button-secondary button-sm" type="button" onClick={(event) => { stopRowClick(event); onOpenStock?.(stockContext); }}>
             个股归因
           </button>
-          <button className="button-primary button-sm" type="button" onClick={(event) => { stopRowClick(event); onCreateJournalDraft?.({ tsCode: candidate.ts_code, snapshotId: snapshot.id, signalDate: snapshot.trade_date }); }}>
+          <button className="button-secondary button-sm" type="button" onClick={(event) => { stopRowClick(event); onCreateJournalDraft?.({ tsCode: candidate.ts_code, snapshotId: snapshot.id, signalDate: snapshot.trade_date }); }}>
             记一笔交易
           </button>
           <details className="relative" onClick={stopRowClick}>
@@ -538,7 +539,7 @@ function BoundaryCard({ status, onChooseOverride }: { status: 'no_regime' | 'cas
           <ShieldCheck size={20} aria-hidden="true" />
         </div>
         <div>
-          <h2 className="text-sm font-semibold text-ink">防御空仓：模型建议观望</h2>
+          <h2 className="text-sm font-semibold text-ink">本次策略配置为空仓</h2>
           <p className="mt-1 text-xs leading-5 text-secondary">该策略在本次市场视角下采用空仓配置，不生成排名候选。</p>
         </div>
       </div>
@@ -723,7 +724,7 @@ export function TodayDashboardPage({
       <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="page-title">今日决策看板</h1>
-          <p className="mt-1.5 max-w-3xl text-sm leading-6 text-muted">检查确认市场状态，生成可追溯的候选快照并在主从工作台实时拆解因子归因。</p>
+          <p className="mt-1.5 max-w-3xl text-sm leading-6 text-muted">确认市场状态，生成候选快照，再逐只查看因子贡献。</p>
         </div>
         <div className="rounded-xl border border-line bg-panel px-4 py-2.5 text-xs text-muted">
           <div className="font-semibold text-ink">本地行情范围</div>
@@ -817,7 +818,7 @@ export function TodayDashboardPage({
               </div>
               <span className="inline-flex items-center gap-1.5 text-xs text-muted">
                 <Layers3 size={14} aria-hidden="true" />
-                点击任一行展开右侧主从归因面板
+                点击一行或按回车查看因子贡献
               </span>
             </div>
 
@@ -828,8 +829,8 @@ export function TodayDashboardPage({
                 <p className="mt-1 max-w-lg text-xs leading-5 text-muted">本次快照没有候选记录。请核对当时的策略配置、股票池与数据覆盖；仅凭空列表不能判断是否为空仓策略。</p>
               </div>
             ) : (
-              <div className="max-h-[640px] overflow-auto">
-                <table className="w-full min-w-[920px] text-left text-xs">
+              <div className="candidate-list max-h-[640px] overflow-auto">
+                <table className="candidate-list-table w-full text-left text-xs">
                   <thead className="sticky top-0 z-[1] bg-surface text-xs font-medium text-muted">
                     <tr>
                       <th className="px-3 py-3">#</th>
@@ -838,7 +839,7 @@ export function TodayDashboardPage({
                       <th className="px-3 py-3 text-right">收盘价</th>
                       <th className="px-3 py-3 text-right">涨跌幅</th>
                       <th className="px-3 py-3 text-right">综合评分</th>
-                      <th className="px-3 py-3">因子贡献概览</th>
+                      <th className="candidate-overview px-3 py-3">因子贡献概览</th>
                       <th className="px-3 py-3">操作</th>
                     </tr>
                   </thead>
