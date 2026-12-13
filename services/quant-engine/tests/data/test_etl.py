@@ -626,3 +626,26 @@ def test_sync_failure_distinguishes_transient_rate_limit_and_disconnect() -> Non
     assert public_sync_error("SYNC_RATE_LIMITED") == "SYNC_RATE_LIMITED"
     assert public_sync_error("SYNC_DISCONNECTED") == "SYNC_DISCONNECTED"
     assert public_sync_error("raw secret path") == "SYNC_FAILED"
+
+
+def test_impossible_report_date_cannot_replace_valid_publication(
+    workspace: Path, daily_bars: pl.DataFrame, stock_basic: pl.DataFrame
+) -> None:
+    class FuturePeriod(Source):
+        def fetch(self, partition: Partition, window: DateRange) -> Batch:
+            batch = super().fetch(partition, window)
+            for row in batch.get("financial_reports", []):
+                row["report_period"] = "2025-12-31"
+                row["net_profit_cum"] = 900.0
+            return batch
+
+    config = initialize_workspace()
+    etl = IncrementalETL(config)
+    assert etl.sync(_WINDOW, Source(daily_bars, stock_basic)).status == "DONE"
+    pointer = config.data_dir / "CURRENT"
+    published = pointer.read_bytes()
+    result = etl.sync(_WINDOW, FuturePeriod(daily_bars, stock_basic))
+    assert result.status == "PARTIAL"
+    assert result.failures[0][1] == "SYNC_DISCLOSURE_CONFLICT"
+    assert pointer.read_bytes() == published
+    assert etl.store.read("financial_pit")["net_profit_ttm"].to_list() == [100.0]

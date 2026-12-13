@@ -181,3 +181,25 @@ def test_ttm_requires_visible_components_and_retains_original_report() -> None:
     assert earnings_yield(None, None, 20.0) == 0.05
     assert earnings_yield(20.0, 200.0, 20.0) == 0.1
     assert earnings_yield(20.0, None, 0) is None
+
+
+def test_persisted_future_period_is_not_used_for_historical_factors(
+    financial_pit: pl.DataFrame,
+) -> None:
+    invalid = financial_pit.head(1).with_columns(
+        pl.lit(date(2025, 12, 31)).alias("report_period")
+    )
+    daily = pl.DataFrame({"ts_code": ["000001.SZ"], "trade_date": [date(2025, 5, 1)]})
+    with pytest.raises(ValueError, match="report period"):
+        join_financial_asof(daily, invalid)
+
+
+def test_persisted_effective_day_must_follow_announcement(
+    financial_pit: pl.DataFrame,
+) -> None:
+    invalid = financial_pit.head(1).with_columns(
+        pl.col("ann_date").alias("effective_date")
+    )
+    daily = pl.DataFrame({"ts_code": ["000001.SZ"], "trade_date": [date(2025, 4, 24)]})
+    with pytest.raises(ValueError, match="effective date"):
+        join_financial_asof(daily, invalid)
