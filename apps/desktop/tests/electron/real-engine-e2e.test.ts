@@ -57,13 +57,14 @@ function realPythonInvocation(repoRoot: string, workspace: string): { command: s
   const serviceDir = resolve(repoRoot, 'services/quant-engine');
   const pythonScript = resolve(repoRoot, 'apps/desktop/tests/fixtures/seed_real_engine_workspace.py');
   const configuredPython = process.env.TIDESEEKER_ENGINE_PYTHON;
-  const localPython = resolve(serviceDir, '.venv', 'Scripts', 'python.exe');
+  const windows = process.platform === 'win32';
+  const localPython = resolve(serviceDir, '.venv', windows ? 'Scripts' : 'bin', windows ? 'python.exe' : 'python');
   const envWorkspace = workspace;
   process.env.QUANT_WORKSPACE_DIR = envWorkspace;
   if (configuredPython) return { command: configuredPython, args: [pythonScript], cwd: serviceDir };
   if (existsSync(localPython)) return { command: localPython, args: [pythonScript], cwd: serviceDir };
   return {
-    command: 'uv.exe',
+    command: windows ? 'uv.exe' : 'uv',
     args: ['run', '--no-sync', '--quiet', '--directory', serviceDir, 'python', pythonScript],
     cwd: serviceDir,
   };
