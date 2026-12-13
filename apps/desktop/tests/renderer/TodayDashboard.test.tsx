@@ -85,6 +85,17 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe('TodayDashboard', () => {
+  it('does not infer a cash-only instruction from a restored empty defensive snapshot', async () => {
+    const api = defaultApi();
+    api.getScreeningSnapshot.mockResolvedValue({ data: {
+      ...snapshot, effective_regime: 'BEAR_RISK_OFF', candidates: [],
+    } });
+    const { rerender, client } = renderDashboard(api);
+    rerender(<QueryClientProvider client={client}><TodayDashboardPage selectedSnapshotId={42} /></QueryClientProvider>);
+    expect(await screen.findByText('当前策略没有排名候选')).toBeTruthy();
+    expect(screen.queryByText('防御空仓：模型建议观望')).toBeNull();
+  });
+
   it('guides the user when latest_regime is null', async () => {
     renderDashboard();
     expect(await screen.findByText('暂无已确认的市场状态')).toBeTruthy();

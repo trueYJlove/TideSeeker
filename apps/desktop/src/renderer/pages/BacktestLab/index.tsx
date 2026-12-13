@@ -17,7 +17,6 @@ import { buildNavChartOption, chartHasFiniteNav } from './chart-utils';
 
 type BacktestRequest = components['schemas']['BacktestRequest'];
 type PortfolioSettings = components['schemas']['PortfolioSettingsRequest'];
-type Strategy = components['schemas']['StrategyMetadata'];
 type RunSummary = components['schemas']['BacktestRunSummary'];
 type BacktestDetail = components['schemas']['BacktestDetailResponse'];
 type QuantileRow = components['schemas']['BacktestQuantileRow'];
@@ -63,10 +62,9 @@ function runIdFromResult(value: unknown): string | null {
   return typeof runId === 'string' && runId.length > 0 ? runId : null;
 }
 
-function strategyLabel(strategyId: string | null, strategies: Strategy[]): string {
-  if (!strategyId) return '未知策略';
-  const strategy = strategies.find((item) => item.id === strategyId);
-  return strategy ? `${strategy.id} · ${strategy.version}` : strategyId;
+function runStrategyLabel(run: Pick<RunSummary, 'strategy_id' | 'strategy_version'>): string {
+  const id = run.strategy_id ?? '未知策略';
+  return run.strategy_version ? `${id} · ${run.strategy_version}` : id;
 }
 
 function displayDateTime(value: string | null): string {
@@ -171,7 +169,10 @@ function QuantilePanel({ runId, onArtifactMissing }: { runId: string; onArtifact
   }, [onArtifactMissing, query.error]);
   const items = query.data?.items ?? EMPTY_QUANTILES;
   const segments = useMemo(() => [...new Set(items.map((item) => item.segment).filter(Boolean))].sort((left, right) => left.localeCompare(right, 'zh-CN')), [items]);
-  const filtered = useMemo(() => items.filter((item) => !segment || item.segment === segment), [items, segment]);
+  // Q1 and IC from different years/regimes do not form an aggregate.
+  const selectedSegment = segments.includes(segment) ? segment : '';
+  const needsSegment = segments.length > 1 && !selectedSegment;
+  const filtered = needsSegment ? [] : items.filter((item) => !selectedSegment || item.segment === selectedSegment);
   const ordered = [...filtered].sort((left, right) => left.quantile - right.quantile);
   const summary = ordered.find((item) => item.rank_ic !== null && item.rank_ic !== undefined) ?? ordered[0];
   const chartOption = useMemo<EChartsOption>(() => ({
@@ -206,11 +207,11 @@ function QuantilePanel({ runId, onArtifactMissing }: { runId: string; onArtifact
         <div className="flex flex-wrap gap-2">
           <select aria-label="分层股票池" className="field-input !min-h-9 !w-auto !py-1 text-xs" value={universe} onChange={(event) => setUniverse(event.target.value as 'tradable' | 'theoretical')}><option value="tradable">可交易股票池</option><option value="theoretical">理论股票池</option></select>
           <select aria-label="分层范围" className="field-input !min-h-9 !w-auto !py-1 text-xs" value={scope} onChange={(event) => setScope(event.target.value as 'ALL' | 'REGIME' | 'YEAR')}><option value="ALL">全区间</option><option value="REGIME">市场状态</option><option value="YEAR">按年份</option></select>
-          <select aria-label="分层区段" className="field-input !min-h-9 !w-auto !py-1 text-xs" value={segment} onChange={(event) => setSegment(event.target.value)}><option value="">全部区段</option>{segments.map((item) => <option value={item} key={item}>{item}</option>)}</select>
+          <select aria-label="分层区段" className="field-input !min-h-9 !w-auto !py-1 text-xs" value={selectedSegment} onChange={(event) => setSegment(event.target.value)}><option value="">{segments.length > 1 ? '请选择区段' : '全部区段'}</option>{segments.map((item) => <option value={item} key={item}>{item}</option>)}</select>
           <select aria-label="预测周期" className="field-input !min-h-9 !w-auto !py-1 text-xs" value={horizon} onChange={(event) => setHorizon(Number(event.target.value) as 3 | 5 | 10 | 20)}>{[3, 5, 10, 20].map((days) => <option value={days} key={days}>{days} 日</option>)}</select>
         </div>
       </div>
-      {query.isLoading ? <LoadingPanel label="读取分层数据…" /> : query.error ? <ErrorBanner error={errorFrom(query.error)} /> : ordered.length === 0 ? <div className="mt-4 rounded-xl bg-surface px-4 py-8 text-center text-sm text-muted">该筛选条件下没有分层记录</div> : (
+      {query.isLoading ? <LoadingPanel label="读取分层数据…" /> : query.error ? <ErrorBanner error={errorFrom(query.error)} /> : ordered.length === 0 ? <div className="mt-4 rounded-xl bg-surface px-4 py-8 text-center text-sm text-muted">{needsSegment ? '请选择一个区段，查看该区段的分位组收益与 Rank IC。' : '该筛选条件下没有分层记录'}</div> : (
         <>
           <div className="mt-4 grid grid-cols-3 gap-3">
             <MetricCard label="Rank IC" value={formatNullableNumber(summary?.rank_ic, 4)} tone={changeTone(summary?.rank_ic)} />
@@ -508,7 +509,7 @@ export function BacktestLabPage({
             </label>
             {history.isLoading ? <div className="py-8 text-center text-xs text-muted">读取历史运行…</div> : history.error ? <div className="mt-3"><ErrorBanner error={historyError} /></div> : runs.length === 0 ? <div className="mt-4 rounded-xl bg-surface px-3 py-8 text-center text-xs leading-5 text-muted">还没有符合条件的回测记录<br />提交一次回测后会显示在这里</div> : (
               <div className="mt-3 space-y-2">
-                {runs.map((run) => <RunListItem key={run.run_id} run={run} selected={selectedRunId === run.run_id} strategies={strategyItems} onClick={() => setSelectedRunId(run.run_id)} />)}
+                {runs.map((run) => <RunListItem key={run.run_id} run={run} selected={selectedRunId === run.run_id} onClick={() => setSelectedRunId(run.run_id)} />)}
                 <Pagination total={history.data?.total ?? 0} offset={historyOffset} onChange={setHistoryOffset} />
               </div>
             )}
@@ -526,7 +527,7 @@ export function BacktestLabPage({
               {warnings.length > 0 && <section className="rounded-2xl border border-warning/30 bg-warning-soft p-4" aria-label="回测诊断告警"><div className="mb-2 flex items-center gap-2 text-xs font-semibold text-warning"><AlertTriangle size={15} aria-hidden="true" />诊断提醒</div><div className="space-y-2">{warnings.map((warning) => <div className="flex items-start gap-2 rounded-xl bg-panel/70 px-3 py-2" key={`${warning.code}-${warning.message}`}><span className="mt-0.5 rounded-md bg-warning-soft px-1.5 py-0.5 font-mono text-xs font-medium text-warning">{warning.code}</span><p className="text-xs leading-5 text-warning">{formatDiagnosticWarningMessage(warning)}</p></div>)}</div></section>}
 
               <section className="rounded-2xl border border-line bg-panel p-5">
-                <div className="flex flex-wrap items-start justify-between gap-4"><div><div className="flex flex-wrap items-center gap-2"><h2 className="text-sm font-semibold">{strategyLabel(detail.data.strategy_id, strategyItems)}</h2><span className="rounded-md bg-surface-raised px-2 py-0.5 text-xs font-medium text-muted">{detail.data.run_id.slice(0, 12)}</span></div><p className="mt-1 text-xs text-muted">{formatDateRange({ start: detail.data.start_date, end: detail.data.end_date })} · {displayDateTime(detail.data.created_at)}</p></div><span className="inline-flex items-center gap-1.5 text-xs text-muted"><CircleHelp size={13} />指标来源于本地回测产物</span></div>
+                <div className="flex flex-wrap items-start justify-between gap-4"><div><div className="flex flex-wrap items-center gap-2"><h2 className="text-sm font-semibold">{runStrategyLabel(detail.data)}</h2><span className="rounded-md bg-surface-raised px-2 py-0.5 text-xs font-medium text-muted">{detail.data.run_id.slice(0, 12)}</span></div><p className="mt-1 text-xs text-muted">{formatDateRange({ start: detail.data.start_date, end: detail.data.end_date })} · {displayDateTime(detail.data.created_at)}</p></div><span className="inline-flex items-center gap-1.5 text-xs text-muted"><CircleHelp size={13} />指标来源于本地回测产物</span></div>
                 <div className="mt-4 grid grid-cols-5 gap-3">
                   <MetricCard label="总收益" value={formatPercent(totalReturn)} tone={changeTone(totalReturn)} />
                   <MetricCard label="年化收益" value={formatPercent(detail.data.kpis.annualized_return)} tone={changeTone(detail.data.kpis.annualized_return)} />
@@ -577,8 +578,8 @@ export function BacktestLabPage({
   );
 }
 
-function RunListItem({ run, selected, strategies, onClick }: { run: RunSummary; selected: boolean; strategies: Strategy[]; onClick: () => void }) {
-  return <button className={`w-full rounded-xl border p-3 text-left transition-colors ${selected ? 'border-tide/40 bg-tide-soft/60' : 'border-line hover:border-line-strong hover:bg-surface'}`} type="button" onClick={onClick} aria-pressed={selected}><div className="flex items-start justify-between gap-2"><span className="truncate text-xs font-semibold text-ink">{strategyLabel(run.strategy_id, strategies)}</span><span className={`shrink-0 text-xs font-semibold ${changeTone(run.total_return)}`}>{formatPercent(run.total_return)}</span></div><div className="mt-1.5 flex justify-between gap-2 text-xs text-muted"><span className="truncate">{formatDateRange({ start: run.start_date, end: run.end_date })}</span><span>换手 {formatRatePercent(run.total_turnover)}</span></div><div className="mt-1.5 flex justify-between text-xs text-muted"><span>{formatNullableNumber(run.trade_count, 0)} 笔成交</span><span>{displayDateTime(run.created_at ?? null)}</span></div></button>;
+function RunListItem({ run, selected, onClick }: { run: RunSummary; selected: boolean; onClick: () => void }) {
+  return <button className={`w-full rounded-xl border p-3 text-left transition-colors ${selected ? 'border-tide/40 bg-tide-soft/60' : 'border-line hover:border-line-strong hover:bg-surface'}`} type="button" onClick={onClick} aria-pressed={selected}><div className="flex items-start justify-between gap-2"><span className="truncate text-xs font-semibold text-ink">{runStrategyLabel(run)}</span><span className={`shrink-0 text-xs font-semibold ${changeTone(run.total_return)}`}>{formatPercent(run.total_return)}</span></div><div className="mt-1.5 flex justify-between gap-2 text-xs text-muted"><span className="truncate">{formatDateRange({ start: run.start_date, end: run.end_date })}</span><span>换手 {formatRatePercent(run.total_turnover)}</span></div><div className="mt-1.5 flex justify-between text-xs text-muted"><span>{formatNullableNumber(run.trade_count, 0)} 笔成交</span><span>{displayDateTime(run.created_at ?? null)}</span></div></button>;
 }
 
 function SummaryLine({ label, value }: { label: string; value: string }) {

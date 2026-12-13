@@ -539,7 +539,7 @@ function BoundaryCard({ status, onChooseOverride }: { status: 'no_regime' | 'cas
         </div>
         <div>
           <h2 className="text-sm font-semibold text-ink">防御空仓：模型建议观望</h2>
-          <p className="mt-1 text-xs leading-5 text-secondary">当前视角进入 BEAR_RISK_OFF / 空仓防御分支。模型不会生成可买入候选，建议等待风险状态解除。</p>
+          <p className="mt-1 text-xs leading-5 text-secondary">该策略在本次市场视角下采用空仓配置，不生成排名候选。</p>
         </div>
       </div>
     );
@@ -625,7 +625,8 @@ export function TodayDashboardPage({
 
   useEffect(() => {
     if (selectedSnapshotId === null || screeningStatus !== 'idle' || snapshotQuery.isLoading || !snapshot) return;
-    setScreeningStatus(snapshot.effective_regime === 'BEAR_RISK_OFF' && snapshot.candidates.length === 0 ? 'cash_only' : 'ok');
+    // Only a new run returns a decision status. An empty snapshot is not a cash-only instruction.
+    setScreeningStatus('ok');
   }, [screeningStatus, selectedSnapshotId, snapshot, snapshotQuery.isLoading]);
 
   useEffect(() => {
@@ -689,8 +690,7 @@ export function TodayDashboardPage({
     const id = Number(value);
     if (!Number.isSafeInteger(id)) return;
     setSelectedSnapshotId(id);
-    const item = snapshots.find((entry) => entry.id === id);
-    setScreeningStatus(item?.effective_regime === 'BEAR_RISK_OFF' && item.candidate_count === 0 ? 'cash_only' : 'ok');
+    setScreeningStatus('ok');
     setSelectedCandidateCode(null);
   };
 
@@ -825,7 +825,7 @@ export function TodayDashboardPage({
               <div className="flex min-h-[220px] flex-col items-center justify-center px-6 text-center">
                 <div className="flex size-11 items-center justify-center rounded-xl bg-surface-raised text-muted"><Layers3 size={20} /></div>
                 <h3 className="mt-3 text-sm font-semibold text-ink">当前策略没有排名候选</h3>
-                <p className="mt-1 max-w-lg text-xs leading-5 text-muted">该快照保留了当日市场状态和策略决策。请检查因子覆盖情况、股票池数据，或选择其他交易日与市场视角。</p>
+                <p className="mt-1 max-w-lg text-xs leading-5 text-muted">本次快照没有候选记录。请核对当时的策略配置、股票池与数据覆盖；仅凭空列表不能判断是否为空仓策略。</p>
               </div>
             ) : (
               <div className="max-h-[640px] overflow-auto">

@@ -304,6 +304,34 @@ describe('BacktestLab workflow', () => {
     expect(screen.getByRole('button', { name: '返回历史运行' })).toBeTruthy();
   });
 
+  it('uses the run version even after the strategy is edited', async () => {
+    const api = defaultApi();
+    api.listStrategies.mockResolvedValue({ data: { items: [
+      { id: 'a_share_regime_v1', version: '2', is_builtin: true, is_active: true, content_hash: 'new' },
+    ], total: 1 } });
+    renderPage(api);
+    expect(await screen.findByRole('heading', { name: 'a_share_regime_v1 · 1' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /a_share_regime_v1 · 1/ })).toBeTruthy();
+  });
+
+  it('does not merge identically numbered quantiles or take the first IC across segments', async () => {
+    const api = defaultApi();
+    api.getBacktestQuantiles.mockImplementation(async () => ({ data: { total: 2, items: [
+      { ...quantile('YEAR', '2023'), rank_ic: 0.1234 },
+      { ...quantile('YEAR', '2024'), rank_ic: 0.4321 },
+    ] } }));
+    renderPage(api);
+    fireEvent.change(await screen.findByLabelText('分层范围'), { target: { value: 'YEAR' } });
+    const panel = within(await screen.findByRole('region', { name: '分层统计与风格分拆' }));
+    await panel.findByRole('option', { name: '2024' });
+    expect(panel.queryByText('0.1234')).toBeNull();
+    expect(panel.queryByRole('img')).toBeNull();
+    fireEvent.change(panel.getByLabelText('分层区段'), { target: { value: '2024' } });
+    expect(panel.getByText('0.4321')).toBeTruthy();
+    expect(panel.getAllByText('Q1')).toHaveLength(1);
+    expect(panel.getByRole('img')).toBeTruthy();
+  });
+
   it('derives quantile segments from the response and resets them after scope changes', async () => {
     renderPage();
     const scope = await screen.findByLabelText('分层范围');
