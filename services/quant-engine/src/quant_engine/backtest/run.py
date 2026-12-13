@@ -343,7 +343,7 @@ def run_backtest(
         bars = read("daily_bars", start=begins)
         calendar = read("trade_calendar", start=begins)
         stocks = read("stock_basic")
-        financial = read("financial_pit") if needs_pit else None
+        financial = read.scan("financial_pit", end=end).collect() if needs_pit else None
         valuation = read("valuation_daily") if needs_pit else None
     _check_cancel(cancel_event)
     if bars.is_empty():
@@ -373,16 +373,11 @@ def run_backtest(
         stocks,
     )
     _check_cancel(cancel_event)
-    visible_pit = (
-        financial.filter(pl.col("effective_date") <= end)
-        if financial is not None
-        else None
-    )
     pit_mode = None
-    if visible_pit is not None and not visible_pit.is_empty():
+    if financial is not None and not financial.is_empty():
         pit_mode = (
             "STATUTORY_FALLBACK"
-            if visible_pit["is_statutory_fallback"].any()
+            if financial["is_statutory_fallback"].any()
             else "EXACT_ANN_DATE"
         )
     delisted = stocks.filter(pl.col("delist_date").is_between(start, end)).select(

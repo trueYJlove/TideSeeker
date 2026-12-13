@@ -11,6 +11,7 @@ from uuid import uuid4
 from quant_engine.api.errors import ApiError
 from quant_engine.config import WorkspaceConfig
 from quant_engine.data.store import ParquetStore
+from quant_engine.data.sync_errors import DisclosureTimelineError
 from quant_engine.db.repositories import JobStatus, JobType, WorkspaceRepository
 
 ProgressCallback = Callable[[float, str, str], None]
@@ -132,6 +133,14 @@ class JobManager:
 
             if isinstance(error, SyncCancelled) or control.cancel_event.is_set():
                 self._finish(control, "CANCELLED", message="Job cancelled")
+                return
+            if isinstance(error, DisclosureTimelineError):
+                self._finish(
+                    control,
+                    "FAILED",
+                    message="Invalid disclosure timeline",
+                    error_message=error.public_message,
+                )
                 return
             logger = logging.getLogger("quant_engine.jobs")
             if control.job_type == "SYNC":

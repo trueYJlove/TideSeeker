@@ -7,7 +7,11 @@ from datetime import date
 import polars as pl
 
 from quant_engine.data.base import Row, Value, as_date, number, required_date
-from quant_engine.data.sync_errors import MarketValidationError, ValidationCode
+from quant_engine.data.sync_errors import (
+    DisclosureTimelineError,
+    MarketValidationError,
+    ValidationCode,
+)
 
 _QUARTER_ENDS = ((3, 31), (6, 30), (9, 30), (12, 31))
 _REPORT_TYPES = ("Q1", "H1", "Q3", "FY")
@@ -30,13 +34,9 @@ def _validate_timeline(
     # Imported and legacy reports must obey the same chronology as new disclosures.
     announced = _announcement_day(period, announcement)
     if announced < period:
-        raise MarketValidationError(
-            ValidationCode.DISCLOSURE, "Announcement precedes the report period"
-        )
+        raise DisclosureTimelineError("Announcement precedes the report period")
     if effective <= announced:
-        raise MarketValidationError(
-            ValidationCode.DISCLOSURE, "The effective date must follow announcement"
-        )
+        raise DisclosureTimelineError("The effective date must follow announcement")
 
 
 def effective_date(

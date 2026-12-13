@@ -330,7 +330,74 @@ def test_backtest_list_preserves_run_version_after_strategy_edits(
         assert saved["metadata"]["version"] == "2"
         items = client.get("/api/v1/backtests?strategy_id=custom").json()["items"]
         versions = {item["run_id"]: item["strategy_version"] for item in items}
-        assert versions["v1"] == client.get("/api/v1/backtests/v1").json()[
-            "strategy_version"
-        ] == "1"
+        assert (
+            versions["v1"]
+            == client.get("/api/v1/backtests/v1").json()["strategy_version"]
+            == "1"
+        )
         assert versions["legacy"] is None
+
+
+def test_invalid_financial_dates_block_only_visible_reports_and_explain_failure(
+    workspace: Path,
+    daily_bars: pl.DataFrame,
+    stock_basic: pl.DataFrame,
+    financial_pit: pl.DataFrame,
+) -> None:
+    config = initialize_workspace()
+    start = date(2025, 6, 3)
+    active = pl.concat(
+        [
+            daily_bars.head(2),
+            daily_bars.slice(1, 1).with_columns(trade_date=pl.lit(date(2025, 6, 5))),
+        ]
+    )
+    _seed_store(config, active, stock_basic, start)
+    store = ParquetStore(config.data_dir)
+    plans = pl.from_dicts(
+        [
+            {"trade_date": day, "confirmed_regime": "OSC_LARGE"}
+            for day in daily_bars["trade_date"]
+        ],
+        schema=store.schema("market_regime_daily"),
+    )
+    store.write("market_regime_daily", plans)
+    valid = financial_pit.head(1)
+    bad = valid.with_columns(
+        report_period=pl.lit(date(2025, 12, 31)),
+        ann_date=pl.lit(date(2025, 6, 4)),
+        effective_date=pl.lit(date(2025, 6, 5)),
+    )
+    store.write("financial_pit", pl.concat([valid, bad]))
+    with TestClient(
+        create_app(8766, "pit-test", config),
+        base_url="http://127.0.0.1:8766",
+        headers={"X-Session-Token": "pit-test"},
+    ) as client:
+        strategy = {"strategy_id": "a_share_regime_v1"}
+        for end, expected in (("2025-06-04", "SUCCEEDED"), ("2025-06-05", "FAILED")):
+            submitted = client.post(
+                "/api/v1/backtests",
+                json={**strategy, "start": start.isoformat(), "end": end},
+            )
+            assert submitted.status_code == 202, submitted.text
+            path = "/api/v1/jobs/" + submitted.json()["job"]["id"]
+            deadline = monotonic() + 5
+            while (job := client.get(path).json())["status"] in ("QUEUED", "RUNNING"):
+                assert monotonic() < deadline
+                sleep(0.01)
+            assert job["status"] == expected, job
+        assert "disclosure" in job["error_message"]
+        response = client.post(
+            "/api/v1/screening/run",
+            json={
+                **strategy,
+                "trade_date": "2025-06-05",
+                "manual_override": "OSC_LARGE",
+            },
+        )
+        assert response.status_code == 409, response.text
+        error = response.json()["error"]
+        assert error["details"]["reason"] == "SYNC_DISCLOSURE_CONFLICT"
+        assert "disclosure" in error["message"]
+        assert "000001.SZ" not in response.text
