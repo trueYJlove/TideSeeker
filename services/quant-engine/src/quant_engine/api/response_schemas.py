@@ -458,6 +458,16 @@ class CandidateUpdateResponse(StrictResponseModel):
     user_note: str | None
 
 
+class StockDirectoryItem(StrictResponseModel):
+    ts_code: str
+    name: str
+    is_delisted: bool
+
+
+class StockDirectoryResponse(StrictResponseModel):
+    items: list[StockDirectoryItem]
+
+
 class StockBarItem(StrictResponseModel):
     trade_date: date
     open: float | None

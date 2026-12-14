@@ -193,6 +193,7 @@ export function createApiProxy(
     updateScreeningCandidate: (snapshotId, tsCode, body) => isPositiveInteger(snapshotId) && isTsCode(tsCode)
       ? apiRequest(engine, fetcher, 'PATCH', `/api/v1/screening/snapshots/${snapshotId}/candidates/${encodeURIComponent(tsCode)}`, body)
       : Promise.resolve(invalidArgument()),
+    listStockDirectory: () => apiRequest(engine, fetcher, 'GET', '/api/v1/stocks/directory'),
     getStockBars: (tsCode, query) => isTsCode(tsCode)
       ? apiRequest(engine, fetcher, 'GET', `/api/v1/stocks/${encodeURIComponent(tsCode)}/bars${queryString(query)}`, undefined, 60_000)
       : Promise.resolve(invalidArgument()),

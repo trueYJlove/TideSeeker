@@ -10,7 +10,7 @@ const API_METHODS: ReadonlyArray<keyof ApiMethods> = [
   'getBacktestDetail', 'getBacktestNav', 'getBacktestQuantiles', 'listBacktestTrades',
     'listDataSyncRuns', 'getDataSyncRun', 'listJournalTrades', 'createJournalTrade',
     'updateJournalTrade', 'deleteJournalTrade', 'updateScreeningCandidate',
-    'getStockBars', 'getStockAttribution', 'getStrategyDetail', 'validateStrategy',
+    'listStockDirectory', 'getStockBars', 'getStockAttribution', 'getStrategyDetail', 'validateStrategy',
     'createStrategy', 'updateStrategy',
 ];
 

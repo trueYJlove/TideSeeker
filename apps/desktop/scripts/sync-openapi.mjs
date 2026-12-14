@@ -42,13 +42,13 @@ function assertConcreteResponses(document) {
     'getBacktestDetail', 'getBacktestNav', 'getBacktestQuantiles', 'listBacktestTrades',
     'listDataSyncRuns', 'getDataSyncRun', 'listJournalTrades', 'createJournalTrade',
     'updateJournalTrade', 'deleteJournalTrade', 'updateScreeningCandidate',
-    'getStockBars', 'getStockAttribution', 'getStrategyDetail', 'validateStrategy',
+    'listStockDirectory', 'getStockBars', 'getStockAttribution', 'getStrategyDetail', 'validateStrategy',
     'createStrategy', 'updateStrategy',
   ];
   const closedOperations = new Set([
     'listDataSyncRuns', 'getDataSyncRun', 'listJournalTrades', 'createJournalTrade',
     'updateJournalTrade', 'deleteJournalTrade', 'updateScreeningCandidate',
-    'getStockBars', 'getStockAttribution', 'getStrategyDetail', 'validateStrategy',
+    'listStockDirectory', 'getStockBars', 'getStockAttribution', 'getStrategyDetail', 'validateStrategy',
     'createStrategy', 'updateStrategy',
   ]);
   const createdOperations = new Set(['createJournalTrade', 'createStrategy']);
@@ -83,14 +83,15 @@ function assertConcreteResponses(document) {
   if (found.size !== expectedOperations.length) {
     throw new Error(`Expected ${expectedOperations.length} operations, received ${found.size}`);
   }
+  return found.size;
 }
 
 const document = exportOpenApi();
-assertConcreteResponses(document);
+const count = assertConcreteResponses(document);
 const generated = astToString(await openapiTS(document));
 if (generated.includes('Record<string, unknown>')) {
   throw new Error('Generated OpenAPI response types contain an untyped Record<string, unknown>');
 }
 mkdirSync(dirname(outputPath), { recursive: true });
 writeFileSync(outputPath, generated, 'utf8');
-console.log(`Generated 30 concrete API operation types at ${outputPath}`);
+console.log(`Generated ${count} concrete API operation types at ${outputPath}`);

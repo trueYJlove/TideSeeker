@@ -390,6 +390,7 @@ def test_export_openapi_cli_emits_all_thirty_operations(tmp_path: Path) -> None:
         "updateJournalTrade",
         "deleteJournalTrade",
         "updateScreeningCandidate",
+        "listStockDirectory",
         "getStockBars",
         "getStockAttribution",
         "getStrategyDetail",

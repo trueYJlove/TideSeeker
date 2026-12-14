@@ -218,6 +218,9 @@ describe('real quant_engine.main desktop IPC E2E', () => {
       expect(status.workspace_dir).toBe('<workspace>');
       const coverage = unwrap<components['schemas']['DataCoverageResponse']>(await invokeApi('getDataCoverage'));
       expect(coverage.calendar.trading_sessions).toBeGreaterThan(100);
+      const directory = unwrap<components['schemas']['StockDirectoryResponse']>(await invokeApi('listStockDirectory'));
+      expect(directory.items.map((stock) => stock.ts_code)).toEqual(['000001.SZ', '000002.SZ', '600000.SH']);
+      expect(directory.items[2]?.name).toBe('合成样本丙');
       const latestRegime = unwrap<components['schemas']['RegimeEnvelopeResponse']>(await invokeApi('getLatestRegime'));
       expect(latestRegime.regime).toBeNull();
 

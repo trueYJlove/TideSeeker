@@ -123,6 +123,7 @@ def test_dashboard_s1_endpoints_and_strict_errors(
         "updateJournalTrade",
         "deleteJournalTrade",
         "updateScreeningCandidate",
+        "listStockDirectory",
         "getStockBars",
         "getStockAttribution",
         "getStrategyDetail",
