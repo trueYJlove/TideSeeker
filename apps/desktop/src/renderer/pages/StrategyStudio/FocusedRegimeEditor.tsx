@@ -280,7 +280,7 @@ export function FocusedRegimeEditor({
                         key={focusedSubKey + '-' + factor.id + '-' + String(index)}
                         className="grid grid-cols-1 items-start gap-2.5 px-4 py-2.5 md:grid-cols-[minmax(0,1.5fr)_104px_92px_136px_34px] md:items-center"
                       >
-                        <div className="min-w-0">
+                        <div className="min-w-0 2xl:grid 2xl:grid-cols-[min(54%,36rem)_minmax(0,1fr)] 2xl:items-center 2xl:gap-3">
                           <select
                             aria-label={'因子 ' + focusedSubKey + ' ' + String(index + 1)}
                             className="field-input !min-h-8 min-w-0 text-xs"
@@ -306,7 +306,7 @@ export function FocusedRegimeEditor({
                             ))}
                           </select>
                           {factorMeta && (
-                            <p className="mt-1 truncate text-[11px] leading-4 text-muted">
+                            <p className="mt-1 truncate text-[11px] leading-4 text-muted 2xl:mt-0 2xl:whitespace-normal">
                               {factorMeta.display_name} · {factorMeta.category} · 回看 {factorMeta.lookback_days} 日
                               {factorMeta.requires_fundamental ? ' · 需要财报数据' : ''}
                               {directionRequired && !directionValue ? ' · 请选择升序或降序' : ''}

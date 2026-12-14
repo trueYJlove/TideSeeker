@@ -720,7 +720,7 @@ export function TodayDashboardPage({
   }, [snapshot?.candidates]);
 
   return (
-    <div className="mx-auto max-w-[1680px]">
+    <div>
       <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="page-title">今日决策看板</h1>
@@ -739,8 +739,8 @@ export function TodayDashboardPage({
         <div className="mb-5"><StateObservationCard regime={regime} /></div>
       )}
 
-      <section className="mb-5 rounded-2xl border border-line bg-panel p-5 shadow-card" id="screening-controls" aria-labelledby="screening-title">
-        <div className="flex flex-wrap items-start justify-between gap-3">
+      <section className="mb-5 rounded-2xl border border-line bg-panel p-5 shadow-card min-[1680px]:grid min-[1680px]:grid-cols-[1.25fr_1fr] min-[1680px]:gap-x-6" id="screening-controls" aria-labelledby="screening-title">
+        <div className="col-span-full flex flex-wrap items-start justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
               <Search size={16} strokeWidth={1.5} className="text-muted" aria-hidden="true" />
@@ -755,7 +755,7 @@ export function TodayDashboardPage({
             </span>
           )}
         </div>
-        <form className="mt-4 grid grid-cols-1 items-end gap-3 md:grid-cols-[minmax(190px,1.2fr)_minmax(150px,.8fr)_minmax(190px,1fr)_auto]" onSubmit={(event) => void runScreening(event)}>
+        <form className="mt-4 grid grid-cols-1 items-end gap-3 lg:grid-cols-[minmax(190px,1.2fr)_minmax(150px,.8fr)_minmax(190px,1fr)_auto]" onSubmit={(event) => void runScreening(event)}>
           <label className="field-label">
             策略
             <select className="field-input" value={strategyId} onChange={(event) => updateStrategy(event.target.value)} disabled={strategies.length === 0}>
@@ -779,7 +779,7 @@ export function TodayDashboardPage({
             {submitting ? '正在生成…' : '生成候选清单'}
           </button>
         </form>
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4 min-[1680px]:border-l min-[1680px]:border-t-0 min-[1680px]:pl-6 min-[1680px]:pt-0">
           <label className="flex min-w-[280px] flex-1 flex-col gap-1.5 text-xs font-semibold text-ink">
             历史快照
             <select aria-label="历史快照" className="field-input !min-h-10" value={selectedSnapshotId === null ? '' : String(selectedSnapshotId)} onChange={(event) => selectSnapshot(event.target.value)}>
@@ -802,7 +802,7 @@ export function TodayDashboardPage({
       )}
 
       {screeningStatus === 'ok' && selectedSnapshotId !== null && snapshot && (
-        <div className={`grid items-start gap-4 ${selectedCandidate ? 'xl:grid-cols-[minmax(0,1.35fr)_minmax(380px,0.85fr)]' : 'grid-cols-1'}`}>
+        <div className={`grid items-start gap-4 ${selectedCandidate ? 'xl:grid-cols-[minmax(0,1.35fr)_minmax(380px,0.85fr)] 2xl:grid-cols-[minmax(0,1fr)_min(34vw,46rem)]' : 'grid-cols-1'}`}>
           <section className="min-w-0 overflow-hidden rounded-2xl border border-line bg-panel shadow-card" aria-labelledby="candidate-title">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-4">
               <div>
@@ -829,7 +829,7 @@ export function TodayDashboardPage({
                 <p className="mt-1 max-w-lg text-xs leading-5 text-muted">本次快照没有候选记录。请核对当时的策略配置、股票池与数据覆盖；仅凭空列表不能判断是否为空仓策略。</p>
               </div>
             ) : (
-              <div className="candidate-list max-h-[640px] overflow-auto">
+              <div className="candidate-list workspace-table overflow-auto">
                 <table className="candidate-list-table w-full text-left text-xs">
                   <thead className="sticky top-0 z-[1] bg-surface text-xs font-medium text-muted">
                     <tr>

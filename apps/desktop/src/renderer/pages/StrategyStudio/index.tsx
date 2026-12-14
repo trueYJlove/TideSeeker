@@ -452,7 +452,7 @@ export function StrategyStudioPage({
 
       {listError && <ErrorBanner error={listError} />}
 
-      <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[232px_minmax(0,1fr)]">
+      <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[clamp(232px,15vw,20rem)_minmax(0,1fr)]">
         <aside
           className="min-w-0 rounded-2xl border border-line bg-panel p-3 shadow-card xl:sticky xl:top-4"
           aria-labelledby="strategy-list-title"

@@ -303,6 +303,20 @@ describe('BacktestLab workflow', () => {
     expect(screen.getByText('估算总摩擦')).toBeTruthy();
   });
 
+  it('keeps all diagnostics in a keyboard-scrollable list without replacing the chart', async () => {
+    const api = defaultApi();
+    const warnings = Array.from({ length: 20 }, (_, i) => ({
+      code: 'LOW_FACTOR_COVERAGE', severity: 'warning', message: `因子 ${i} 的覆盖不足`,
+    }));
+    api.getBacktestDetail.mockResolvedValue({ data: { ...detail, diagnostic_warnings: warnings } });
+    renderPage(api);
+    const list = await screen.findByRole('list', { name: '诊断明细' });
+    expect(list.tabIndex).toBe(0);
+    expect(within(list).getAllByRole('listitem')).toHaveLength(warnings.length);
+    expect(within(list).getByText('因子 19 的覆盖不足')).toBeTruthy();
+    expect(await screen.findByRole('img', { name: /策略净值、基准净值/ })).toBeTruthy();
+  });
+
   it('opens the linked stock attribution context from a trade code', async () => {
     const onOpenStock = vi.fn();
     renderPage(defaultApi(), onOpenStock);

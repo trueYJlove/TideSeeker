@@ -72,7 +72,7 @@ export function App() {
   const isMacInset = typeof window !== 'undefined' && window.tideseeker?.window?.platform === 'darwin';
 
   return (
-    <div className="flex h-screen min-w-[1080px] overflow-hidden bg-canvas text-ink">
+    <div className="flex h-screen overflow-hidden bg-canvas text-ink">
       <aside className={`flex w-[56px] shrink-0 flex-col items-center border-r border-line bg-rail pb-3 ${isMacInset ? 'pt-10' : 'pt-0'}`}>
         <div
           className={`titlebar-drag flex w-full items-center justify-center ${isMacInset ? 'mb-3' : 'mb-2 h-10'}`}
@@ -135,7 +135,7 @@ export function App() {
         <TopStatusBar activePageLabel={activeNav?.shortLabel} onOpenDataCenter={openDataCenter} />
         <div ref={mainScrollRef} className="app-main-scroll flex min-h-0 flex-1 flex-col overflow-y-auto">
           <JobProgressBar />
-          <main className="flex-1 px-6 py-5" id="main-content">
+          <main className="mx-auto w-full max-w-[153rem] flex-1 px-6 py-5" id="main-content">
             {activePage === 'backtest' && (
               <BacktestLabPage
                 selectedRunId={selectedRunId}

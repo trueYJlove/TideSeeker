@@ -233,7 +233,7 @@ export function StockDetailPage({ context, onContextChange, onReturn, onCreateJo
   const sourceLabel = context?.source === 'backtest' ? '回测成交' : context?.source === 'today' ? '今日候选' : context?.source === 'journal' ? '交易台账' : '手动查询';
 
   return (
-    <div className="mx-auto max-w-[1680px]">
+    <div>
       <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
         <div><h1 className="page-title">个股归因详情</h1><p className="mt-2 text-sm leading-6 text-muted">查看本地日线、市场状态、风险审计与可追溯的策略因子贡献。</p></div>
         {context?.returnTo && <button className="button-secondary" type="button" onClick={onReturn}><ArrowLeft size={15} aria-hidden="true" />返回来源页</button>}
@@ -274,8 +274,8 @@ export function StockDetailPage({ context, onContextChange, onReturn, onCreateJo
             </div>
             <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-xs text-muted"><span className="flex items-center gap-1.5"><i className="size-2 rounded-full bg-rose-600" aria-hidden="true" />上涨</span><span className="flex items-center gap-1.5"><i className="size-2 rounded-full bg-emerald-700" aria-hidden="true" />下跌</span><span className="flex items-center gap-1.5"><i className="size-2 rounded-full bg-muted" aria-hidden="true" />停牌日</span><span className="flex items-center gap-1.5"><i className="h-2 w-5 rounded-sm bg-amber-200" aria-hidden="true" />五态背景</span></div>
             {barsQuery.isLoading && ready && <div className="mt-3 text-xs text-muted" role="status">读取日线行情…</div>}
-            <div className="relative mt-2 min-h-[360px]">
-              <div className={`h-[360px] w-full ${bars.length === 0 ? 'invisible' : ''}`} ref={chart.chartRef} role="img" aria-label={`${selectedCode} 日线 K 线、成交量与五态图`} />
+            <div className="relative mt-2">
+              <div className={`workspace-chart w-full ${bars.length === 0 ? 'invisible' : ''}`} ref={chart.chartRef} role="img" aria-label={`${selectedCode} 日线 K 线、成交量与五态图`} />
               {!barsQuery.isLoading && bars.length === 0 && <div className="absolute inset-0 flex flex-col items-center justify-center rounded-xl border border-dashed border-line bg-surface px-5 text-center" role="status"><CalendarDays size={20} className="text-muted" aria-hidden="true" /><h3 className="mt-2 text-sm font-semibold">暂无本地行情</h3><p className="mt-1 text-xs text-muted">可在数据中心发起增量同步后返回查看。</p></div>}
             </div>
             {adjust === 'none' && <p className="mt-1 text-xs text-muted">不复权模式会叠加本地成交记录价格与最新涨跌停参考线。</p>}

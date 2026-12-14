@@ -77,13 +77,14 @@ body,
 
 body {
   margin: 0;
-  min-width: 1080px;
   background: rgb(var(--ts-canvas));
   color: rgb(var(--ts-ink));
   transition: background-color 180ms var(--ease-out), color 180ms var(--ease-out);
 }
 
+/* Keep page edges stable when switching between a short form and a scrolling report. */
 .app-main-scroll {
+  scrollbar-gutter: stable;
   scrollbar-color: var(--ts-line-strong) rgb(var(--ts-surface));
   scrollbar-width: thin;
 }
@@ -272,6 +273,10 @@ label:has(> input.sr-only:focus-visible) {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; }
 }
+
+/* Let data views use the extra height, but don't make charts taller on narrow windows. */
+.workspace-chart { height: clamp(22.5rem, min(40vh, 26vw), 36rem); }
+.workspace-table { max-height: clamp(32rem, 65vh, 64rem); }
 
 /* When the attribution dock is open the same factors appear in detail next to the list. */
 .candidate-list { container: candidates / inline-size; }

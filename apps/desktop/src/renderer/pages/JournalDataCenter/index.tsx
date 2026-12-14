@@ -417,7 +417,7 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
   };
 
   return (
-    <div className="mx-auto max-w-[1680px]">
+    <div>
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="page-title">交易复盘与数据中心</h1>
@@ -437,14 +437,14 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
       {activeTab === 'trades' ? (
         <section aria-label="人工交易复盘">
           <div className="mb-4 rounded-xl border border-warning/30 bg-warning-soft px-4 py-3 text-xs leading-5 text-ink">税前毛收益，不含佣金与印花税；分批卖出请拆单录入。</div>
-          <div className="mb-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <TradeMetric label="总记录 / 持仓中" value={`${summary?.total_trades ?? 0} / ${summary?.open_trades ?? 0}`} note="按当前筛选条件汇总" />
             <TradeMetric label="已平仓胜率" value={formatRatePercent(summary?.win_rate)} note={`${summary?.closed_trades ?? 0} 笔已平仓`} />
             <TradeMetric label="平均税前毛收益" value={formatPercent(summary?.avg_realized_return_pct)} note="按已平仓记录计算" tone={changeTone(summary?.avg_realized_return_pct ?? null)} />
             <TradeMetric label="相对模型 Top-K 平均超额" value={formatPercent(summary?.avg_excess_return_pct)} note="按有效模型基准记录计算" tone={changeTone(summary?.avg_excess_return_pct ?? null)} />
           </div>
 
-          <section className="overflow-hidden rounded-2xl border border-line bg-panel shadow-card" aria-labelledby="journal-table-title">
+          <section className="rounded-2xl border border-line bg-panel shadow-card" aria-labelledby="journal-table-title">
             <div className="flex flex-wrap items-end justify-between gap-3 border-b border-line px-5 py-4">
               <div><div className="flex items-center gap-2"><Activity size={16} strokeWidth={1.5} className="text-muted" aria-hidden="true" /><h2 className="text-sm font-semibold" id="journal-table-title">人工交易台账</h2></div><p className="mt-1 text-xs text-muted">点击证券代码查看个股归因与相关记录。</p></div>
               <button className="button-primary" type="button" onClick={openCreateForm} disabled={!ready}><Plus size={15} aria-hidden="true" />记录新交易</button>
@@ -466,7 +466,7 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
                 <button className="button-secondary mt-4" type="button" onClick={openCreateForm} disabled={!ready}>记录第一笔交易</button>
               </div>
             ) : (
-              <div className="max-h-[620px] overflow-auto">
+              <div className="workspace-table overflow-auto rounded-b-2xl">
                 <table className="min-w-[1240px] w-full text-left text-xs">
                   <thead className="sticky top-0 z-[1] bg-surface text-xs font-medium text-muted"><tr>{['证券', '状态', '入场日 / 价格', '平仓日 / 价格', '税前毛收益', '相对 Top-K', '排名 / 入场状态', '复权', '备注', '操作'].map((label) => <th className="px-3 py-3" key={label}>{label}</th>)}</tr></thead>
                   <tbody>{trades.map((trade) => (
@@ -494,7 +494,7 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
           <section className="rounded-2xl border border-line bg-panel p-5 shadow-card" aria-labelledby="coverage-title">
             <div className="flex flex-wrap items-center justify-between gap-3"><div><div className="flex items-center gap-2"><Database size={16} strokeWidth={1.5} className="text-muted" aria-hidden="true" /><h2 className="text-sm font-semibold" id="coverage-title">数据覆盖度</h2></div><p className="mt-1 text-xs text-muted">状态与覆盖信息来自本地引擎，不代表盘中实时数据。</p></div><div className="flex flex-wrap gap-2 text-xs">{latestRun && <span className="rounded-md bg-surface-raised px-2 py-0.5 text-muted">最近来源 · {latestRun.provider} · {latestRun.status}</span>}{latestRun?.pit_mode && <span className="rounded-md bg-surface-raised px-2 py-0.5 text-muted">PIT · {latestRun.pit_mode}</span>}{latestRun?.st_mode && <span className="rounded-md bg-surface-raised px-2 py-0.5 text-muted">ST · {latestRun.st_mode}</span>}{latestRun?.mv_mode && <span className="rounded-md bg-surface-raised px-2 py-0.5 text-muted">市值 · {latestRun.mv_mode}</span>}{systemQuery.data && <span className="rounded-md bg-surface-raised px-2 py-0.5 text-muted">Tushare Pro · {systemQuery.data.tushare_configured ? '已配置' : '未配置'}</span>}</div></div>
             {coverageQuery.isLoading && ready ? <div className="mt-4 flex min-h-24 items-center justify-center text-sm text-muted">读取本地数据覆盖…</div> : coverage ? (
-              <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+              <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4 2xl:grid-cols-5">
                 <CoverageTile label="交易日历" value={`${formatNullableNumber(coverage.calendar.trading_sessions, 0)} 个交易日`} detail={formatDateRange({ start: coverage.calendar.start, end: coverage.calendar.end })} />
                 <CoverageTile label="日线行情" value={`${formatNullableNumber(coverage.daily_bars.valid_stock_count, 0)} 只标的`} detail={`${formatDateRange({ start: coverage.daily_bars.start, end: coverage.daily_bars.end })} · 覆盖 ${formatCoveragePercent(coverage.daily_bars.coverage_pct)}`} />
                 <CoverageTile label="指数行情" value={`${Object.keys(coverage.index_daily).length} 个指数`} detail={`${formatNullableNumber(Object.values(coverage.index_daily).reduce((sum, item) => sum + item.covered_sessions, 0), 0)} 个已覆盖交易日`} />
@@ -506,7 +506,7 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
             {coverage?.warnings.length ? <ul className="mt-4 space-y-2">{coverage.warnings.map((warning, index) => <li className="rounded-lg border border-warning/30 bg-warning-soft px-3 py-2 text-xs text-ink" key={`${warning.code}-${index}`}><strong>{warning.code}</strong> · {warning.message}</li>)}</ul> : null}
           </section>
 
-          <section className="grid gap-5 xl:grid-cols-[minmax(340px,.8fr)_minmax(560px,1.2fr)]">
+          <section className="grid grid-cols-1 gap-5 xl:grid-cols-[min(36%,36rem)_minmax(0,1fr)]">
             <div className="rounded-2xl border border-line bg-panel p-5 shadow-card" aria-labelledby="sync-form-title">
               <div className="mb-4 flex items-center gap-2"><ArrowDownToLine size={16} strokeWidth={1.5} className="text-muted" aria-hidden="true" /><div><h2 className="text-sm font-semibold" id="sync-form-title">增量同步</h2><p className="mt-1 text-xs text-muted">任务在本机后台执行，可在顶部查看进度。</p></div></div>
               <SyncForm dateBounds={systemQuery.data?.market_date_bounds ?? null} tushareConfigured={systemQuery.data?.tushare_configured} ready={ready} syncBlocked={syncBlocked} />
@@ -516,7 +516,7 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
               <div className="mb-3 flex items-center justify-between gap-3"><div><div className="flex items-center gap-2"><FileClock size={16} strokeWidth={1.5} className="text-muted" aria-hidden="true" /><h2 className="text-sm font-semibold" id="sync-history-title">同步运行历史</h2></div><p className="mt-1 text-xs text-muted">展开记录查看分区、写入行数、重试次数与错误信息。</p></div><button className="icon-button" type="button" aria-label="刷新同步历史" onClick={() => void syncRunsQuery.refetch()} disabled={!ready}><RefreshCw size={15} aria-hidden="true" /></button></div>
               {resumeError && <div className="mb-3"><ErrorBanner error={resumeError} /></div>}
               {syncRunsQuery.isLoading && ready ? <div className="flex min-h-36 items-center justify-center text-sm text-muted">读取同步历史…</div> : runs.length === 0 ? <div className="flex min-h-36 flex-col items-center justify-center rounded-xl border border-dashed border-line bg-surface px-4 text-center" role="status"><p className="text-sm font-semibold text-ink">还没有同步运行记录</p><p className="mt-1 max-w-sm text-xs leading-5 text-muted">完成首次本地同步后，运行与分区核验结果会显示在这里。</p></div> : (
-                <div className="max-h-[440px] overflow-auto rounded-xl border border-line"><table className="w-full min-w-[680px] text-left text-xs"><thead className="sticky top-0 bg-surface text-xs text-muted"><tr><th className="px-3 py-2.5">创建时间 / 详情</th><th className="px-3 py-2.5">来源</th><th className="px-3 py-2.5">范围</th><th className="px-3 py-2.5">状态</th><th className="px-3 py-2.5 text-right">检查点</th><th className="px-3 py-2.5 text-right">操作</th></tr></thead><tbody>{runs.map((run) => {
+                <div className="max-h-[clamp(440px,50vh,720px)] overflow-auto rounded-xl border border-line"><table className="w-full min-w-[680px] text-left text-xs"><thead className="sticky top-0 bg-surface text-xs text-muted"><tr><th className="px-3 py-2.5">创建时间 / 详情</th><th className="px-3 py-2.5">来源</th><th className="px-3 py-2.5">范围</th><th className="px-3 py-2.5">状态</th><th className="px-3 py-2.5 text-right">检查点</th><th className="px-3 py-2.5 text-right">操作</th></tr></thead><tbody>{runs.map((run) => {
                   const resumable = parseResumableSync(run);
                   const resumeDisabled = !ready || syncBlocked || resumingRunId !== null || (resumable?.provider === 'tushare_pro' && systemQuery.data?.tushare_configured === false);
                   return (

@@ -217,7 +217,7 @@ function QuantilePanel({ runId, onArtifactMissing }: { runId: string; onArtifact
             <MetricCard label="ICIR" value={formatNullableNumber(summary?.icir, 3)} tone={changeTone(summary?.icir)} />
             <MetricCard label="单调性" value={formatNullableNumber(summary?.monotonicity, 3)} tone={changeTone(summary?.monotonicity)} />
           </div>
-          <div className="mt-3 h-[190px] w-full" ref={chartRef} role="img" aria-label="分位组超额收益柱状图" />
+          <div className="mt-3 h-[clamp(190px,21vh,300px)] w-full" ref={chartRef} role="img" aria-label="分位组超额收益柱状图" />
           <div className="mt-4 overflow-x-auto rounded-xl border border-line">
             <table className="w-full text-left text-xs tabular-nums">
               <thead className="bg-surface text-xs font-medium text-muted"><tr><th className="px-3 py-2.5">分位组</th><th className="px-3 py-2.5">样本数</th><th className="px-3 py-2.5">平均收益</th><th className="px-3 py-2.5">超额收益</th><th className="px-3 py-2.5">胜率</th><th className="px-3 py-2.5">盈亏比</th></tr></thead>
@@ -274,7 +274,7 @@ function TradesPanel({ runId, strategyId, onArtifactMissing, onOpenStock }: {
       </div>
       {query.isLoading ? <LoadingPanel label="读取成交明细…" /> : query.error ? <div className="mt-4"><ErrorBanner error={errorFrom(query.error)} /></div> : (
         <>
-          <div className="mt-4 max-h-[420px] overflow-auto rounded-xl border border-line">
+          <div className="mt-4 max-h-[clamp(420px,50vh,720px)] overflow-auto rounded-xl border border-line">
             <table className="min-w-[1120px] w-full text-left text-xs tabular-nums">
               <thead className="sticky top-0 bg-surface text-xs font-medium text-muted"><tr>{['成交日', '信号日', '代码', '名称', '方向', '原因', '排名', '原始开盘', '成交价格', '成交金额', '佣金', '印花税', '现金变动'].map((label) => <th className="px-3 py-2.5" key={label}>{label}</th>)}</tr></thead>
               <tbody>{(result?.items ?? []).map((trade) => <TradeTableRow key={`${trade.trade_date}-${trade.ts_code}-${trade.side}-${trade.reason}`} trade={trade} strategyId={strategyId} {...(onOpenStock ? { onOpenStock } : {})} />)}</tbody>
@@ -467,14 +467,14 @@ export function BacktestLabPage({
   const pageErrors = !currentArtifactMissing ? detailError ?? navError : null;
 
   return (
-    <div className="mx-auto max-w-[1780px]">
+    <div>
       <div className="mb-5 flex flex-wrap items-baseline gap-x-4 gap-y-2">
         <h1 className="page-title">风格回测实验室</h1>
         <p className="text-sm text-muted">比较策略与基准，再检查交易成本、分层表现和成交明细。</p>
       </div>
 
-      <div className="grid min-w-0 grid-cols-[320px_minmax(0,1fr)] items-start gap-5">
-        <aside className="space-y-4">
+      <div className="grid min-w-0 grid-cols-1 items-start gap-5 lg:grid-cols-[clamp(20rem,17vw,25rem)_minmax(0,1fr)]">
+        <aside className="grid min-w-0 grid-cols-1 items-start gap-4 sm:grid-cols-2 lg:grid-cols-1">
           <section className="rounded-2xl border border-line bg-panel p-5 shadow-card" aria-labelledby="submit-title">
             <div className="flex items-start justify-between gap-3"><div><div className="flex items-center gap-2"><Play size={16} strokeWidth={1.5} className="text-muted" aria-hidden="true" /><h2 className="text-sm font-semibold" id="submit-title">新建回测</h2></div><p className="mt-1 text-xs text-muted">使用当前本地工作区行情与策略</p></div><span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${ready ? 'bg-fall-soft text-fall' : 'bg-warning-soft text-warning'}`}>{ready ? '引擎就绪' : '引擎未就绪'}</span></div>
             <form className="mt-4 space-y-3.5" onSubmit={(event) => void submitBacktest(event)}>
@@ -523,11 +523,25 @@ export function BacktestLabPage({
             <div className="flex min-h-[580px] flex-col items-center justify-center rounded-2xl border border-dashed border-line bg-panel px-8 text-center"><div className="flex size-14 items-center justify-center rounded-2xl bg-tide-soft text-tide"><WalletCards size={24} /></div><h2 className="mt-4 text-base font-semibold">选择一条回测运行</h2><p className="mt-2 max-w-sm text-sm leading-6 text-muted">提交新回测，或从左侧历史记录中选择一条运行查看完整诊断与可视化。</p></div>
           ) : detail.isLoading ? <LoadingPanel label="读取回测诊断…" /> : detail.data ? (
             <>
-              {warnings.length > 0 && <section className="rounded-2xl border border-warning/30 bg-warning-soft p-4" aria-label="回测诊断告警"><div className="mb-2 flex items-center gap-2 text-xs font-semibold text-warning"><AlertTriangle size={15} aria-hidden="true" />诊断提醒</div><div className="space-y-2">{warnings.map((warning) => <div className="flex items-start gap-2 rounded-xl bg-panel/70 px-3 py-2" key={`${warning.code}-${warning.message}`}><span className="mt-0.5 rounded-md bg-warning-soft px-1.5 py-0.5 font-mono text-xs font-medium text-warning">{warning.code}</span><p className="text-xs leading-5 text-warning">{formatDiagnosticWarningMessage(warning)}</p></div>)}</div></section>}
+              {warnings.length > 0 && (
+                <section className="rounded-2xl border border-warning/30 bg-warning-soft px-4 py-3" aria-label="回测诊断告警">
+                  <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-warning">
+                    <AlertTriangle size={15} aria-hidden="true" />诊断提醒 · {warnings.length} 条
+                  </div>
+                  <ul className="grid max-h-40 gap-x-5 gap-y-1 overflow-y-auto text-xs leading-5 text-warning focus-visible:outline-tide min-[1680px]:grid-cols-2" tabIndex={0} aria-label="诊断明细">
+                    {warnings.map((warning, index) => (
+                      <li className="flex min-w-0 items-start gap-2 [overflow-wrap:anywhere]" key={`${warning.code}-${index}`}>
+                        <span className="max-w-[40%] shrink-0 rounded-md bg-panel/70 px-1.5 font-mono font-medium">{warning.code}</span>
+                        <p>{formatDiagnosticWarningMessage(warning)}</p>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
 
-              <section className="rounded-2xl border border-line bg-panel p-5">
+              <section className="rounded-2xl border border-line bg-panel p-4 [overflow-wrap:anywhere] xl:p-5">
                 <div className="flex flex-wrap items-start justify-between gap-4"><div><div className="flex flex-wrap items-center gap-2"><h2 className="text-sm font-semibold">{runStrategyLabel(detail.data)}</h2><span className="rounded-md bg-surface-raised px-2 py-0.5 text-xs font-medium text-muted">{detail.data.run_id.slice(0, 12)}</span></div><p className="mt-1 text-xs text-muted">{formatDateRange({ start: detail.data.start_date, end: detail.data.end_date })} · {displayDateTime(detail.data.created_at)}</p></div><span className="inline-flex items-center gap-1.5 text-xs text-muted"><CircleHelp size={13} />指标来源于本地回测产物</span></div>
-                <div className="mt-4 grid grid-cols-5 gap-2 border-t border-line pt-4">
+                <div className="mt-3 grid grid-cols-5 gap-2 border-t border-line pt-3 xl:mt-4 xl:pt-4">
                   <MetricCard label="总收益" value={formatPercent(totalReturn)} tone={changeTone(totalReturn)} />
                   <MetricCard label="年化收益" value={formatPercent(detail.data.kpis.annualized_return)} tone={changeTone(detail.data.kpis.annualized_return)} />
                   <MetricCard label="最大回撤" value={formatPercent(detail.data.kpis.max_drawdown)} tone="text-fall" />
@@ -536,7 +550,7 @@ export function BacktestLabPage({
                 </div>
               </section>
 
-              <section className="rounded-2xl border border-line bg-panel p-5" aria-labelledby="nav-title">
+              <section className="rounded-2xl border border-line bg-panel p-4 xl:p-5" aria-labelledby="nav-title">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-2">
                     <BarChart3 size={16} strokeWidth={1.5} className="text-muted" aria-hidden="true" />
@@ -570,7 +584,7 @@ export function BacktestLabPage({
                   <span className="flex items-center gap-1.5"><i className="size-2 rounded-full bg-teal-600" />小盘震荡</span>
                   <span className="flex items-center gap-1.5"><i className="size-2 rounded-full bg-emerald-600" />风险防御</span>
                 </div>
-                {nav.isLoading ? <LoadingPanel label="读取净值序列…" /> : nav.error ? <div className="mt-4"><ErrorBanner error={navError} /></div> : navItems.length === 0 || chartIsEmpty ? <div className="mt-4 flex min-h-[350px] items-center justify-center rounded-xl bg-surface text-sm text-muted">当前回测没有可绘制的净值点</div> : <div className="mt-2 h-[360px] w-full" ref={navRef} role="img" aria-label="策略净值、基准净值、市场状态带与回撤图" />}
+                {nav.isLoading ? <LoadingPanel label="读取净值序列…" /> : nav.error ? <div className="mt-4"><ErrorBanner error={navError} /></div> : navItems.length === 0 || chartIsEmpty ? <div className="mt-4 flex min-h-[350px] items-center justify-center rounded-xl bg-surface text-sm text-muted">当前回测没有可绘制的净值点</div> : <div className="workspace-chart mt-2 w-full" ref={navRef} role="img" aria-label="策略净值、基准净值、市场状态带与回撤图" />}
                 <p className="mt-1 text-xs text-muted">净值按执行日展示，背景表示信号日收盘状态。下图为回撤；基准缺失处断线。</p>
               </section>
 
