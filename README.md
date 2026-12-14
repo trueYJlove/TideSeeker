@@ -64,7 +64,14 @@ print(result.run_id, result.status, result.failures)
 - 本地数据源使用 `LocalParquetProvider(Path(...))`，输入目录独立于输出工作区。必需文件为 `reference/trade_calendar.parquet`、`reference/stock_basic.parquet` 及所请求年份的 `market/daily_bars/year=YYYY/part.parquet`。交易日历包含 `trade_date` 和可选 `is_open`。可选输入支持指数、财报、历史 ST 区间和风险事件，路径见适配器代码。财报需要覆盖相应公告日及其后的交易日历，缺日期的财报按法定兜底处理。
 - `market/valuation_daily/part.parquet` 单独保留可用的 `pe_ttm`，供盈利收益率兜底使用。`daily_bars` 延续定稿列结构。
 
-数据降级边界：BaoStock 行情中的 `total_mv` 与 `circ_mv` 为空；`ep_ttm` 回退 `1/pe_ttm`，且不自动拉取财报。未通过 `--disclosures` 提供 PIT 财报时，依赖财报的因子（`roe_ttm`、`profit_yoy`）将无有效值。
+**重叠同步时的市值规则**：只比较同一完整证券代码和交易日，且未复权收盘价及停牌状态必须一致。总市值、流通市值分别处理，不改变开高低收等其他行情列的更新规则。
+
+- 新的有效原始值优先。BaoStock 不提供两列市值，同日已知的原始值不会被空值或估算覆盖。若只更正一列，不沿用与更正值冲突的另一列（流通市值不能超过总市值）。收盘价或停牌状态变化后，不用旧市值按比例外推。
+- 总市值缺失时，仅对正常交易日用当日的 `pe_ttm` 和当时已生效的 PIT 净利润估算。新估算可更新旧估算；不跨交易日前填市值，也不推算流通市值。停牌骨架不继承前一日市值。
+- 旧版 v7 没有逐项来源，本地导入也无法保证为原始值；正常交易日保留的这类值标为 `UNKNOWN`，不当作数据源直供。数据中心的“本次市值”仅说明最近一次成功同步写入的非空值，沿用值不代表本次数据源提供。已在旧版被清空的数值不会自动恢复，需从提供原始市值的数据源重新同步。
+- `market/market_cap_sources/year=YYYY/part.parquet` 是按列记录来源类别的可选附表，与行情一起发布。SQLite 仍为 v7，原版可读日线；若用旧版重新发布，新版会将缺少来源记录的市值按未知处理。删除同步历史不删除已发布的行情和来源。
+
+数据降级边界：BaoStock 不自动拉取财报。未提供 PIT 财报且工作区也没有可用财报时，`ep_ttm` 回退 `1/pe_ttm`，依赖财报的因子（`roe_ttm`、`profit_yoy`）将无有效值。
 
 ### 查看 M3 市场状态
 

@@ -38,10 +38,11 @@ from quant_engine.data.base import (
     number,
     required_date,
 )
+from quant_engine.data.market_caps import reconcile_caps, valid_cap, write_mode
 from quant_engine.data.pit import build_financial_pit, join_financial_asof
 from quant_engine.data.providers._rows import portable_row
 from quant_engine.data.providers.baostock import BaoStockProvider
-from quant_engine.data.store import ParquetStore, replace_staged_file
+from quant_engine.data.store import ParquetStore, SnapshotReader, replace_staged_file
 from quant_engine.data.sync_errors import sync_failure
 from quant_engine.db.sqlite import initialize_database, transaction
 from quant_engine.db.sync_history import check_sync_run_id
@@ -83,10 +84,12 @@ class _Fetched:
 
 @dataclass
 class _Modes:
+    supplied: str
     has_delisted: bool = False
     pit: str | None = None
     st: str | None = None
     valuation: str | None = None
+    legacy_valuation: str | None = None
 
 
 def _portable(frame: pl.DataFrame) -> Iterator[Row]:
@@ -453,6 +456,7 @@ class IncrementalETL:
 
     def _daily_updates(
         self,
+        read: SnapshotReader,
         prior: pl.DataFrame,
         stocks: pl.DataFrame,
         reports: pl.DataFrame,
@@ -483,28 +487,14 @@ class IncrementalETL:
 
         rows, inferred = complete_daily_bars(
             _portable(stocks),
-            _portable(prior),
+            # History feeds rule evaluation, not fresh market-cap observations.
+            _portable(prior.drop("total_mv", "circ_mv")),
             raw,
             _portable(intervals),
             calendar,
             window,
         )
         modes.st = ("INFERRED" if inferred else "EXACT") if rows else None
-        if rows:
-            if marks:
-                modes.valuation = (
-                    "DERIVED_PE_TTM"
-                    if any(
-                        row.get("total_mv") is None
-                        and (str(row["ts_code"]), required_date(row["trade_date"]))
-                        in marks
-                        for row in rows
-                    )
-                    else "NATIVE"
-                )
-            elif any(row.get("total_mv") is not None for row in rows):
-                modes.valuation = "NATIVE"
-
         daily = self._frame("daily_bars", rows)
         if not daily.is_empty():
             prior_rows = (
@@ -529,7 +519,13 @@ class IncrementalETL:
                     if previous is not None:
                         validate_adjustment_continuity(previous, row)
                     latest[code] = row
-        if modes.valuation == "DERIVED_PE_TTM" and not reports.is_empty():
+        if (
+            marks
+            and not reports.is_empty()
+            and daily.select(
+                (~valid_cap(pl.col("total_mv")) & ~pl.col("is_suspended")).any()
+            ).item()
+        ):
             valuation = self._frame(
                 "valuation_daily",
                 [
@@ -542,16 +538,32 @@ class IncrementalETL:
             )
             derived = pl.col("net_profit_ttm") * pl.col("pe_ttm")
             daily = daily.with_columns(
-                pl.coalesce(
-                    "total_mv",
-                    pl.when((derived > 0) & derived.is_finite()).then(derived),
-                ).alias("total_mv")
-            ).select(self.store.schema("daily_bars").names())
+                pl.when((derived > 0) & derived.is_finite() & ~pl.col("is_suspended"))
+                .then(derived)
+                .alias("_estimate")
+            ).select(*self.store.schema("daily_bars").names(), "_estimate")
+        else:
+            daily = daily.with_columns(pl.lit(None, pl.Float64).alias("_estimate"))
+        kinds: set[str] = set()
         for year in range(window.start.year, window.end.year + 1):
             new = daily.filter(pl.col("trade_date").dt.year() == year)
             if not new.is_empty():
                 old = prior.filter(pl.col("trade_date").dt.year() == year)
-                yield "daily_bars", _merge(old, new, ["ts_code", "trade_date"]), year
+                bars, markers, used = reconcile_caps(
+                    read, year, old, new, modes.supplied
+                )
+                kinds.update(used)
+                yield "daily_bars", _merge(old, bars, ["ts_code", "trade_date"]), year
+                if markers is not None:
+                    yield "market_cap_sources", markers, year
+
+        modes.valuation = write_mode(kinds)
+        # v7 run rows accept only the two historical modes. Do not report
+        # reused values or unverified imports as this provider's observations.
+        if kinds and kinds <= {"NATIVE", "DERIVED_PE_TTM"}:
+            modes.legacy_valuation = (
+                "DERIVED_PE_TTM" if "DERIVED_PE_TTM" in kinds else "NATIVE"
+            )
 
         incoming["valuation_daily"] = [
             {"ts_code": code, "trade_date": day.isoformat(), "pe_ttm": value}
@@ -560,7 +572,7 @@ class IncrementalETL:
 
     def _updates(
         self,
-        read: Callable[[str], pl.DataFrame],
+        read: SnapshotReader,
         incoming: Batch,
         calendar: tuple[date, ...],
         window: DateRange,
@@ -633,6 +645,7 @@ class IncrementalETL:
                 else stocks
             )
             yield from self._daily_updates(
+                read,
                 read("daily_bars"),
                 active,
                 reports,
@@ -776,13 +789,15 @@ class IncrementalETL:
             return self._partial(run_id, failures)
 
         incoming = self._load(directory, parts)
-        modes = _Modes()
+        modes = _Modes(
+            supplied="UNKNOWN" if source.name == "local_parquet" else "NATIVE"
+        )
 
         def check_cancel() -> None:
             if cancel_event is not None and cancel_event.is_set():
                 raise SyncCancelled
 
-        def build(read: Callable[[str], pl.DataFrame]) -> Iterator[Update]:
+        def build(read: SnapshotReader) -> Iterator[Update]:
             check_cancel()
             for update in self._updates(read, incoming, calendar, window, modes):
                 check_cancel()
@@ -824,8 +839,21 @@ class IncrementalETL:
             db.execute(
                 """UPDATE data_sync_runs SET status='DONE', has_delisted=?,
                 pit_mode=?, st_mode=?, mv_mode=? WHERE id=?""",
-                (modes.has_delisted, modes.pit, modes.st, modes.valuation, run_id),
+                (
+                    modes.has_delisted,
+                    modes.pit,
+                    modes.st,
+                    modes.legacy_valuation,
+                    run_id,
+                ),
             )
+            if modes.valuation != modes.legacy_valuation:
+                # The v7 trigger populated this singleton above. Extend only
+                # its unrestricted display value, atomically with DONE.
+                db.execute(
+                    "UPDATE sync_provenance SET mv_mode=? WHERE singleton=1",
+                    (modes.valuation,),
+                )
         self._remove_finished_staging(directory)
         return SyncResult(run_id, "DONE")
 

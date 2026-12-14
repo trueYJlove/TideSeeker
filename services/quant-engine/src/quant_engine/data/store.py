@@ -64,6 +64,18 @@ _TABLES = {
         ),
         ("ts_code", "trade_date"),
     ),
+    "market_cap_sources": _Table(
+        "market/market_cap_sources",
+        pl.Schema(
+            {
+                "ts_code": pl.String,
+                "trade_date": pl.Date,
+                "total_source": pl.String,
+                "circ_source": pl.String,
+            }
+        ),
+        ("ts_code", "trade_date"),
+    ),
     "index_daily": _Table(
         "market/index_daily/part.parquet",
         pl.Schema(
@@ -176,6 +188,8 @@ _TABLES = {
         ("ts_code", "start_date"),
     ),
 }
+
+_YEARLY_TABLES = {"daily_bars", "market_cap_sources"}
 
 _PIT_OPTIONAL_COLUMNS = {
     "equity_begin_is_derived": pl.Boolean,
@@ -367,7 +381,7 @@ class ParquetStore:
 
     def _files(self, name: str, table: _Table) -> list[Path]:
         path = self._data_dir / table.path
-        if name == "daily_bars":
+        if name in _YEARLY_TABLES:
             return sorted(path.glob("year=[0-9][0-9][0-9][0-9]/part.parquet"))
         return [path] if path.is_file() else []
 
@@ -387,9 +401,9 @@ class ParquetStore:
                 raise ValueError(f"Null sort key {key} in {name}")
 
         destination = self._data_dir / table.path
-        if name == "daily_bars":
+        if name in _YEARLY_TABLES:
             if year is None or not 1 <= year <= 9999:
-                raise ValueError("daily_bars requires a valid partition year")
+                raise ValueError(f"{name} requires a valid partition year")
             if not (frame["trade_date"].dt.year() == year).all():
                 raise ValueError(f"trade_date outside partition year {year}")
             destination = destination / f"year={year:04d}" / "part.parquet"
@@ -407,12 +421,27 @@ class ParquetStore:
 
     def write(self, name: str, frame: pl.DataFrame, *, year: int | None = None) -> None:
         """Validate and atomically replace a table or one daily-bars partition."""
-        self.apply_updates(lambda read: [(name, frame, year)])
+
+        def replace(
+            read: SnapshotReader,
+        ) -> Iterator[tuple[str, pl.DataFrame, int | None]]:
+            yield name, frame, year
+            # Direct imports do not know the provenance of the replacement bars.
+            if name == "daily_bars" and year is not None:
+                path = read.directory / _TABLES["market_cap_sources"].path
+                if (path / f"year={year:04d}" / "part.parquet").is_file():
+                    yield (
+                        "market_cap_sources",
+                        pl.DataFrame(schema=self.schema("market_cap_sources")),
+                        year,
+                    )
+
+        self.apply_updates(replace)
 
     def apply_updates(
         self,
         build: Callable[
-            [Callable[[str], pl.DataFrame]],
+            [SnapshotReader],
             Iterable[tuple[str, pl.DataFrame, int | None]],
         ],
         before_switch: Callable[[], None] | None = None,
@@ -443,7 +472,9 @@ class ParquetStore:
                             shutil.copyfile(source, target)
                 # Later updates can read all previously staged partitions, including
                 # unchanged years, to derive state against this exact generation.
-                for sequence, (name, frame, year) in enumerate(build(candidate._read)):
+                for sequence, (name, frame, year) in enumerate(
+                    build(SnapshotReader(directory))
+                ):
                     staged = Path(temp) / f"{sequence}.parquet"
                     destination = candidate._stage(name, frame, year, staged)
                     replace_staged_file(staged, destination)
@@ -476,7 +507,7 @@ class ParquetStore:
     ) -> pl.LazyFrame:
         table = _TABLES[name]
         paths = self._files(name, table)
-        if name == "daily_bars":
+        if name in _YEARLY_TABLES:
             paths = [
                 path
                 for path in paths
@@ -502,9 +533,6 @@ class ParquetStore:
             if end is not None:
                 query = query.filter(pl.col(date_col) <= end)
         return query
-
-    def _read(self, name: str) -> pl.DataFrame:
-        return self._scan(name).sort(_TABLES[name].sort_by).collect()
 
     def read(self, name: str) -> pl.DataFrame:
         """Read all published partitions in the specified sort order."""

@@ -20,6 +20,13 @@ import { useJobStore } from '../../lib/job-store';
 import type { JournalDraft, JournalTab, StockContext } from '../../lib/navigation';
 
 const TRADE_LIMIT = 100;
+const CAP_WRITE_LABELS: Record<string, string> = {
+  NATIVE: '数据源直接提供',
+  DERIVED_PE_TTM: '按 PE 推算',
+  RETAINED: '沿用同日旧值',
+  MIXED: '多种来源',
+  UNKNOWN: '来源未核实',
+};
 
 type JournalTrade = components['schemas']['JournalTradeItem'];
 type Coverage = components['schemas']['DataCoverageResponse'];
@@ -393,7 +400,27 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
         <section className="space-y-5" aria-label="本地数据中心">
           {(coverageQuery.error || systemQuery.error) && <ErrorBanner error={toApiError(coverageQuery.error ?? systemQuery.error, '无法读取本地数据中心信息。')} />}
           <section className="rounded-2xl border border-line bg-panel p-5 shadow-card" aria-labelledby="coverage-title">
-            <div className="flex flex-wrap items-center justify-between gap-3"><div><div className="flex items-center gap-2"><Database size={16} strokeWidth={1.5} className="text-muted" aria-hidden="true" /><h2 className="text-sm font-semibold" id="coverage-title">数据覆盖度</h2></div><p className="mt-1 text-xs text-muted">本地日历中，任一标的有记录即计作当日覆盖，不代表全部个股数据齐全。</p></div><div className="flex flex-wrap gap-2 text-xs">{latestRun && <span className="rounded-md bg-surface-raised px-2 py-0.5 text-muted">最近来源 · {latestRun.provider} · {syncRunStatusLabel(latestRun.status)}</span>}{latestRun?.pit_mode && <span className="rounded-md bg-surface-raised px-2 py-0.5 text-muted">PIT · {latestRun.pit_mode}</span>}{latestRun?.st_mode && <span className="rounded-md bg-surface-raised px-2 py-0.5 text-muted">ST · {latestRun.st_mode}</span>}{latestRun?.mv_mode && <span className="rounded-md bg-surface-raised px-2 py-0.5 text-muted">市值 · {latestRun.mv_mode}</span>}{systemQuery.data && <span className="rounded-md bg-surface-raised px-2 py-0.5 text-muted">Tushare Pro · {systemQuery.data.tushare_configured ? '已配置' : '未配置'}</span>}</div></div>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Database size={16} strokeWidth={1.5} className="text-muted" aria-hidden="true" />
+                  <h2 className="text-sm font-semibold" id="coverage-title">数据覆盖度</h2>
+                </div>
+                <p className="mt-1 text-xs text-muted">本地日历中，任一标的有记录即计作当日覆盖，不代表全部个股数据齐全。</p>
+              </div>
+              <div className="flex flex-wrap gap-2 text-xs">
+                {latestRun && <span className="rounded-md bg-surface-raised px-2 py-0.5 text-muted">最近来源 · {latestRun.provider} · {syncRunStatusLabel(latestRun.status)}</span>}
+                {latestRun?.pit_mode && <span className="rounded-md bg-surface-raised px-2 py-0.5 text-muted">PIT · {latestRun.pit_mode}</span>}
+                {latestRun?.st_mode && <span className="rounded-md bg-surface-raised px-2 py-0.5 text-muted">ST · {latestRun.st_mode}</span>}
+                {latestRun?.mv_mode && (
+                  <span className="rounded-md bg-surface-raised px-2 py-0.5 text-muted"
+                    title="仅说明最近一次成功同步写入的非空市值。沿用值不是本次数据源提供，可能包含估算值或来源未核实的旧记录。">
+                    本次市值 · {CAP_WRITE_LABELS[latestRun.mv_mode] ?? '来源未核实'}
+                  </span>
+                )}
+                {systemQuery.data && <span className="rounded-md bg-surface-raised px-2 py-0.5 text-muted">Tushare Pro · {systemQuery.data.tushare_configured ? '已配置' : '未配置'}</span>}
+              </div>
+            </div>
             {coverageQuery.isLoading && ready ? <div className="mt-4 flex min-h-24 items-center justify-center text-sm text-muted">读取本地数据覆盖…</div> : coverage ? (
               <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
                 <CoverageTile label="交易日历" value={`${formatNullableNumber(coverage.calendar.trading_sessions, 0)} 个交易日`} detail={formatDateRange({ start: coverage.calendar.start, end: coverage.calendar.end })} />

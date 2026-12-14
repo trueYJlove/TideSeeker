@@ -25,6 +25,7 @@ from quant_engine.api.response_schemas import (
 from quant_engine.api.schemas import DataSyncRequest
 from quant_engine.api.sync_history import delete_sync_run
 from quant_engine.data.base import BaseDataProvider, DateRange
+from quant_engine.data.market_caps import valid_cap
 from quant_engine.data.store import ParquetStore, SnapshotReader
 from quant_engine.db.repositories import WorkspaceRepository
 from quant_engine.db.sqlite import transaction
@@ -86,7 +87,7 @@ def _coverage_tables(read: SnapshotReader, pit_mode: str | None) -> dict[str, ob
             day.max().alias("end"),
             pl.col("ts_code").n_unique().alias("valid_stock_count"),
             day.n_unique().alias("covered_sessions"),
-            pl.col("total_mv").count().alias("available_mv"),
+            valid_cap(pl.col("total_mv")).any().alias("available_mv"),
         )
         .collect()
         .row(0, named=True)

@@ -250,6 +250,7 @@ def _build_completed_bar(
     calendar_start: date,
     is_st: bool,
     suspended: bool,
+    raw: Row | None,
 ) -> Row:
     bar = dict(previous)
     bar.update(
@@ -270,7 +271,18 @@ def _build_completed_bar(
         listed_on=listed,
     )
     if suspended:
-        bar.update(volume=0.0, amount=0.0, turnover_rate=0.0, pe_ttm=None)
+        # Prices may carry over from the last trade, market caps may not.
+        same_day = (
+            raw if raw and number(raw.get("close")) == number(bar["close"]) else {}
+        )
+        bar.update(
+            volume=0.0,
+            amount=0.0,
+            turnover_rate=0.0,
+            pe_ttm=None,
+            total_mv=same_day.get("total_mv"),
+            circ_mv=same_day.get("circ_mv"),
+        )
     return bar
 
 
@@ -349,6 +361,7 @@ def complete_daily_bars(
                     calendar_start=calendar[0],
                     is_st=is_st,
                     suspended=suspended,
+                    raw=raw,
                 )
             )
     return result, inferred

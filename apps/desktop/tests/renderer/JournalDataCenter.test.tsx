@@ -333,6 +333,22 @@ describe('JournalDataCenter', () => {
     await waitFor(() => expect(api.deleteJournalTrade).toHaveBeenCalledWith(7));
   });
 
+  it.each([
+    ['RETAINED', '沿用同日旧值'],
+    ['MIXED', '多种来源'],
+    ['UNKNOWN', '来源未核实'],
+    ['NATIVE', '数据源直接提供'],
+    ['DERIVED_PE_TTM', '按 PE 推算'],
+  ])('distinguishes the latest cap write from the sync provider: %s', async (mode, label) => {
+    const api = defaultApi();
+    api.getDataCoverage.mockResolvedValue({ data: {
+      ...coverage(), latest_sync: { provider: 'baostock', status: 'DONE', pit_mode: null, st_mode: null, mv_mode: mode },
+    } });
+    renderPage(api, { activeTab: 'data' });
+    expect((await screen.findByText(`本次市值 · ${label}`)).title).toContain('沿用值不是本次数据源提供');
+    expect(screen.getByText(/最近来源 · baostock · 已完成/)).toBeTruthy();
+  });
+
   it('confirms checkpoint loss, deletes only the selected history and keeps coverage provenance', async () => {
     const api = defaultApi();
     const run = {
