@@ -118,9 +118,9 @@ function SettingsFields({
 
 function MetricCard({ label, value, tone }: { label: string; value: string; tone?: string }) {
   return (
-    <div className="min-w-0">
+    <div className="kpi-cell">
       <div className="text-xs font-medium text-muted">{label}</div>
-      <div className={`mt-1.5 font-mono text-lg font-semibold tabular-nums [overflow-wrap:anywhere] xl:text-xl ${tone ?? 'text-ink'}`}>{value}</div>
+      <div className={`mt-1.5 text-lg font-semibold tracking-tight tabular-nums [overflow-wrap:anywhere] xl:text-xl ${tone ?? 'text-ink'}`}>{value}</div>
     </div>
   );
 }
@@ -213,7 +213,7 @@ function QuantilePanel({ runId, onArtifactMissing }: { runId: string; onArtifact
       </div>
       {query.isLoading ? <LoadingPanel label="读取分层数据…" /> : query.error ? <ErrorBanner error={errorFrom(query.error)} /> : ordered.length === 0 ? <div className="mt-4 rounded-xl bg-surface px-4 py-8 text-center text-sm text-muted">{needsSegment ? '请选择一个区段，查看该区段的分位组收益与 Rank IC。' : '该筛选条件下没有分层记录'}</div> : (
         <>
-          <div className="mt-4 grid grid-cols-3 gap-3 rounded-xl bg-surface p-4">
+          <div className="kpi-matrix mt-4 grid-cols-3">
             <MetricCard label="Rank IC" value={formatNullableNumber(summary?.rank_ic, 4)} tone={changeTone(summary?.rank_ic)} />
             <MetricCard label="ICIR" value={formatNullableNumber(summary?.icir, 3)} tone={changeTone(summary?.icir)} />
             <MetricCard label="单调性" value={formatNullableNumber(summary?.monotonicity, 3)} tone={changeTone(summary?.monotonicity)} />
@@ -716,7 +716,7 @@ export function BacktestLabPage({
           ) : detail.isLoading ? <LoadingPanel label="读取回测诊断…" /> : detail.data ? (
             <>
               {warnings.length > 0 && (
-                <section className="rounded-2xl border border-warning/30 bg-warning-soft px-4 py-3" aria-label="回测诊断告警">
+                <section className="notice-strip" aria-label="回测诊断告警">
                   <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-warning">
                     <AlertTriangle size={15} aria-hidden="true" />诊断提醒 · {warnings.length} 条
                   </div>
@@ -731,9 +731,9 @@ export function BacktestLabPage({
                 </section>
               )}
 
-              <section className="rounded-2xl border border-line bg-panel p-4 [overflow-wrap:anywhere] xl:p-5">
-                <div className="flex flex-wrap items-start justify-between gap-4"><div><div className="flex flex-wrap items-center gap-2"><h2 className="text-sm font-semibold">{runStrategyLabel(detail.data)}</h2><span className="rounded-md bg-surface-raised px-2 py-0.5 text-xs font-medium text-muted">{detail.data.run_id.slice(0, 12)}</span></div><p className="mt-1 text-xs text-muted">{formatDateRange({ start: detail.data.start_date, end: detail.data.end_date })} · {displayDateTime(detail.data.created_at)}</p></div><span className="inline-flex items-center gap-1.5 text-xs text-muted"><CircleHelp size={13} />指标来源于本地回测产物</span></div>
-                <div className="mt-3 grid grid-cols-5 gap-2 border-t border-line pt-3 xl:mt-4 xl:pt-4">
+              <section className="space-y-3 [overflow-wrap:anywhere]">
+                <div className="flex flex-wrap items-baseline justify-between gap-4 px-0.5"><div><div className="flex flex-wrap items-baseline gap-2.5"><h2 className="text-base font-semibold tracking-tight text-ink">{runStrategyLabel(detail.data)}</h2><span className="text-xs font-medium text-muted tabular-nums">{detail.data.run_id.slice(0, 12)}</span></div><p className="mt-0.5 text-xs text-muted tabular-nums">{formatDateRange({ start: detail.data.start_date, end: detail.data.end_date })} · {displayDateTime(detail.data.created_at)}</p></div><span className="inline-flex items-center gap-1.5 text-xs text-muted"><CircleHelp size={13} />指标来源于本地回测产物</span></div>
+                <div className="kpi-matrix grid-cols-2 sm:grid-cols-3 lg:grid-cols-5">
                   <MetricCard label="总收益" value={formatPercent(totalReturn)} tone={changeTone(totalReturn)} />
                   <MetricCard label="年化收益" value={formatPercent(detail.data.kpis.annualized_return)} tone={changeTone(detail.data.kpis.annualized_return)} />
                   <MetricCard label="最大回撤" value={formatPercent(detail.data.kpis.max_drawdown)} tone="text-fall" />
@@ -785,13 +785,11 @@ export function BacktestLabPage({
                   <ArrowDownUp size={16} strokeWidth={1.5} className="text-muted" aria-hidden="true" />
                   <h3 className="text-sm font-semibold" id="costs-title">交易摩擦与约束</h3>
                 </div>
-                <div className="mt-4 grid grid-cols-4 gap-3">
+                <div className="kpi-matrix mt-4 grid-cols-2 lg:grid-cols-4">
                   <MetricCard label="估算总摩擦" value={friction === null ? '—' : `¥${formatNullableNumber(friction, 2)}`} />
                   <MetricCard label="佣金" value={commission === null ? '—' : `¥${formatNullableNumber(commission, 2)}`} />
                   <MetricCard label="印花税" value={stampDuty === null ? '—' : `¥${formatNullableNumber(stampDuty, 2)}`} />
                   <MetricCard label="估算滑点" value={slippage === null ? '—' : `¥${formatNullableNumber(slippage, 2)}`} />
-                </div>
-                <div className="mt-4 grid grid-cols-4 gap-3 border-t border-line pt-4">
                   <MetricCard label="成交笔数" value={formatNullableNumber(tradeCount, 0)} />
                   <MetricCard label="双边换手率" value={formatRatePercent(turnover)} />
                   <MetricCard label="有效信号日" value={formatNullableNumber(activeDays, 0)} />

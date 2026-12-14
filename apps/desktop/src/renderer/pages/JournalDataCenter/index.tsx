@@ -82,9 +82,9 @@ function positiveInteger(value: string): number | null {
 
 function TradeMetric({ label, value, note, tone }: { label: string; value: string; note?: string; tone?: string }) {
   return (
-    <div className="rounded-xl border border-line bg-panel px-4 py-3">
+    <div className="kpi-cell">
       <div className="text-xs font-medium text-muted">{label}</div>
-      <div className={`mt-1.5 text-lg font-semibold tabular-nums ${tone ?? 'text-ink'}`}>{value}</div>
+      <div className={`mt-1.5 text-lg font-semibold tracking-tight tabular-nums xl:text-xl ${tone ?? 'text-ink'}`}>{value}</div>
       {note && <div className="mt-0.5 text-xs text-muted">{note}</div>}
     </div>
   );
@@ -342,8 +342,8 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
 
       {activeTab === 'trades' ? (
         <section aria-label="人工交易复盘">
-          <div className="mb-4 rounded-xl border border-warning/30 bg-warning-soft px-4 py-3 text-xs leading-5 text-ink">税前毛收益，不含佣金与印花税；分批卖出请拆单录入。</div>
-          <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="notice-strip mb-4 text-xs leading-5 text-ink">税前毛收益，不含佣金与印花税；分批卖出请拆单录入。</div>
+          <div className="kpi-matrix mb-5 grid-cols-2 lg:grid-cols-4">
             <TradeMetric label="总记录 / 持仓中" value={`${summary?.total_trades ?? 0} / ${summary?.open_trades ?? 0}`} note="按当前筛选条件汇总" />
             <TradeMetric label="已平仓胜率" value={formatRatePercent(summary?.win_rate)} note={`${summary?.closed_trades ?? 0} 笔已平仓`} />
             <TradeMetric label="平均税前毛收益" value={formatPercent(summary?.avg_realized_return_pct)} note="按已平仓记录计算" tone={changeTone(summary?.avg_realized_return_pct ?? null)} />

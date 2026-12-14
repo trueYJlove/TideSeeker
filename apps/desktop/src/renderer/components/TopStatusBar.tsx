@@ -86,7 +86,7 @@ export function TopStatusBar({
     <>
       <header className="sticky top-0 z-20 border-b border-line bg-panel/95 backdrop-blur-sm">
         <div
-          className={`titlebar-drag flex min-h-10 flex-wrap items-center justify-between gap-3 px-5 py-1 ${isWinOverlay ? 'titlebar-win-overlay' : ''}`}
+          className={`titlebar-drag flex min-h-11 flex-wrap items-center justify-between gap-3 px-5 py-1.5 ${isWinOverlay ? 'titlebar-win-overlay' : ''}`}
         >
           <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
             {activePageLabel && (
@@ -100,7 +100,7 @@ export function TopStatusBar({
 
             <div className="flex items-center gap-1.5 text-xs text-muted">
               <Activity size={14} strokeWidth={1.5} className="text-muted" aria-hidden="true" />
-              <span className="font-mono tabular-nums">{formatDateRange(system.data?.market_date_bounds)}</span>
+              <span className="tabular-nums">{formatDateRange(system.data?.market_date_bounds)}</span>
             </div>
 
             <span className="hidden h-3.5 w-px bg-line lg:block" aria-hidden="true" />
@@ -116,7 +116,7 @@ export function TopStatusBar({
             </div>
 
             {system.data && (
-              <span className="hidden rounded-md border border-line bg-surface px-2 py-0.5 text-xs font-medium text-muted xl:inline-flex">
+              <span className="hidden text-xs font-medium text-muted xl:inline-flex">
                 Tushare {system.data.tushare_configured ? '已配置' : '未配置'}
               </span>
             )}
