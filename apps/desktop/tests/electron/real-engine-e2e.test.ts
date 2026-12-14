@@ -231,6 +231,12 @@ describe('real quant_engine.main desktop IPC E2E', () => {
       expect(unwrap<components['schemas']['DataCoverageResponse']>(await invokeApi('getDataCoverage'))).toEqual(coverage);
       const directory = unwrap<components['schemas']['StockDirectoryResponse']>(await invokeApi('listStockDirectory'));
       expect(directory.items.map((stock) => stock.ts_code)).toEqual(['000001.SZ', '000002.SZ', '600000.SH']);
+      const records = unwrap<components['schemas']['StockDailyRecordsResponse']>(
+        await invokeApi('getStockDailyRecords', '000001.SZ', { start: '2025-01-02', end: '2025-01-05' }),
+      );
+      expect(records.items.map((item) => item.status)).toEqual(['NON_TRADING', 'NON_TRADING', 'RECORDED', 'RECORDED']);
+      expect(records.items[3]?.bar?.close).toBe(10);
+      expect(records.items[0]?.bar).toBeNull();
       expect(directory.items[2]?.name).toBe('合成样本丙');
       const latestRegime = unwrap<components['schemas']['RegimeEnvelopeResponse']>(await invokeApi('getLatestRegime'));
       expect(latestRegime.regime).toBeNull();

@@ -61,6 +61,18 @@ describe('Local API main-process proxy', () => {
     expect(requests.every(({ init }) => init?.body === undefined)).toBe(true);
   });
 
+  it('only requests read-only daily records for one stock and an explicit range', async () => {
+    const { proxy, requests } = setup();
+    const dates = { start: '2025-01-02', end: '2025-01-31' };
+    await proxy.getStockDailyRecords('000001.SZ', { ...dates, extra: 'ignored' } as never);
+    await proxy.getStockDailyRecords('../secret', dates);
+    await proxy.getStockDailyRecords('000001.SZ', { ...dates, end: '' });
+    await proxy.getStockDailyRecords('000001.SZ', undefined as never);
+    expect(requests.map(({ url, init }) => [init?.method, new URL(url).pathname + new URL(url).search])).toEqual([
+      ['GET', '/api/v1/stocks/000001.SZ/daily-records?start=2025-01-02&end=2025-01-31'],
+    ]);
+  });
+
   it('supports 201 and all write verbs', async () => {
     const { proxy, requests } = setup();
     const created = await proxy.createStrategy({ id: 'custom_v1', yaml_content: 'id: custom_v1' } as never);

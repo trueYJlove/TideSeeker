@@ -11,11 +11,13 @@ import polars as pl
 from fastapi import APIRouter, Query, Request
 from fastapi import Path as PathParam
 
+from quant_engine.api.daily_records import daily_records
 from quant_engine.api.errors import ApiError, StrictJSONResponse
 from quant_engine.api.response_schemas import (
     API_ERROR_RESPONSES,
     StockAttributionResponse,
     StockBarsResponse,
+    StockDailyRecordsResponse,
     StockDirectoryResponse,
 )
 from quant_engine.api.routes.journal import _trade_fields
@@ -59,6 +61,27 @@ def _stock_directory(store: ParquetStore) -> list[dict[str, object]]:
 async def list_stock_directory(request: Request) -> dict[str, object]:
     items = await to_thread(_stock_directory, request.app.state.context.store)
     return {"items": items}
+
+
+@router.get(
+    "/{ts_code}/daily-records",
+    operation_id="getStockDailyRecords",
+    response_model=StockDailyRecordsResponse,
+    response_class=StrictJSONResponse,
+    responses=API_ERROR_RESPONSES,
+)
+async def get_stock_daily_records(
+    request: Request,
+    start: date,
+    end: date,
+    ts_code: str = PathParam(pattern=r"^[0-9]{6}\.(SH|SZ|BJ)$"),
+) -> dict[str, object]:
+    _validate_code(ts_code)
+    if not is_a_share_code(ts_code):
+        raise ApiError(400, "INVALID_ARGUMENT", "Expected an A-share code")
+    return await to_thread(
+        daily_records, request.app.state.context.store, ts_code, start, end
+    )
 
 
 def _bars(

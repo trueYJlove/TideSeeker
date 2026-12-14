@@ -281,6 +281,54 @@ describe('BacktestLab workflow', () => {
     expect(screen.getByText('选择一条回测运行')).toBeTruthy();
   });
 
+  it('keeps the report mounted and inert through list refresh and a slower replacement chart', async () => {
+    const base = defaultApi();
+    const sample = (await base.listBacktests()).data.items[0]!;
+    const next = { ...sample, run_id: 'run-002' };
+    let moved = false;
+    let releaseList!: () => void;
+    let releaseNav!: () => void;
+    const pendingList = new Promise<void>((resolve) => { releaseList = resolve; });
+    const pendingNav = new Promise<void>((resolve) => { releaseNav = resolve; });
+    const api = {
+      ...base,
+      listBacktests: vi.fn(async () => {
+        if (moved) await pendingList;
+        const items = moved ? [next] : [sample, next];
+        return { data: { items, total: items.length, limit: 10, offset: 0 } };
+      }),
+      setBacktestArchive: vi.fn(async () => {
+        moved = true;
+        return { data: { record_revision: 1, archived_at: '2026-01-01' } };
+      }),
+      getBacktestDetail: vi.fn(async (runId?: string) => ({ data: { ...detail, run_id: runId ?? detail.run_id } })),
+      getBacktestNav: vi.fn(async (runId: string) => {
+        if (runId === next.run_id) await pendingNav;
+        return base.getBacktestNav(runId);
+      }),
+    };
+    renderPage(api);
+    const history = within(screen.getByRole('region', { name: '历史运行' }));
+    const report = screen.getByRole('region', { name: '回测诊断与可视化工作区' });
+    const chart = await screen.findByRole('img', { name: /策略净值、基准净值/ });
+    fireEvent.click(history.getByText('移入回收站'));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByText('移入回收站'));
+    await waitFor(() => expect(report.hasAttribute('inert')).toBe(true));
+    expect(report.contains(chart)).toBe(true);
+    releaseList();
+    await waitFor(() => expect(api.getBacktestNav).toHaveBeenCalledWith(next.run_id, expect.anything()));
+    expect(report.hasAttribute('inert')).toBe(true);
+    expect(report.contains(chart)).toBe(true);
+    expect(within(report).getByText('run-001')).toBeTruthy();
+    expect(history.queryByText('移入回收站')).toBeNull();
+    releaseNav();
+    await within(report).findByText('run-002');
+    expect(report.contains(chart)).toBe(true);
+    expect(report.hasAttribute('inert')).toBe(false);
+    expect(within(report).queryByText('run-001')).toBeNull();
+    expect(history.getByText('移入回收站')).toHaveProperty('disabled', false);
+  });
+
   it('keeps the selected record and explains an in-flight rejection', async () => {
     const api = { ...defaultApi(), setBacktestArchive: vi.fn(async () => ({ error: {
       code: 'CONFLICT', message: 'Wait', details: { reason: 'BACKTEST_IN_PROGRESS' },

@@ -46,6 +46,7 @@ function systemStatus(): components['schemas']['SystemStatusResponse'] {
 function defaultApi(initialTrades: Trade[] = []) {
   let trades = [...initialTrades];
   const api = {
+    getStockDailyRecords: vi.fn<ApiMethods['getStockDailyRecords']>(),
     listStockDirectory: vi.fn(async () => ({ data: { items: [
       { ts_code: '000001.SZ', name: '平安银行', is_delisted: false },
       { ts_code: '600000.SH', name: '浦发银行', is_delisted: false },
@@ -147,6 +148,81 @@ describe('JournalDataCenter', () => {
     expect(await screen.findByText(/本机工作区尚无行情数据/)).toBeTruthy();
     expect(await screen.findByText('还没有同步运行记录')).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('opens the daily tile on demand, resolves pinyin and filters real rows separately from gaps', async () => {
+    const api = defaultApi();
+    const bounds = { ...coverage().daily_bars, valid_stock_count: 2, start: '2025-05-01', end: '2025-06-30' };
+    api.getDataCoverage.mockResolvedValue({ data: { ...coverage(), daily_bars: bounds } });
+    const bar = { open: 10, high: 11, low: 9, close: 10.22, amount: 5000, volume: 500, total_mv: null };
+    api.getStockDailyRecords.mockResolvedValue({ data: {
+      ts_code: '600000.SH', name: '浦发银行',
+      items: [
+        { date: '2025-06-30', status: 'MISSING', bar: null },
+        { date: '2025-06-29', status: 'NON_TRADING', bar: null },
+        { date: '2025-06-28', status: 'CALENDAR_UNKNOWN', bar: null },
+        { date: '2025-06-27', status: 'SUSPENSION_FLAG', bar: { ...bar, amount: 0, volume: 0 } },
+        ...Array.from({ length: 9 }, (_, i) => ({ date: '2025-06-' + (26 - i), status: 'RECORDED' as const, bar })),
+      ],
+    } });
+    renderPage(api, { activeTab: 'data' });
+    const tile = await screen.findByRole('button', { name: /日线行情.*查看明细/ });
+    expect(screen.queryByRole('region', { name: '日线明细' })).toBeNull();
+    fireEvent.click(tile);
+    const panel = within(screen.getByRole('region', { name: '日线明细' }));
+    const picker = panel.getByRole('combobox');
+    fireEvent.change(picker, { target: { value: 'pfyh' } });
+    const option = await panel.findByRole('option', { name: /浦发银行/ });
+    expect(api.getStockDailyRecords).not.toHaveBeenCalled();
+    fireEvent.click(option);
+    const table = within(await panel.findByRole('table'));
+    expect(api.getStockDailyRecords).toHaveBeenCalledWith('600000.SH', { start: '2025-06-01', end: '2025-06-30' });
+    expect(table.getByText('非交易日')).toBeTruthy();
+    expect(table.getByText('日历未确认')).toBeTruthy();
+    expect(panel.getByText(/不代表当日成交/)).toBeTruthy();
+    expect(table.getAllByText('10.22').length).toBeGreaterThan(0);
+    fireEvent.click(panel.getByRole('button', { name: '下一页' }));
+    expect(table.getByText('2025-06-18')).toBeTruthy();
+    fireEvent.click(panel.getByRole('button', { name: /交易日无记录 1/ }));
+    expect(table.getAllByRole('row')).toHaveLength(2);
+    expect(table.getByText('2025-06-30')).toBeTruthy();
+    fireEvent.click(panel.getByRole('button', { name: /停牌标记 1/ }));
+    expect(table.getByText('2025-06-27')).toBeTruthy();
+    expect(table.getAllByText('0')).toHaveLength(2);
+    expect(table.getByText('—')).toBeTruthy();
+    fireEvent.change(panel.getByLabelText('起始日期'), { target: { value: '2025-07-01' } });
+    expect(panel.queryByRole('table')).toBeNull();
+    fireEvent.click(panel.getByRole('button', { name: '查询日线' }));
+    expect(panel.getByRole('alert').textContent).toContain('不能晚于');
+    expect(api.getStockDailyRecords).toHaveBeenCalledTimes(1);
+    fireEvent.click(tile);
+    expect(screen.queryByRole('region', { name: '日线明细' })).toBeNull();
+    expect(api.startDataSync).not.toHaveBeenCalled();
+  });
+
+  it('never keeps stale quotes after an edit and can retry a failed daily read', async () => {
+    const api = defaultApi();
+    api.getStockDailyRecords.mockResolvedValueOnce({ error: {
+      code: 'RESOURCE_NOT_FOUND', message: 'No local security or bars', details: null,
+    } }).mockResolvedValue({ data: {
+      ts_code: '000001.SZ', name: null, items: [{ date: '2025-06-30', status: 'MISSING', bar: null }],
+    } });
+    renderPage(api, { activeTab: 'data' });
+    fireEvent.click(await screen.findByRole('button', { name: /日线行情/ }));
+    const panel = within(screen.getByRole('region', { name: '日线明细' }));
+    for (const name of ['起始日期', '截止日期']) {
+      fireEvent.change(panel.getByLabelText(name), { target: { value: '2025-06-30' } });
+    }
+    const picker = panel.getByRole('combobox');
+    fireEvent.change(picker, { target: { value: '000001' } });
+    fireEvent.keyDown(picker, { key: 'Enter' });
+    expect(await panel.findByText(/未找到这只股票/)).toBeTruthy();
+    fireEvent.click(panel.getByRole('button', { name: '查询日线' }));
+    expect(await panel.findByRole('table')).toBeTruthy();
+    expect(api.getStockDailyRecords).toHaveBeenCalledTimes(2);
+    fireEvent.change(picker, { target: { value: '浦发' } });
+    expect(panel.queryByRole('table')).toBeNull();
+    expect(api.getStockDailyRecords).toHaveBeenCalledTimes(2);
   });
 
   it('displays data coverage in percentage points', async () => {

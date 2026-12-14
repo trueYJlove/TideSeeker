@@ -348,6 +348,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/stocks/{ts_code}/daily-records": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Stock Daily Records */
+        get: operations["getStockDailyRecords"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/stocks/{ts_code}/bars": {
         parameters: {
             query?: never;
@@ -816,6 +833,37 @@ export interface components {
             coverage_pct: number;
         } & {
             [key: string]: unknown;
+        };
+        /** DailyRecord */
+        DailyRecord: {
+            /**
+             * Date
+             * Format: date
+             */
+            date: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "RECORDED" | "SUSPENSION_FLAG" | "MISSING" | "NON_TRADING" | "CALENDAR_UNKNOWN" | "NOT_LISTED" | "DELISTED" | "LISTING_UNKNOWN" | "PENDING";
+            bar: components["schemas"]["DailyRecordValues"] | null;
+        };
+        /** DailyRecordValues */
+        DailyRecordValues: {
+            /** Open */
+            open: number | null;
+            /** High */
+            high: number | null;
+            /** Low */
+            low: number | null;
+            /** Close */
+            close: number | null;
+            /** Volume */
+            volume: number | null;
+            /** Amount */
+            amount: number | null;
+            /** Total Mv */
+            total_mv: number | null;
         };
         /** DataCoverageResponse */
         DataCoverageResponse: {
@@ -1578,6 +1626,15 @@ export interface components {
             adjust_mode: "qfq" | "hfq" | "none";
             /** Items */
             items: components["schemas"]["StockBarItem"][];
+        };
+        /** StockDailyRecordsResponse */
+        StockDailyRecordsResponse: {
+            /** Ts Code */
+            ts_code: string;
+            /** Name */
+            name: string | null;
+            /** Items */
+            items: components["schemas"]["DailyRecord"][];
         };
         /** StockDirectoryItem */
         StockDirectoryItem: {
@@ -4064,6 +4121,94 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StockDirectoryResponse"];
+                };
+            };
+            /** @description Invalid argument */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden request */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getStockDailyRecords: {
+        parameters: {
+            query: {
+                start: string;
+                end: string;
+            };
+            header?: never;
+            path: {
+                ts_code: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StockDailyRecordsResponse"];
                 };
             };
             /** @description Invalid argument */

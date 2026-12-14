@@ -9,6 +9,7 @@ import { StockPicker } from '../../components/StockPicker';
 import { STOCK_CODE, stockQuery } from '../../lib/stock-search';
 import { ErrorBanner } from '../../components/ErrorBanner';
 import { useConfirmation } from '../../components/ConfirmationDialog';
+import { DailyRecords } from './DailyRecords';
 import { SyncHistory } from './SyncHistory';
 import { SyncForm } from '../../components/SyncForm';
 import { regimeLabel } from '../../components/RegimeBadge';
@@ -95,6 +96,7 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
   const { engine, syncBlocked } = useJobStore();
   const ready = engine.status === 'READY';
   const queryClient = useQueryClient();
+  const [dailyOpen, setDailyOpen] = useState(false);
   const [filterInput, setFilterInput] = useState('');
   const [tsCodeFilter, setTsCodeFilter] = useState('');
   const [status, setStatus] = useState<TradeStatus>('ALL');
@@ -364,12 +366,21 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
             {coverageQuery.isLoading && ready ? <div className="mt-4 flex min-h-24 items-center justify-center text-sm text-muted">读取本地数据覆盖…</div> : coverage ? (
               <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
                 <CoverageTile label="交易日历" value={`${formatNullableNumber(coverage.calendar.trading_sessions, 0)} 个交易日`} detail={formatDateRange({ start: coverage.calendar.start, end: coverage.calendar.end })} />
-                <CoverageTile label="日线行情" value={`${formatNullableNumber(coverage.daily_bars.valid_stock_count, 0)} 只标的`} detail={`${formatDateRange({ start: coverage.daily_bars.start, end: coverage.daily_bars.end })} · 覆盖 ${formatCoveragePercent(coverage.daily_bars.coverage_pct)}`} />
+                <button type="button" aria-expanded={dailyOpen} aria-controls={dailyOpen ? 'daily-records' : undefined}
+                  onClick={() => setDailyOpen((value) => !value)}
+                  className={`rounded-xl border p-4 text-left transition-colors hover:border-tide ${dailyOpen ? 'border-tide bg-tide-soft' : 'border-line bg-panel'}`}>
+                  <span className="flex flex-wrap justify-between gap-1 text-xs font-medium text-muted">
+                    日线行情<span className="text-tide-ink">{dailyOpen ? '收起明细' : '查看明细'}</span>
+                  </span>
+                  <span className="mt-2 block text-sm font-semibold text-ink">{formatNullableNumber(coverage.daily_bars.valid_stock_count, 0)} 只标的</span>
+                  <span className="mt-1 block text-xs leading-5 text-muted">{formatDateRange(coverage.daily_bars)} · 覆盖 {formatCoveragePercent(coverage.daily_bars.coverage_pct)}</span>
+                </button>
                 <CoverageTile label="指数行情" value={`${Object.keys(coverage.index_daily).length} 个指数`} detail={`${formatNullableNumber(Object.values(coverage.index_daily).reduce((sum, item) => sum + item.covered_sessions, 0), 0)} 个已覆盖交易日`} />
                 <CoverageTile label="估值日线" value={`${formatNullableNumber(coverage.valuation_daily.covered_sessions, 0)} 个交易日`} detail={`覆盖 ${formatCoveragePercent(coverage.valuation_daily.coverage_pct)}`} />
                 <CoverageTile label="财报 PIT" value={`${formatNullableNumber(coverage.financial_pit.covered_sessions, 0)} 个交易日`} detail={`${coverage.financial_pit.pit_mode ?? '暂无 PIT 模式'} · 覆盖 ${formatCoveragePercent(coverage.financial_pit.coverage_pct)}`} />
               </div>
             ) : !ready ? <div className="mt-4 rounded-xl border border-dashed border-line bg-surface p-5 text-sm text-muted">引擎连接后将显示行情、日历、指数与估值覆盖情况。</div> : <div className="mt-4 rounded-xl border border-dashed border-line bg-surface p-5 text-sm text-muted">本地暂无覆盖数据。选择数据源和区间后，可在下方发起首次同步。</div>}
+            {dailyOpen && coverage && <DailyRecords bounds={coverage.daily_bars} ready={ready} />}
             {coverage && coverage.daily_bars.valid_stock_count === 0 && coverage.calendar.trading_sessions === 0 && <p className="mt-3 rounded-lg bg-tide-soft/60 px-3 py-2 text-xs text-ink" role="status">本机工作区尚无行情数据；可从“增量同步”开始建立本地数据。</p>}
             {coverage?.warnings.length ? (
               <ul className="mt-4 space-y-2">

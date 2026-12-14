@@ -43,14 +43,14 @@ function assertConcreteResponses(document) {
     'getBacktestDetail', 'getBacktestNav', 'getBacktestQuantiles', 'listBacktestTrades',
     'listDataSyncRuns', 'getDataSyncRun', 'listJournalTrades', 'createJournalTrade',
     'updateJournalTrade', 'deleteJournalTrade', 'updateScreeningCandidate',
-    'listStockDirectory', 'getStockBars', 'getStockAttribution', 'getStrategyDetail', 'validateStrategy',
+    'listStockDirectory', 'getStockDailyRecords', 'getStockBars', 'getStockAttribution', 'getStrategyDetail', 'validateStrategy',
     'createStrategy', 'updateStrategy',
   ];
   const closedOperations = new Set([
     'setStrategyArchive', 'setBacktestArchive', 'deleteStrategy', 'deleteBacktest', 'deleteDataSyncRun',
     'listDataSyncRuns', 'getDataSyncRun', 'listJournalTrades', 'createJournalTrade',
     'updateJournalTrade', 'deleteJournalTrade', 'updateScreeningCandidate',
-    'listStockDirectory', 'getStockBars', 'getStockAttribution', 'getStrategyDetail', 'validateStrategy',
+    'listStockDirectory', 'getStockDailyRecords', 'getStockBars', 'getStockAttribution', 'getStrategyDetail', 'validateStrategy',
     'createStrategy', 'updateStrategy',
   ]);
   const createdOperations = new Set(['createJournalTrade', 'createStrategy']);

@@ -6,6 +6,7 @@ type JsonResponse<Op, Code extends number> = Op extends { responses: infer Respo
     ? Responses[Code] extends { content: { 'application/json': infer Body } } ? Body : never
     : never
   : never;
+type StockDailyRecords = Operation<'/api/v1/stocks/{ts_code}/daily-records', 'get'>;
 type DeleteBacktest = Operation<'/api/v1/backtests/{run_id}', 'delete'>;
 type DeleteStrategy = Operation<'/api/v1/strategies/{strategy_id}', 'delete'>;
 type DeleteDataSyncRun = Operation<'/api/v1/data/sync-runs/{run_id}', 'delete'>;
@@ -76,6 +77,9 @@ export interface ApiMethods {
   deleteJournalTrade(tradeId: PathParams<Operation<'/api/v1/journal/trades/{trade_id}', 'delete'>>['trade_id']): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/journal/trades/{trade_id}', 'delete'>>>>;
   updateScreeningCandidate(snapshotId: PathParams<Operation<'/api/v1/screening/snapshots/{snapshot_id}/candidates/{ts_code}', 'patch'>>['snapshot_id'], tsCode: PathParams<Operation<'/api/v1/screening/snapshots/{snapshot_id}/candidates/{ts_code}', 'patch'>>['ts_code'], body: JsonRequest<Operation<'/api/v1/screening/snapshots/{snapshot_id}/candidates/{ts_code}', 'patch'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/screening/snapshots/{snapshot_id}/candidates/{ts_code}', 'patch'>>>>;
   listStockDirectory(): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/stocks/directory', 'get'>>>>;
+  getStockDailyRecords(
+    tsCode: PathParams<StockDailyRecords>['ts_code'], query: QueryParams<StockDailyRecords>,
+  ): Promise<ApiResult<SuccessResponse<StockDailyRecords>>>;
   getStockBars(tsCode: PathParams<Operation<'/api/v1/stocks/{ts_code}/bars', 'get'>>['ts_code'], query?: QueryParams<Operation<'/api/v1/stocks/{ts_code}/bars', 'get'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/stocks/{ts_code}/bars', 'get'>>>>;
   getStockAttribution(tsCode: PathParams<Operation<'/api/v1/stocks/{ts_code}/attribution', 'get'>>['ts_code'], query?: QueryParams<Operation<'/api/v1/stocks/{ts_code}/attribution', 'get'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/stocks/{ts_code}/attribution', 'get'>>>>;
   getStrategyDetail(strategyId: PathParams<Operation<'/api/v1/strategies/{strategy_id}', 'get'>>['strategy_id']): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/strategies/{strategy_id}', 'get'>>>>;

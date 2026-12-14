@@ -503,6 +503,31 @@ class StockDirectoryResponse(StrictResponseModel):
     items: list[StockDirectoryItem]
 
 
+class DailyRecordValues(StrictResponseModel):
+    open: float | None
+    high: float | None
+    low: float | None
+    close: float | None
+    volume: float | None
+    amount: float | None
+    total_mv: float | None
+
+
+class DailyRecord(StrictResponseModel):
+    date: date
+    status: Literal[
+        "RECORDED", "SUSPENSION_FLAG", "MISSING", "NON_TRADING", "CALENDAR_UNKNOWN",
+        "NOT_LISTED", "DELISTED", "LISTING_UNKNOWN", "PENDING",
+    ]
+    bar: DailyRecordValues | None
+
+
+class StockDailyRecordsResponse(StrictResponseModel):
+    ts_code: str
+    name: str | None
+    items: list[DailyRecord]
+
+
 class StockBarItem(StrictResponseModel):
     trade_date: date
     open: float | None

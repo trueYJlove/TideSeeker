@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, ArrowDownUp, BarChart3, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Play, RefreshCw, RotateCw, Search, Settings2, Table2, WalletCards } from 'lucide-react';
 import type { components } from '../../../shared/api-types';
 import type { ApiError } from '../../../shared/ipc-contract';
@@ -15,6 +15,7 @@ import { useTheme } from '../../lib/theme';
 import { DEFAULT_HISTORY_VIEW, type BacktestHistoryView, type StockContext } from '../../lib/navigation';
 import { ErrorBanner } from '../../components/ErrorBanner';
 import { useConfirmation } from '../../components/ConfirmationDialog';
+import { detailQuery, navQuery, quantilesQuery, tradesQuery } from './report-queries';
 import { buildNavChartOption, chartHasFiniteNav } from './chart-utils';
 
 type BacktestRequest = components['schemas']['BacktestRequest'];
@@ -160,11 +161,7 @@ function QuantilePanel({ runId, onArtifactMissing }: { runId: string; onArtifact
   const [scope, setScope] = useState<'ALL' | 'REGIME' | 'YEAR'>('ALL');
   const [segment, setSegment] = useState('');
   const [horizon, setHorizon] = useState<3 | 5 | 10 | 20>(5);
-  const query = useQuery({
-    queryKey: ['backtest', runId, 'quantiles', universe, scope, horizon],
-    queryFn: () => requireApiData(window.tideseeker.api.getBacktestQuantiles(runId, { universe, scope, horizon })),
-    retry: false,
-  });
+  const query = useQuery(quantilesQuery(runId, universe, scope, horizon));
   useEffect(() => {
     if (artifactMissing(query.error)) onArtifactMissing();
   }, [onArtifactMissing, query.error]);
@@ -247,17 +244,7 @@ function TradesPanel({ runId, strategyId, onArtifactMissing, onOpenStock }: {
   const [side, setSide] = useState<'' | 'BUY' | 'SELL'>('');
   const [reason, setReason] = useState('');
   const [offset, setOffset] = useState(0);
-  const query = useQuery({
-    queryKey: ['backtest', runId, 'trades', code, side, reason, offset],
-    queryFn: () => requireApiData(window.tideseeker.api.listBacktestTrades(runId, {
-      limit: PAGE_SIZE,
-      offset,
-      ...(code ? { ts_code: code } : {}),
-      ...(side ? { side } : {}),
-      ...(reason ? { reason } : {}),
-    })),
-    retry: false,
-  });
+  const query = useQuery(tradesQuery(runId, PAGE_SIZE, code, side, reason, offset));
   useEffect(() => {
     if (artifactMissing(query.error)) onArtifactMissing();
   }, [onArtifactMissing, query.error]);
@@ -344,6 +331,7 @@ export function BacktestLabPage({
   const { confirmation, requestConfirmation } = useConfirmation();
   const [checked, setChecked] = useState<RunSummary[]>([]);
   const [moving, setMoving] = useState(false);
+  const [departing, setDeparting] = useState<{ id: string; purged: boolean } | null>(null);
   const [moveError, setMoveError] = useState<ApiError | null>(null);
   const [moveStatus, setMoveStatus] = useState('');
   const [localSelectedRunId, setLocalSelectedRunId] = useState<string | null>(null);
@@ -394,7 +382,28 @@ export function BacktestLabPage({
     retry: false,
   });
   const runs = history.data?.items ?? EMPTY_RUNS;
+  const switching = departing?.id === selectedRunId;
   const selectedSummary = runs.find((item) => item.run_id === selectedRunId);
+  // Keep the old report mounted but inert while its replacement loads. A null
+  // selection or a short loading card would clamp the outer scroll container.
+  const nextId = ready && switching && !moving && !history.isFetching && !history.isError
+    ? runs.find((run) => run.run_id !== departing.id)?.run_id : undefined;
+  const replacement = nextId ? [
+    detailQuery(nextId), navQuery(nextId, benchmark),
+    quantilesQuery(nextId), tradesQuery(nextId, PAGE_SIZE),
+  ] : [];
+  const pendingReport = useQueries({ queries: replacement }).some((query) => query.isLoading);
+
+  // Removing an observed query immediately would make it request the deleted
+  // files again. Release the cache only after the report detaches (or we leave).
+  useEffect(() => () => {
+    if (departing?.purged) queryClient.removeQueries({ queryKey: ['backtest', departing.id] });
+  }, [departing, queryClient]);
+
+  useEffect(() => {
+    if (departing && !switching) setDeparting(null);
+  }, [departing, switching]);
+
   // Previewing a run never implies consent to remove it, even on an auto-selected page.
   const checkable = runs.filter((run) => archived && run.archived_at);
   const checkedRuns = checkable.filter((run) => checked.some((item) =>
@@ -410,17 +419,23 @@ export function BacktestLabPage({
   };
 
   useEffect(() => {
-    if (!history.data || history.isFetching || history.isError || moving) return;
+    if (history.isFetching || moving) return;
+    if (!ready || !history.data || history.isError) {
+      if (switching && (!ready || history.isError)) setSelectedRunId(null);
+      return;
+    }
     // A removal or a different window can eliminate the last page.
     const last = Math.max(0, Math.ceil(history.data.total / PAGE_SIZE) - 1) * PAGE_SIZE;
     if (historyOffset > last) {
       setChecked([]);
       setHistoryView({ filter: historyStrategy, offset: last, archived });
-      setSelectedRunId(null);
+      if (!switching) setSelectedRunId(null);
+    } else if (switching) {
+      if (!pendingReport) setSelectedRunId(nextId ?? null);
     } else if (!selectedSummary && (selectedRunId || runs[0])) {
       setSelectedRunId(runs[0]?.run_id ?? null);
     }
-  }, [history.data, history.isFetching, history.isError, historyOffset, moving, runs, selectedRunId, selectedSummary, setSelectedRunId, setHistoryView, historyStrategy, archived]);
+  }, [ready, history.data, history.isFetching, history.isError, historyOffset, moving, switching, pendingReport, nextId, runs, selectedRunId, selectedSummary, setSelectedRunId, setHistoryView, historyStrategy, archived]);
 
   const moveRun = async (run: RunSummary) => {
     if (moving || !ready || history.isFetching) return;
@@ -432,8 +447,7 @@ export function BacktestLabPage({
         archived: !archived, expected_revision: run.record_revision ?? 0,
       }));
       setChecked([]);
-      setSelectedRunId(null);
-      setArtifactMissingRunId(null);
+      setDeparting({ id: run.run_id, purged: false });
       setMoveStatus(archived ? '已恢复到历史运行。' : '已移入回收站，回测文件仍保留。');
     } catch (error) {
       setMoveError(archiveError(error));
@@ -467,11 +481,8 @@ export function BacktestLabPage({
           expected_revision: run.record_revision ?? 0,
         }));
         removed++;
-        queryClient.removeQueries({ queryKey: ['backtest', run.run_id] });
-        if (run.run_id === selectedRunId) {
-          setSelectedRunId(null);
-          setArtifactMissingRunId(null);
-        }
+        if (run.run_id === selectedRunId) setDeparting({ id: run.run_id, purged: true });
+        else queryClient.removeQueries({ queryKey: ['backtest', run.run_id] });
       }
       setMoveStatus(`已永久删除 ${removed} 条回测记录。`);
     } catch (error) {
@@ -514,18 +525,9 @@ export function BacktestLabPage({
     }
   }, [activeJob, queryClient, setSelectedRunId, setHistoryView]);
 
-  const detail = useQuery({
-    queryKey: ['backtest', selectedRunId, 'detail'],
-    queryFn: () => requireApiData(window.tideseeker.api.getBacktestDetail(selectedRunId ?? '')),
-    enabled: ready && Boolean(selectedRunId),
-    retry: false,
-  });
-  const nav = useQuery({
-    queryKey: ['backtest', selectedRunId, 'nav', benchmark],
-    queryFn: () => requireApiData(window.tideseeker.api.getBacktestNav(selectedRunId ?? '', { benchmark, downsample: 1000 })),
-    enabled: ready && Boolean(selectedRunId),
-    retry: false,
-  });
+  const showReport = ready && Boolean(selectedRunId) && !switching;
+  const detail = useQuery({ ...detailQuery(selectedRunId ?? ''), enabled: showReport });
+  const nav = useQuery({ ...navQuery(selectedRunId ?? '', benchmark), enabled: showReport });
   const navItems = nav.data?.items ?? EMPTY_NAV;
   const navOption = useMemo(() => buildNavChartOption(navItems, resolved), [navItems, resolved]);
   const navRef = useECharts(navOption);
@@ -591,7 +593,9 @@ export function BacktestLabPage({
   const pageErrors = !currentArtifactMissing ? detailError ?? navError : null;
 
   return (
-    <div>
+    // History notices and report rows can resize independently. Neither
+    // column should become the browser's scroll anchor for the other.
+    <div className="[overflow-anchor:none]">
       {confirmation}
       <div className="mb-5 flex flex-wrap items-baseline gap-x-4 gap-y-2">
         <h1 className="page-title">风格回测实验室</h1>
@@ -633,14 +637,16 @@ export function BacktestLabPage({
                 <button className={`segmented-btn ${!archived ? 'segmented-btn-active' : ''}`} type="button" aria-pressed={!archived} disabled={moving} onClick={() => changeHistory(0, historyStrategy, false)}>历史</button>
                 <button className={`segmented-btn ${archived ? 'segmented-btn-active' : ''}`} type="button" aria-pressed={archived} disabled={moving} onClick={() => changeHistory(0, historyStrategy, true)}>回收站</button>
               </div>
-              {selectedSummary && !checkedRuns.length && (
+              {selectedSummary && !switching && !checkedRuns.length && (
                 <button className="button-secondary button-sm" type="button" onClick={() => requestMove(selectedSummary)}
                   disabled={!ready || moving || history.isFetching || history.isError}>
                   {archived ? '恢复当前' : '移入回收站'}
                 </button>
               )}
             </div>
-            {moveStatus && <p className="mt-2 text-xs leading-5 text-tide-ink" role="status">{moveStatus}</p>}
+            {(switching || moveStatus) && <p className="mt-2 text-xs leading-5 text-tide-ink" role="status">
+              {switching ? '正在更新列表与报告，暂时显示上次预览…' : moveStatus}
+            </p>}
             {moveError && <ErrorBanner error={moveError} onDismiss={() => setMoveError(null)} />}
             <label className="field-label mt-3">策略筛选
               <select className="field-input !min-h-9" disabled={moving} value={historyStrategy}
@@ -660,7 +666,7 @@ export function BacktestLabPage({
                       全选本页
                     </label>
                     <button type="button" className="button-secondary button-sm !text-rise"
-                      disabled={!ready || history.isFetching || !checkedRuns.length} onClick={requestPurge}>
+                      disabled={!ready || switching || history.isFetching || !checkedRuns.length} onClick={requestPurge}>
                       永久删除（{checkedRuns.length}）
                     </button>
                   </div>
@@ -683,7 +689,7 @@ export function BacktestLabPage({
           </section>
         </aside>
 
-        <section className="min-w-0 space-y-4" aria-label="回测诊断与可视化工作区">
+        <section className="min-w-0 space-y-4" aria-label="回测诊断与可视化工作区" aria-busy={switching} inert={switching}>
           {pageErrors && <ErrorBanner error={pageErrors} />}
           {currentArtifactMissing ? (
             <ArtifactMissingCard runId={selectedRunId} onBack={() => setSelectedRunId(null)} />
@@ -777,8 +783,9 @@ export function BacktestLabPage({
                 <details className="mt-4 border-t border-line pt-3"><summary className="cursor-pointer text-xs font-semibold text-tide">查看因子覆盖率明细</summary><CoverageTable audit={detail.data.audit} /></details>
               </section>
 
-              <QuantilePanel runId={detail.data.run_id} onArtifactMissing={onArtifactMissing} />
+              <QuantilePanel key={'quantiles:' + detail.data.run_id} runId={detail.data.run_id} onArtifactMissing={onArtifactMissing} />
               <TradesPanel
+                key={'trades:' + detail.data.run_id}
                 runId={detail.data.run_id}
                 strategyId={detail.data.strategy_id}
                 onArtifactMissing={onArtifactMissing}

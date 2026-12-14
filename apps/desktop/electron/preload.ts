@@ -40,6 +40,7 @@ const bridge: DesktopBridge = {
     deleteJournalTrade: (tradeId) => invokeApi('deleteJournalTrade', tradeId),
     updateScreeningCandidate: (snapshotId, tsCode, body) => invokeApi('updateScreeningCandidate', snapshotId, tsCode, body),
     listStockDirectory: () => invokeApi('listStockDirectory'),
+    getStockDailyRecords: (tsCode, query) => invokeApi('getStockDailyRecords', tsCode, query),
     getStockBars: (tsCode, query) => invokeApi('getStockBars', tsCode, query),
     getStockAttribution: (tsCode, query) => invokeApi('getStockAttribution', tsCode, query),
     getStrategyDetail: (strategyId) => invokeApi('getStrategyDetail', strategyId),

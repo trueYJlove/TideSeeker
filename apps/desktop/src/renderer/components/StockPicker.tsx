@@ -9,10 +9,11 @@ type Props = {
   onChange: (text: string) => void;
   onSelect: (code: string) => void;
   disabled: boolean;
+  queryLabel?: string;
   mode: 'detail' | 'filter' | 'entry';
 };
 
-export function StockPicker({ value, onChange, onSelect, disabled, mode }: Props) {
+export function StockPicker({ value, onChange, onSelect, disabled, mode, queryLabel = '查询个股' }: Props) {
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
@@ -174,7 +175,7 @@ export function StockPicker({ value, onChange, onSelect, disabled, mode }: Props
       {mode === 'detail' && (
         <button className="button-primary" type="button" disabled={disabled || !query || composing}
           onMouseDown={(event) => event.preventDefault()} onClick={confirm}>
-          <Search size={15} aria-hidden="true" />查询个股
+          <Search size={15} aria-hidden="true" />{queryLabel}
         </button>
       )}
     </>

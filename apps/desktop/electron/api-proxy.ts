@@ -67,6 +67,10 @@ function isPositiveInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
 }
 
+function isIsoDay(value: unknown): value is string {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
+}
+
 function isRunId(value: unknown): value is string {
   return typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
 }
@@ -225,6 +229,12 @@ export function createApiProxy(
       ? apiRequest(engine, fetcher, 'PATCH', `/api/v1/screening/snapshots/${snapshotId}/candidates/${encodeURIComponent(tsCode)}`, body)
       : Promise.resolve(invalidArgument()),
     listStockDirectory: () => apiRequest(engine, fetcher, 'GET', '/api/v1/stocks/directory'),
+    getStockDailyRecords: (tsCode, query) => isTsCode(tsCode)
+      && isIsoDay(query?.start) && isIsoDay(query?.end) && query.start <= query.end
+      ? apiRequest(engine, fetcher, 'GET', `/api/v1/stocks/${encodeURIComponent(tsCode)}/daily-records${queryString({
+        start: query.start, end: query.end,
+      })}`, undefined, 60_000)
+      : Promise.resolve(invalidArgument()),
     getStockBars: (tsCode, query) => isTsCode(tsCode)
       ? apiRequest(engine, fetcher, 'GET', `/api/v1/stocks/${encodeURIComponent(tsCode)}/bars${queryString(query)}`, undefined, 60_000)
       : Promise.resolve(invalidArgument()),

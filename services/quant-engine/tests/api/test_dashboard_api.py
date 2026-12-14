@@ -130,6 +130,7 @@ def test_dashboard_s1_endpoints_and_strict_errors(
         "updateScreeningCandidate",
         "listStockDirectory",
         "getStockBars",
+        "getStockDailyRecords",
         "getStockAttribution",
         "getStrategyDetail",
         "validateStrategy",
