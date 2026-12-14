@@ -1,6 +1,7 @@
 import type { EChartsOption } from 'echarts';
 import type { components } from '../../../shared/api-types';
 import { formatNullableNumber, formatRatePercent } from '../../../shared/formatters';
+import { regimeLabel } from '../../../shared/labels';
 import { buildRegimeSegments, escapeHtml, getChartPalette } from '../../lib/chart-theme';
 import type { RegimeSegment, RegimeName } from '../../lib/chart-theme';
 import type { ResolvedTheme } from '../../lib/theme';
@@ -44,8 +45,15 @@ function value(value: number | null | undefined, asPercent = false): string {
   return asPercent ? formatRatePercent(value, 6) : formatNullableNumber(value, 6);
 }
 
+export function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
 export function buildNavChartOption(items: NavPoint[], theme: ResolvedTheme = 'light'): EChartsOption {
   const palette = getChartPalette(theme);
+  const animate = !prefersReducedMotion();
   const dates = items.map((point) => point.trade_date);
   const navValues = finiteValues(items.map((point) => point.nav));
   const benchmarkValues = finiteValues(items.map((point) => point.benchmark_nav));
@@ -58,11 +66,15 @@ export function buildNavChartOption(items: NavPoint[], theme: ResolvedTheme = 'l
   const tickLabel = { color: palette.axisLabel, hideOverlap: true, showMinLabel: false, showMaxLabel: false };
 
   return {
-    animation: false,
+    animation: animate,
+    animationDuration: 260,
+    animationEasing: 'cubicOut',
+    animationDurationUpdate: 300,
+    animationEasingUpdate: 'cubicOut',
     color: [palette.accent, palette.benchmark, palette.fall],
     grid: [
-      { left: 80, right: 38, top: 28, height: '48%' },
-      { left: 80, right: 38, top: '69%', bottom: 35 },
+      { left: 66, right: 22, top: 20, height: '49%' },
+      { left: 66, right: 22, top: '68%', bottom: 32 },
     ],
     axisPointer: { link: [{ xAxisIndex: [0, 1] }] },
     tooltip: {
@@ -82,7 +94,7 @@ export function buildNavChartOption(items: NavPoint[], theme: ResolvedTheme = 'l
           const name = String(item.seriesName ?? '');
           return `${escapeHtml(name)}：${numeric === null ? '—' : value(numeric, name.includes('回撤'))}`;
         });
-        const regime = point.signal_regime ?? '暂无状态';
+        const regime = point.signal_regime ? regimeLabel(point.signal_regime) : '暂无状态';
         return [
           `执行日：${escapeHtml(point.trade_date)}`,
           `信号日：${escapeHtml(point.signal_date ?? '—')}`,
@@ -101,6 +113,7 @@ export function buildNavChartOption(items: NavPoint[], theme: ResolvedTheme = 'l
     ],
     series: [
       {
+        id: 'strategy-nav',
         name: '策略净值', type: 'line', xAxisIndex: 0, yAxisIndex: 0,
         data: items.map((point) => Number.isFinite(point.nav) ? point.nav : null),
         showSymbol: items.length === 1, symbolSize: 7, connectNulls: false,
@@ -108,12 +121,14 @@ export function buildNavChartOption(items: NavPoint[], theme: ResolvedTheme = 'l
         markArea: { silent: true, data: areas },
       },
       {
+        id: 'benchmark-nav',
         name: '基准净值', type: 'line', xAxisIndex: 0, yAxisIndex: 0,
         data: items.map((point) => Number.isFinite(point.benchmark_nav) ? point.benchmark_nav : null),
         showSymbol: items.length === 1, symbolSize: 6, connectNulls: false,
         lineStyle: { width: 1.6, type: 'dashed' },
       },
       {
+        id: 'drawdown',
         name: '回撤', type: 'line', xAxisIndex: 1, yAxisIndex: 1,
         data: items.map((point) => Number.isFinite(point.drawdown) ? point.drawdown : null),
         showSymbol: items.length === 1, symbolSize: 6, connectNulls: false,

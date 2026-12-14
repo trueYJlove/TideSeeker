@@ -131,9 +131,9 @@ export function DailyRecords({ bounds, ready }: {
   }
 
   return (
-    <section id="daily-records" aria-label="日线明细" className="mt-4 space-y-3 border-t border-line pt-4">
+    <section id="daily-records" aria-label="日线明细" className="mt-4 space-y-3 pt-4">
       <div className="flex flex-wrap items-baseline gap-2">
-        <h3 className="text-sm font-semibold text-ink">日线明细</h3>
+        <h3 className="text-base font-semibold text-ink">日线明细</h3>
         <p className="text-xs text-muted">按自然日倒序查看本地记录，价格不复权。查询不会发起同步。</p>
       </div>
       <div className="flex flex-wrap items-end gap-3">

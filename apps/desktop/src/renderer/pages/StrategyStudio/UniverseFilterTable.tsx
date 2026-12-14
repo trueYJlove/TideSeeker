@@ -36,10 +36,10 @@ export function UniverseFilterTable({
   }));
 
   return (
-    <section className="overflow-hidden rounded-2xl border border-line bg-panel shadow-card" aria-labelledby="universe-title">
+    <section className="panel-surface overflow-hidden" aria-labelledby="universe-title">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-surface/40 px-4 py-3">
         <div>
-          <h3 className="text-sm font-semibold text-ink" id="universe-title">
+          <h3 className="text-base font-semibold text-ink" id="universe-title">
             股票池过滤
           </h3>
           <p className="mt-0.5 text-xs text-muted">可用字段、运算符、单位与板块选项由本地引擎提供。</p>
@@ -81,7 +81,7 @@ export function UniverseFilterTable({
         <div className="px-4 py-8 text-center text-xs text-muted">尚未设置股票池过滤条件。</div>
       ) : (
         <div>
-          <div className="hidden grid-cols-[minmax(150px,1fr)_130px_minmax(180px,1.4fr)_34px] items-center gap-2.5 border-b border-line bg-surface/60 px-4 py-2 text-[11px] font-semibold text-muted lg:grid">
+          <div className="hidden grid-cols-[minmax(150px,1fr)_130px_minmax(180px,1.4fr)_34px] items-center gap-2.5 border-b border-line bg-surface/60 px-4 py-2 text-xs font-semibold text-muted lg:grid">
             <span>字段</span>
             <span>运算符</span>
             <span>值</span>
@@ -214,7 +214,7 @@ export function UniverseFilterTable({
                         />
                       )}
                       {unit && (
-                        <span className="shrink-0 rounded bg-surface px-1.5 py-0.5 font-mono text-[11px] text-muted">
+                        <span className="shrink-0 font-mono text-xs text-muted">
                           {unit}
                         </span>
                       )}
@@ -236,7 +236,7 @@ export function UniverseFilterTable({
                     </button>
                   </div>
                   {filter.field === 'industry_l1' && (
-                    <p className="mt-1.5 text-[11px] leading-4 text-muted">
+                    <p className="mt-1.5 text-xs leading-4 text-muted">
                       行业分类基于当前最新参考表，长周期历史回测可能存在轻微行业归属偏移。
                     </p>
                   )}

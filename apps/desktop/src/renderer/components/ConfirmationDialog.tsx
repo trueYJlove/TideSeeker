@@ -59,7 +59,7 @@ function ConfirmationDialog({
       aria-labelledby={id}
       aria-describedby={id + '-description'}
       aria-busy={busy}
-      className="m-auto max-h-[90vh] w-[min(28rem,90vw)] overflow-y-auto rounded-2xl border border-line bg-panel p-6 text-ink shadow-panel backdrop:bg-black/45"
+      className="m-auto max-h-[90vh] w-[min(28rem,90vw)] overflow-y-auto rounded-xl border border-line bg-panel p-6 text-ink shadow-panel backdrop:bg-black/45"
       onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}
       onKeyDown={(event) => {
         if (event.key !== 'Tab') return;

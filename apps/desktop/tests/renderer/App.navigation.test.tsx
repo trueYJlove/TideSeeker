@@ -133,7 +133,10 @@ function renderApp(api = defaultApi()) {
   return { ...render(<QueryClientProvider client={client}><App /></QueryClientProvider>), api, client };
 }
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+  window.localStorage.clear();
+  vi.clearAllMocks();
+});
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('App navigation', () => {
@@ -283,6 +286,28 @@ describe('App navigation', () => {
     await waitFor(() => expect(api.updateScreeningCandidate).toHaveBeenCalledWith(42, '600001.SH', { user_action: 'WATCH', user_note: '行内跟踪' }));
     await waitFor(() => expect(client.getQueryState(['stock-attribution', '600001.SH', 42])?.isInvalidated).toBe(true));
     expect(api.getScreeningSnapshot).toHaveBeenCalledWith(42);
+  });
+
+  it('toggles the sidebar between expanded and slim rail when clicking the top-left logo', async () => {
+    renderApp();
+    const collapseButton = screen.getByRole('button', { name: '收起侧边栏' });
+    const aside = collapseButton.closest('aside');
+    expect(aside?.getAttribute('data-collapsed')).toBe('false');
+    expect(collapseButton.getAttribute('aria-expanded')).toBe('true');
+
+    fireEvent.click(collapseButton);
+    const expandButton = screen.getByRole('button', { name: '展开侧边栏' });
+    expect(aside?.getAttribute('data-collapsed')).toBe('true');
+    expect(expandButton.getAttribute('aria-expanded')).toBe('false');
+    expect(window.localStorage.getItem('tideseeker.sidebarCollapsed')).toBe('true');
+
+    // All navigation items remain accessible in the collapsed icon rail.
+    fireEvent.click(screen.getByRole('button', { name: '今日决策看板' }));
+    expect(await screen.findByRole('button', { name: '生成候选清单' })).toBeTruthy();
+
+    fireEvent.click(expandButton);
+    expect(aside?.getAttribute('data-collapsed')).toBe('false');
+    expect(window.localStorage.getItem('tideseeker.sidebarCollapsed')).toBe('false');
   });
 
   it('uses the trade signal date as a one-time journal draft when crossing pages', async () => {

@@ -3,9 +3,13 @@ import * as echarts from 'echarts';
 import type { ECharts, EChartsOption } from 'echarts';
 
 /** Owns one ECharts instance and its resize/listener lifecycle. */
-export function useECharts(option: EChartsOption | null): React.RefCallback<HTMLDivElement> {
+export function useECharts(
+  option: EChartsOption | null,
+  options?: { merge?: boolean },
+): React.RefCallback<HTMLDivElement> {
   const [element, setElement] = useState<HTMLDivElement | null>(null);
   const chartRef = useRef<ECharts | null>(null);
+  const merge = options?.merge ?? false;
   const elementRef = useCallback((node: HTMLDivElement | null) => setElement(node), []);
 
   useEffect(() => {
@@ -43,8 +47,12 @@ export function useECharts(option: EChartsOption | null): React.RefCallback<HTML
       chartRef.current.clear();
       return;
     }
-    chartRef.current.setOption(option, { notMerge: true, lazyUpdate: true });
-  }, [element, option]);
+    if (merge) {
+      chartRef.current.setOption(option, { notMerge: false, replaceMerge: ['series'], lazyUpdate: true });
+    } else {
+      chartRef.current.setOption(option, { notMerge: true, lazyUpdate: true });
+    }
+  }, [element, merge, option]);
 
   return elementRef;
 }

@@ -3,6 +3,13 @@ import type { Config } from 'tailwindcss';
 export default {
   content: ['./src/renderer/index.html', './src/renderer/**/*.{ts,tsx}'],
   theme: {
+    fontSize: {
+      xs: ['0.8125rem', { lineHeight: '1.45' }],
+      sm: ['0.875rem', { lineHeight: '1.5' }],
+      base: ['0.9375rem', { lineHeight: '1.35' }],
+      lg: ['1.25rem', { lineHeight: '1.2' }],
+      xl: ['1.25rem', { lineHeight: '1.2' }],
+    },
     extend: {
       fontFamily: {
         sans: ['"Inter"', '"Noto Sans SC"', '"PingFang SC"', '"Microsoft YaHei UI"', '"Segoe UI"', 'system-ui', 'sans-serif'],
@@ -30,6 +37,11 @@ export default {
         'fall-soft': 'var(--ts-fall-soft)',
         warning: 'rgb(var(--ts-warning) / <alpha-value>)',
         'warning-soft': 'var(--ts-warning-soft)',
+        'regime-bull-large': 'rgb(var(--ts-regime-bull-large) / <alpha-value>)',
+        'regime-bull-small': 'rgb(var(--ts-regime-bull-small) / <alpha-value>)',
+        'regime-osc-large': 'rgb(var(--ts-regime-osc-large) / <alpha-value>)',
+        'regime-osc-small': 'rgb(var(--ts-regime-osc-small) / <alpha-value>)',
+        'regime-bear': 'rgb(var(--ts-regime-bear) / <alpha-value>)',
       },
       boxShadow: {
         card: 'var(--ts-shadow-card)',

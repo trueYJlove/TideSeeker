@@ -27,7 +27,7 @@ export function FormDialog({
 
   return (
     <dialog ref={ref} aria-modal="true" aria-labelledby={titleId} aria-busy={busy}
-      className={`m-auto max-h-[92vh] w-[calc(100%-3rem)] overflow-y-auto rounded-2xl border border-line bg-panel p-6 text-ink shadow-panel backdrop:bg-black/45 backdrop:backdrop-blur-[2px] ${wide ? 'max-w-2xl' : 'max-w-xl'}`}
+      className={`m-auto max-h-[92vh] w-[calc(100%-3rem)] overflow-y-auto rounded-xl border border-line bg-panel p-6 text-ink shadow-panel backdrop:bg-black/45 backdrop:backdrop-blur-[2px] ${wide ? 'max-w-2xl' : 'max-w-xl'}`}
       onCancel={(event) => { event.preventDefault(); if (!busy) onDismiss(); }}
       onKeyDown={(event) => {
         if (event.key !== 'Tab') return;

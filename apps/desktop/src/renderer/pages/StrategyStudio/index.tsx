@@ -61,8 +61,8 @@ function StrategyListItem({
   return (
     <button
       className={
-        'w-full rounded-xl border px-2.5 py-2 text-left transition-colors ' +
-        (selected ? 'border-tide/30 bg-tide-soft/70' : 'border-transparent hover:border-line hover:bg-surface')
+        'run-row w-full flex-col px-3.5 py-2.5 text-left ' +
+        (selected ? 'run-row-selected' : '')
       }
       type="button"
       aria-current={selected ? 'true' : undefined}
@@ -75,9 +75,9 @@ function StrategyListItem({
         />
         <span className="min-w-0 flex-1 truncate text-xs font-semibold text-ink">{strategy.id}</span>
         {dirty && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning" title="有未保存草稿" aria-hidden="true" />}
-        {selected && <ChevronRight size={14} className="shrink-0 text-tide" aria-hidden="true" />}
+        {selected && <ChevronRight size={14} className="shrink-0 text-tide-ink" aria-hidden="true" />}
       </span>
-      <span className="mt-1 flex items-center gap-1.5 pl-3 text-[11px] text-muted">
+      <span className="mt-1 flex items-center gap-1.5 pl-3 text-xs text-muted">
         <span className="font-mono">v{strategy.version}</span>
         <span>·</span>
         <span className={strategy.is_builtin ? 'text-secondary' : 'text-tide-ink'}>
@@ -487,17 +487,9 @@ export function StrategyStudioPage({
 
   return (
     <div className="space-y-4">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-baseline gap-3">
-          <h1 className="page-title">策略工坊</h1>
-          <p className="text-xs text-muted">声明式定义五态路由、选股因子与股票池规则，由本地引擎校验。</p>
-        </div>
-        <span
-          className={'rounded-md px-2.5 py-1 text-xs font-medium ' + (ready ? 'bg-fall-soft text-fall' : 'bg-warning-soft text-warning')}
-          role="status"
-        >
-          {ready ? '本地引擎就绪' : '等待本地引擎'}
-        </span>
+      <header className="flex flex-wrap items-baseline gap-x-4 gap-y-2">
+        <h1 className="page-title">策略工坊</h1>
+        <p className="text-sm text-muted">声明式定义五态路由、选股因子与股票池规则，由本地引擎校验。</p>
       </header>
 
       {statusMessage && (
@@ -508,9 +500,9 @@ export function StrategyStudioPage({
       )}
 
       {!ready && (
-        <section className="rounded-2xl border border-line bg-panel px-6 py-5 text-center" role="status">
-          <h2 className="text-sm font-semibold text-ink">策略配置暂不可用</h2>
-          <p className="mt-2 text-xs text-muted">本地引擎就绪后，策略查询、校验和保存操作会自动开放。</p>
+        <section className="panel-surface px-6 py-5 text-center" role="status">
+          <h2 className="text-base font-semibold text-ink">策略配置暂不可用</h2>
+          <p className="mt-1.5 text-xs text-muted">本地引擎就绪后，策略查询、校验和保存操作会自动开放。</p>
         </section>
       )}
 
@@ -518,74 +510,76 @@ export function StrategyStudioPage({
 
       <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[clamp(232px,15vw,20rem)_minmax(0,1fr)]">
         <aside
-          className="min-w-0 rounded-2xl border border-line bg-panel p-3 shadow-card xl:sticky xl:top-4"
+          className="panel-surface min-w-0 overflow-hidden xl:sticky xl:top-4"
           aria-labelledby="strategy-list-title"
         >
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h2 className="text-xs font-semibold text-ink" id="strategy-list-title">
-                策略列表
-              </h2>
-              <p className="text-[11px] text-muted">{strategyItems.length} 条本地策略</p>
+          <div className="p-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-semibold text-ink" id="strategy-list-title">
+                  策略列表
+                </h2>
+                <p className="text-xs tabular-nums text-muted">{strategyItems.length} 条本地策略</p>
+              </div>
+              <button
+                className="button-primary button-sm"
+                type="button"
+                onClick={() => openCreateDialog(false)}
+                disabled={!ready || Boolean(busy)}
+              >
+                <Plus size={13} aria-hidden="true" />
+                新建策略
+              </button>
             </div>
-            <button
-              className="button-primary button-sm"
-              type="button"
-              onClick={() => openCreateDialog(false)}
-              disabled={!ready || Boolean(busy)}
-            >
-              <Plus size={13} aria-hidden="true" />
-              新建策略
+
+            <button className="mt-2.5 text-xs font-medium text-tide-ink hover:underline" type="button"
+              disabled={!ready || Boolean(busy)} aria-expanded={showArchive} onClick={() => setShowArchive((open) => !open)}>
+              {showArchive ? '收起已归档' : '查看已归档'}
             </button>
+            {showArchive && (
+              <section aria-label="已归档策略" className="mt-2 max-h-64 space-y-2 overflow-y-auto rounded-xl bg-surface p-2.5 text-xs">
+                {archive.isLoading ? '正在读取…' : archive.error ? <ErrorBanner error={displayApiError(archive.error)} />
+                  : !archive.data?.items.length ? '暂无已归档策略。' : archive.data.items.map((item) => (
+                    <div key={item.id} className="space-y-1.5 border-b border-line pb-2 last:border-0 last:pb-0">
+                      <p className="break-all">{item.id} · v{item.version}</p>
+                      {item.archived_at && !item.is_builtin && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button className="button-secondary button-sm" type="button" aria-label={`恢复策略 ${item.id}`}
+                            onClick={() => void changeStrategy(item, 'restore')} disabled={!ready || Boolean(busy) || hasDraft}>恢复</button>
+                          <button className="button-secondary button-sm !text-rise" type="button" aria-label={`永久删除策略 ${item.id}`}
+                            onClick={() => confirmStrategy(item, 'purge')} disabled={!ready || Boolean(busy) || hasDraft || archive.isFetching}>永久删除</button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+              </section>
+            )}
+            {archiveStatus && <p className="mt-2 break-all text-xs leading-5 text-tide-ink" role="status">{archiveStatus}</p>}
+            {archiveIssue && <div className="mt-2"><ErrorBanner error={archiveIssue} onDismiss={() => setArchiveIssue(null)} /></div>}
+
+            <label className="relative mt-2.5 block">
+              <span className="sr-only">搜索策略</span>
+              <Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted" aria-hidden="true" />
+              <input
+                className="field-input !min-h-8 !pl-8 text-xs"
+                aria-label="搜索策略"
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder="按策略 ID 搜索"
+                disabled={!ready}
+              />
+            </label>
           </div>
 
-          <button className="mt-2 text-xs font-medium text-tide-ink hover:underline" type="button"
-            disabled={!ready || Boolean(busy)} aria-expanded={showArchive} onClick={() => setShowArchive((open) => !open)}>
-            {showArchive ? '收起已归档' : '查看已归档'}
-          </button>
-          {showArchive && (
-            <section aria-label="已归档策略" className="mt-2 max-h-64 space-y-2 overflow-y-auto rounded-xl bg-surface p-2 text-xs">
-              {archive.isLoading ? '正在读取…' : archive.error ? <ErrorBanner error={displayApiError(archive.error)} />
-                : !archive.data?.items.length ? '暂无已归档策略。' : archive.data.items.map((item) => (
-                  <div key={item.id} className="space-y-1.5 border-b border-line pb-2 last:border-0 last:pb-0">
-                    <p className="break-all">{item.id} · v{item.version}</p>
-                    {item.archived_at && !item.is_builtin && (
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button className="button-secondary button-sm" type="button" aria-label={`恢复策略 ${item.id}`}
-                          onClick={() => void changeStrategy(item, 'restore')} disabled={!ready || Boolean(busy) || hasDraft}>恢复</button>
-                        <button className="button-secondary button-sm !text-rise" type="button" aria-label={`永久删除策略 ${item.id}`}
-                          onClick={() => confirmStrategy(item, 'purge')} disabled={!ready || Boolean(busy) || hasDraft || archive.isFetching}>永久删除</button>
-                      </div>
-                    )}
-                  </div>
-                ))}
-            </section>
-          )}
-          {archiveStatus && <p className="mt-2 break-all text-xs leading-5 text-tide-ink" role="status">{archiveStatus}</p>}
-          {archiveIssue && <ErrorBanner error={archiveIssue} onDismiss={() => setArchiveIssue(null)} />}
-
-          <label className="relative mt-2.5 block">
-            <span className="sr-only">搜索策略</span>
-            <Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted" aria-hidden="true" />
-            <input
-              className="field-input !min-h-8 !pl-8 text-xs"
-              aria-label="搜索策略"
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder="按策略 ID 搜索"
-              disabled={!ready}
-            />
-          </label>
-
           {listBusy ? (
-            <p className="px-2 py-8 text-center text-xs text-muted" role="status">
+            <p className="border-t border-line px-3 py-8 text-center text-xs text-muted" role="status">
               正在读取策略列表…
             </p>
           ) : strategyItems.length === 0 ? (
-            <div className="mt-3 rounded-xl border border-dashed border-line bg-surface px-3 py-6 text-center">
-              <ShieldCheck size={20} className="mx-auto text-tide" aria-hidden="true" />
+            <div className="border-t border-line bg-surface/50 px-4 py-6 text-center">
+              <ShieldCheck size={20} className="mx-auto text-tide-ink" aria-hidden="true" />
               <p className="mt-2 text-xs font-semibold text-ink">还没有本地策略</p>
-              <p className="mt-1 text-[11px] text-muted">创建策略时可从内置模板开始。</p>
+              <p className="mt-1 text-xs text-muted">创建策略时可从内置模板开始。</p>
               {strategies.error && (
                 <button className="button-secondary button-sm mt-2" type="button" onClick={() => void strategies.refetch()}>
                   重新读取
@@ -593,9 +587,9 @@ export function StrategyStudioPage({
               )}
             </div>
           ) : filteredStrategies.length === 0 ? (
-            <p className="px-2 py-6 text-center text-xs text-muted">没有匹配的策略。</p>
+            <p className="border-t border-line px-3 py-6 text-center text-xs text-muted">没有匹配的策略。</p>
           ) : (
-            <div className="mt-2.5 max-h-[calc(100vh-260px)] space-y-1 overflow-y-auto pr-0.5">
+            <div className="max-h-[calc(100vh-260px)] divide-y divide-line overflow-y-auto border-t border-line">
               {filteredStrategies.map((strategy) => (
                 <StrategyListItem
                   key={strategy.id}
@@ -611,12 +605,12 @@ export function StrategyStudioPage({
 
         <section className="min-w-0 space-y-3" aria-labelledby="strategy-workspace-title">
           {!selectedId ? (
-            <div className="rounded-2xl border border-dashed border-line bg-panel px-6 py-16 text-center">
+            <div className="panel-surface px-6 py-16 text-center">
               <h2 className="text-sm font-semibold text-ink">选择一条策略开始编辑</h2>
               <p className="mt-2 text-xs text-muted">也可以从左侧创建自定义策略。</p>
             </div>
           ) : detail.isLoading ? (
-            <div className="rounded-2xl border border-line bg-panel px-6 py-12 text-center text-sm text-muted" role="status">
+            <div className="panel-surface px-6 py-12 text-center text-sm text-muted" role="status">
               正在读取策略详情…
             </div>
           ) : detailError ? (
@@ -629,41 +623,34 @@ export function StrategyStudioPage({
           ) : currentDetail && metadata ? (
             <>
               <section
-                className="sticky top-0 z-20 rounded-2xl border border-line bg-panel/95 px-4 py-3 shadow-card backdrop-blur-sm"
+                className="panel-surface sticky top-0 z-20 px-5 pt-4 backdrop-blur-sm"
                 aria-labelledby="strategy-workspace-title"
               >
-                <div className="flex flex-wrap items-center justify-between gap-2.5">
-                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
                     <h2 className="break-all text-base font-semibold tracking-tight text-ink" id="strategy-workspace-title">
                       {metadata.id}
                     </h2>
-                    <span className="rounded-md bg-surface-raised px-1.5 py-0.5 font-mono text-[11px] font-semibold text-secondary">
-                      v{metadata.version}
-                    </span>
-                    <span
-                      className={
-                        'rounded-md px-1.5 py-0.5 text-[11px] font-medium ' +
-                        (isBuiltin ? 'bg-surface-raised text-secondary' : 'bg-tide-soft text-tide-ink')
-                      }
-                    >
-                      {isBuiltin ? '内置只读' : '自定义'}
-                    </span>
-                    <span
-                      className={
-                        'rounded-md px-1.5 py-0.5 text-[11px] font-medium ' +
-                        (metadata.is_active ? 'bg-fall-soft text-fall' : 'bg-warning-soft text-warning')
-                      }
-                    >
-                      {metadata.is_active ? '已启用' : '已停用'}
-                    </span>
-                    {hasDraft && (
-                      <span className="rounded-md bg-warning-soft px-1.5 py-0.5 text-[11px] font-medium text-warning">
-                        未保存草稿
+                    <div className="meta-row mt-1">
+                      <span className="font-mono">v{metadata.version}</span>
+                      <span className="h-3 w-px bg-line" aria-hidden="true" />
+                      <span className={isBuiltin ? 'text-secondary' : 'font-medium text-tide-ink'}>
+                        {isBuiltin ? '内置只读' : '自定义'}
                       </span>
-                    )}
-                    <span className="hidden font-mono text-[11px] text-muted xl:inline">
-                      #{metadata.content_hash.slice(0, 8)}
-                    </span>
+                      <span className="h-3 w-px bg-line" aria-hidden="true" />
+                      <span className={'font-medium ' + (metadata.is_active ? 'text-fall' : 'text-warning')}>
+                        {metadata.is_active ? '已启用' : '已停用'}
+                      </span>
+                      {hasDraft && (
+                        <>
+                          <span className="h-3 w-px bg-line" aria-hidden="true" />
+                          <span className="font-medium text-warning">未保存草稿</span>
+                        </>
+                      )}
+                      <span className="hidden font-mono xl:inline">
+                        #{metadata.content_hash.slice(0, 8)}
+                      </span>
+                    </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -721,13 +708,13 @@ export function StrategyStudioPage({
                   </div>
                 </div>
 
-                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2.5 border-t border-line pt-2.5">
-                  <div className="segmented" role="tablist" aria-label="策略配置视图">
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-1">
+                  <div className="tab-bar border-b-0" role="tablist" aria-label="策略配置视图">
                     <button
                       type="button"
                       role="tab"
                       aria-selected={activeTab === 'regimes'}
-                      className={'segmented-btn ' + (activeTab === 'regimes' ? 'segmented-btn-active' : '')}
+                      className={'tab-item ' + (activeTab === 'regimes' ? 'tab-item-active' : '')}
                       onClick={() => void switchTab('regimes')}
                       disabled={!ready || Boolean(busy)}
                     >
@@ -737,7 +724,7 @@ export function StrategyStudioPage({
                       type="button"
                       role="tab"
                       aria-selected={activeTab === 'filters'}
-                      className={'segmented-btn ' + (activeTab === 'filters' ? 'segmented-btn-active' : '')}
+                      className={'tab-item ' + (activeTab === 'filters' ? 'tab-item-active' : '')}
                       onClick={() => void switchTab('filters')}
                       disabled={!ready || Boolean(busy)}
                     >
@@ -747,7 +734,7 @@ export function StrategyStudioPage({
                       type="button"
                       role="tab"
                       aria-selected={activeTab === 'yaml'}
-                      className={'segmented-btn ' + (activeTab === 'yaml' ? 'segmented-btn-active' : '')}
+                      className={'tab-item ' + (activeTab === 'yaml' ? 'tab-item-active' : '')}
                       onClick={() => void switchTab('yaml')}
                       disabled={!ready || Boolean(busy)}
                     >
@@ -755,20 +742,20 @@ export function StrategyStudioPage({
                     </button>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-3 pb-2 text-xs">
                     {isBuiltin && (
                       <p className="inline-flex items-center gap-1.5 text-secondary" role="note">
-                        <ShieldAlert size={14} className="shrink-0 text-tide" aria-hidden="true" />
+                        <ShieldAlert size={14} className="shrink-0 text-tide-ink" aria-hidden="true" />
                         <span>内置策略受保护，请先复制为自定义策略后再编辑。</span>
                       </p>
                     )}
                     {!isBuiltin && !metadata.is_active && (
-                      <p className="rounded-md bg-warning-soft px-2 py-1 text-ink" role="note">
+                      <p className="font-medium text-warning" role="note">
                         该策略已停用，不能发起新的回测；启用后可继续验证。
                       </p>
                     )}
                     {hasDraft && (
-                      <p className="rounded-md border border-warning/30 bg-warning-soft px-2 py-1 text-ink" role="status">
+                      <p className="font-medium text-warning" role="status">
                         有未保存草稿。离开本页或关闭窗口时会先提醒。
                       </p>
                     )}
@@ -806,17 +793,12 @@ export function StrategyStudioPage({
                   onConfigChange={updateConfig}
                 />
               ) : activeTab === 'yaml' ? (
-                <section className="rounded-2xl border border-line bg-panel p-4 shadow-card" aria-labelledby="yaml-title">
-                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <h3 className="text-sm font-semibold text-ink" id="yaml-title">
-                        YAML 源码
-                      </h3>
-                      <p className="mt-0.5 text-xs text-muted">粘贴或编辑声明式配置；保存与校验会交由本地引擎处理。</p>
-                    </div>
-                    <span className="rounded-md bg-surface px-2 py-0.5 text-xs font-medium text-muted">
-                      只允许策略配置，不执行代码
-                    </span>
+                <section className="panel-surface p-5" aria-labelledby="yaml-title">
+                  <div className="mb-3">
+                    <h3 className="text-base font-semibold text-ink" id="yaml-title">
+                      YAML 源码
+                    </h3>
+                    <p className="mt-0.5 text-xs text-muted">粘贴或编辑声明式配置（只允许策略配置，不执行代码）；保存与校验会交由本地引擎处理。</p>
                   </div>
                   <label className="sr-only" htmlFor="strategy-yaml-editor">
                     策略 YAML 源码

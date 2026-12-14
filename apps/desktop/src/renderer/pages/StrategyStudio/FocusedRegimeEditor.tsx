@@ -11,6 +11,14 @@ import {
   type StrategyDetail,
 } from './helpers';
 
+const REGIME_ACCENT: Record<RegimeKey, string> = {
+  BULL_LARGE: 'bg-regime-bull-large',
+  BULL_SMALL: 'bg-regime-bull-small',
+  OSC_LARGE: 'bg-regime-osc-large',
+  OSC_SMALL: 'bg-regime-osc-small',
+  BEAR_RISK_OFF: 'bg-regime-bear',
+};
+
 export function FocusedRegimeEditor({
   config,
   factors,
@@ -72,7 +80,7 @@ export function FocusedRegimeEditor({
   return (
     <div className="space-y-3">
       <section aria-label="五态路由与聚焦切换">
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-5">
+        <div className="kpi-matrix grid-cols-2 sm:grid-cols-3 xl:grid-cols-5">
           {REGIMES.map((regime) => {
             const subKey = config.routes[regime.key] ?? '';
             const subStrategy = subKey ? config.sub_strategies[subKey] : undefined;
@@ -83,12 +91,13 @@ export function FocusedRegimeEditor({
               <div
                 key={regime.key}
                 className={
-                  'rounded-xl border p-2.5 transition-colors ' +
+                  'relative p-3 transition-colors ' +
                   (isFocused
-                    ? 'border-tide bg-tide-soft/50 shadow-card'
-                    : 'border-line bg-panel hover:border-line-strong hover:bg-surface/60')
+                    ? 'bg-tide-soft/45'
+                    : 'bg-panel hover:bg-surface/60')
                 }
               >
+                <span className={'absolute inset-x-0 top-0 h-[3px] ' + REGIME_ACCENT[regime.key]} aria-hidden="true" />
                 <button
                   type="button"
                   aria-pressed={isFocused}
@@ -98,21 +107,21 @@ export function FocusedRegimeEditor({
                   <span className="truncate text-xs font-semibold text-ink">{regime.label}</span>
                   {subStrategy ? (
                     summary.isCashOnly ? (
-                      <span className="shrink-0 rounded bg-surface-raised px-1.5 py-0.5 text-[11px] font-medium text-secondary">
+                      <span className="shrink-0 text-xs font-medium text-secondary">
                         空仓模式
                       </span>
                     ) : (
                       <span
                         className={
-                          'shrink-0 rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold ' +
-                          (summary.balanced ? 'bg-fall-soft text-fall' : 'bg-warning-soft text-warning')
+                          'shrink-0 font-mono text-xs font-semibold tabular-nums ' +
+                          (summary.balanced ? 'text-fall' : 'text-warning')
                         }
                       >
                         {weightPct}%
                       </span>
                     )
                   ) : (
-                    <span className="shrink-0 rounded bg-rise-soft px-1.5 py-0.5 text-[11px] font-medium text-rise">
+                    <span className="shrink-0 text-xs font-medium text-rise">
                       未映射
                     </span>
                   )}
@@ -121,7 +130,7 @@ export function FocusedRegimeEditor({
                 <div className="mt-2">
                   <select
                     aria-label={'五态路由 ' + regime.key}
-                    className="field-input !min-h-7 !rounded-md !px-2 font-mono text-[11px]"
+                    className="field-input !min-h-8 !rounded-md !px-2 font-mono text-xs"
                     value={subKey}
                     onChange={(event) => {
                       updateRoute(regime.key, event.target.value);
@@ -141,10 +150,10 @@ export function FocusedRegimeEditor({
                 <button
                   type="button"
                   onClick={() => onSelectRegime(regime.key)}
-                  className="mt-1.5 flex w-full items-center justify-between text-[11px] text-muted hover:text-ink"
+                  className="mt-1.5 flex w-full items-center justify-between text-xs text-muted hover:text-ink"
                 >
                   <span className="font-mono">{regime.key}</span>
-                  <span>
+                  <span className="tabular-nums">
                     {subStrategy
                       ? summary.isCashOnly
                         ? 'Top 0'
@@ -159,12 +168,12 @@ export function FocusedRegimeEditor({
       </section>
 
       <section
-        className="overflow-hidden rounded-2xl border border-line bg-panel shadow-card"
+        className="panel-surface overflow-hidden"
         aria-labelledby="focused-substrategy-title"
       >
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-surface/40 px-4 py-3">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <span className="rounded-md bg-tide-soft px-2 py-0.5 text-xs font-semibold text-tide-ink">
+            <span className="text-xs font-semibold text-tide-ink">
               {focusedRegimeMeta.label}
             </span>
             <ArrowRight size={13} className="shrink-0 text-muted" aria-hidden="true" />
@@ -172,8 +181,8 @@ export function FocusedRegimeEditor({
               {focusedSubKey || '未映射子策略'}
             </h3>
             {focusedSubStrategy && focusedSummary.isCashOnly && (
-              <span className="rounded-md bg-surface-raised px-2 py-0.5 text-xs font-semibold text-secondary">
-                空仓模式
+              <span className="text-xs font-semibold text-secondary">
+                · 空仓模式
               </span>
             )}
           </div>
@@ -215,8 +224,8 @@ export function FocusedRegimeEditor({
                 <div className="flex items-center gap-2">
                   <span
                     className={
-                      'rounded-md px-2 py-1 font-mono text-xs font-semibold ' +
-                      (focusedSummary.balanced ? 'bg-fall-soft text-fall' : 'bg-warning-soft text-warning')
+                      'font-mono text-xs font-semibold tabular-nums ' +
+                      (focusedSummary.balanced ? 'text-fall' : 'text-warning')
                     }
                     role="status"
                   >
@@ -260,7 +269,7 @@ export function FocusedRegimeEditor({
               </p>
             ) : (
               <div>
-                <div className="hidden grid-cols-[minmax(0,1.5fr)_104px_92px_136px_34px] items-center gap-2.5 border-b border-line bg-surface/60 px-4 py-2 text-[11px] font-semibold text-muted md:grid">
+                <div className="hidden grid-cols-[minmax(0,1.5fr)_104px_92px_136px_34px] items-center gap-2.5 border-b border-line bg-surface/60 px-4 py-2 text-xs font-semibold text-muted md:grid">
                   <span>因子与说明</span>
                   <span>权重</span>
                   <span>占比</span>
@@ -306,7 +315,7 @@ export function FocusedRegimeEditor({
                             ))}
                           </select>
                           {factorMeta && (
-                            <p className="mt-1 truncate text-[11px] leading-4 text-muted 2xl:mt-0 2xl:whitespace-normal">
+                            <p className="mt-1 truncate text-xs leading-4 text-muted 2xl:mt-0 2xl:whitespace-normal">
                               {factorMeta.display_name} · {factorMeta.category} · 回看 {factorMeta.lookback_days} 日
                               {factorMeta.requires_fundamental ? ' · 需要财报数据' : ''}
                               {directionRequired && !directionValue ? ' · 请选择升序或降序' : ''}
@@ -341,7 +350,7 @@ export function FocusedRegimeEditor({
                               style={{ width: `${String(ratioPct)}%` }}
                             />
                           </div>
-                          <span className="w-8 text-right font-mono text-[11px] text-muted">{ratioPct}%</span>
+                          <span className="w-9 text-right font-mono text-xs tabular-nums text-muted">{ratioPct}%</span>
                         </div>
 
                         <select
@@ -407,7 +416,7 @@ export function FocusedRegimeEditor({
                 <Plus size={13} aria-hidden="true" />
                 添加因子
               </button>
-              <span className="text-[11px] text-muted">
+              <span className="text-xs text-muted">
                 共 {focusedRows.length} 个因子 · 因子目录由本地引擎提供
               </span>
             </div>
@@ -416,27 +425,27 @@ export function FocusedRegimeEditor({
       </section>
 
       <section
-        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-panel px-4 py-2.5"
+        className="panel-surface flex flex-wrap items-center justify-between gap-2 px-4 py-3"
         aria-label="股票池过滤摘要"
       >
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <span className="text-xs font-semibold text-ink">股票池过滤 ({filters.length})</span>
+        <div className="meta-row min-w-0">
+          <span className="font-semibold text-ink">股票池过滤 ({filters.length})</span>
           {(missingStFilter || missingSuspensionFilter) && (
-            <span className="inline-flex items-center gap-1 rounded bg-warning-soft px-1.5 py-0.5 text-[11px] font-medium text-warning">
-              <ShieldAlert size={12} aria-hidden="true" />
+            <span className="inline-flex items-center gap-1 font-semibold text-warning">
+              <ShieldAlert size={13} aria-hidden="true" />
               安全条件缺失
             </span>
           )}
           {filters.slice(0, 4).map((filter, index) => (
             <span
               key={filter.field + '-' + String(index)}
-              className="rounded bg-surface px-2 py-0.5 font-mono text-[11px] text-secondary"
+              className="font-mono text-xs text-secondary"
             >
               {formatFilterChip(filter)}
             </span>
           ))}
           {filters.length > 4 && (
-            <span className="text-[11px] text-muted">+{filters.length - 4} 项</span>
+            <span className="text-xs text-muted">+{filters.length - 4} 项</span>
           )}
         </div>
         <button type="button" className="button-secondary button-sm" onClick={onOpenFilters}>

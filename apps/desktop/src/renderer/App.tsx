@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Activity, BarChart3, BriefcaseBusiness, ChartNoAxesCombined, CircleUserRound, Compass, Database } from 'lucide-react';
+import { Activity, BarChart3, BriefcaseBusiness, ChartNoAxesCombined, Compass, Database, Monitor, Moon, Sun } from 'lucide-react';
 import logoUrl from './assets/logo.png';
 import logoDarkUrl from './assets/logo-dark.png';
-import { useTheme } from './lib/theme';
+import { useTheme, type ThemePreference } from './lib/theme';
 import { JobProgressBar } from './components/JobProgressBar';
 import { TopStatusBar } from './components/TopStatusBar';
 import { BacktestLabPage } from './pages/BacktestLab';
@@ -11,6 +11,26 @@ import { StockDetailPage } from './pages/StockDetail';
 import { StrategyStudioPage } from './pages/StrategyStudio';
 import { JournalDataCenterPage } from './pages/JournalDataCenter';
 import { DEFAULT_HISTORY_VIEW, DEFAULT_SNAPSHOT_VIEW, type JournalDraft, type JournalTab, type NavigationGuard, type Page, type StockContext } from './lib/navigation';
+
+const SIDEBAR_STORAGE_KEY = 'tideseeker.sidebarCollapsed';
+
+function readInitialSidebarCollapsed(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const stored = window.localStorage.getItem(SIDEBAR_STORAGE_KEY);
+    if (stored === 'true') return true;
+    if (stored === 'false') return false;
+  } catch {
+    // Ignore storage read failures in restricted environments.
+  }
+  return typeof window.matchMedia === 'function' ? !window.matchMedia('(min-width: 1280px)').matches : false;
+}
+
+const THEME_OPTIONS: Array<{ value: ThemePreference; label: string; icon: typeof Monitor }> = [
+  { value: 'system', label: '跟随系统', icon: Monitor },
+  { value: 'light', label: '浅色', icon: Sun },
+  { value: 'dark', label: '深色', icon: Moon },
+];
 
 const enabledNavigation: Array<{ id: Page; label: string; shortLabel: string; icon: typeof BarChart3 }> = [
   { id: 'backtest', label: '风格回测实验室', shortLabel: '回测实验室', icon: ChartNoAxesCombined },
@@ -30,8 +50,21 @@ export function App() {
   const [historyView, setHistoryView] = useState(DEFAULT_HISTORY_VIEW);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [backtestPreset, setBacktestPreset] = useState<{ strategyId: string } | null>(null);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readInitialSidebarCollapsed);
   const navigationGuardRef = useRef<NavigationGuard | null>(null);
   const mainScrollRef = useRef<HTMLDivElement | null>(null);
+
+  const toggleSidebar = () => {
+    setSidebarCollapsed((current) => {
+      const next = !current;
+      try {
+        window.localStorage.setItem(SIDEBAR_STORAGE_KEY, String(next));
+      } catch {
+        // Ignore storage write failures.
+      }
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (mainScrollRef.current) mainScrollRef.current.scrollTop = 0;
@@ -58,72 +91,96 @@ export function App() {
   const openBacktestWithStrategy = (strategyId: string) => navigate('backtest', () => setBacktestPreset({ strategyId }));
   const consumeBacktestPreset = useCallback(() => setBacktestPreset(null), []);
 
-  const { resolved } = useTheme();
-  const activeNav = enabledNavigation.find((item) => item.id === activePage);
+  const { preference, resolved, setPreference } = useTheme();
   const isMacInset = typeof window !== 'undefined' && window.tideseeker?.window?.platform === 'darwin';
 
   return (
     <div className="flex h-screen overflow-hidden bg-canvas text-ink">
-      <aside className={`flex w-[56px] shrink-0 flex-col items-center border-r border-line bg-rail pb-3 ${isMacInset ? 'pt-10' : 'pt-0'}`}>
-        <div
-          className={`titlebar-drag flex w-full items-center justify-center ${isMacInset ? 'mb-3' : 'mb-2 h-10'}`}
-          title="TideSeeker 寻潮者 · 盘后量化研究工作台"
-        >
-          <img
-            src={resolved === 'dark' ? logoDarkUrl : logoUrl}
-            alt="TideSeeker"
-            className="size-7 shrink-0 object-contain"
-          />
+      <aside
+        data-collapsed={sidebarCollapsed ? 'true' : 'false'}
+        className={`flex shrink-0 flex-col border-r border-line bg-rail pb-3 transition-[width] duration-200 ease-[var(--ease-out)] ${sidebarCollapsed ? 'w-[60px] px-2.5' : 'w-[208px] px-3'} ${isMacInset ? 'pt-10' : 'pt-0'}`}
+      >
+        <div className={`titlebar-drag flex w-full items-center ${isMacInset ? 'mb-4' : 'mb-3 h-11'}`}>
+          <button
+            type="button"
+            onClick={toggleSidebar}
+            aria-expanded={!sidebarCollapsed}
+            aria-label={sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'}
+            title={sidebarCollapsed ? '点击展开侧边栏 · TideSeeker 寻潮者' : '点击收起侧边栏 · TideSeeker 寻潮者'}
+            className={`flex w-full items-center gap-2.5 rounded-lg py-1 transition-colors hover:bg-surface-raised/80 ${sidebarCollapsed ? 'justify-center px-0' : 'justify-start px-1.5'}`}
+          >
+            <img
+              src={resolved === 'dark' ? logoDarkUrl : logoUrl}
+              alt=""
+              aria-hidden="true"
+              className="size-7 shrink-0 object-contain"
+            />
+            {!sidebarCollapsed && (
+              <div className="min-w-0 text-left">
+                <div className="truncate text-base font-semibold tracking-tight text-ink">TideSeeker</div>
+                <div className="truncate text-xs leading-tight text-muted">寻潮者量化工作台</div>
+              </div>
+            )}
+          </button>
         </div>
 
-        <nav className="flex flex-col items-center gap-1.5" aria-label="主导航">
+        <nav className="flex flex-col gap-1" aria-label="主导航">
           {enabledNavigation.map((item) => {
             const Icon = item.icon;
             const selected = activePage === item.id;
             return (
               <div className="group relative flex items-center" key={item.id}>
                 <button
-                  className={`peer rail-btn ${selected ? 'rail-btn-active' : ''}`}
+                  className={`peer nav-item ${selected ? 'nav-item-active' : ''}`}
                   type="button"
                   aria-label={item.label}
                   title={item.label}
                   aria-current={selected ? 'page' : undefined}
                   onClick={() => navigate(item.id)}
                 >
-                  <Icon size={18} strokeWidth={1.6} aria-hidden="true" />
+                  <Icon size={18} strokeWidth={1.65} className="shrink-0" aria-hidden="true" />
+                  {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
                 </button>
-                <span
-                  className="pointer-events-none absolute left-[46px] z-30 whitespace-nowrap rounded-lg border border-line bg-panel px-2.5 py-1 text-xs font-medium text-ink opacity-0 shadow-panel transition-opacity duration-150 group-hover:opacity-100 peer-focus-visible:opacity-100"
-                  aria-hidden="true"
-                >
-                  {item.label}
-                </span>
+                {sidebarCollapsed && (
+                  <span
+                    className="pointer-events-none absolute left-[48px] z-30 whitespace-nowrap rounded-lg border border-line bg-panel px-2.5 py-1 text-xs font-medium text-ink opacity-0 shadow-panel transition-opacity duration-150 group-hover:opacity-100"
+                    aria-hidden="true"
+                  >
+                    {item.label}
+                  </span>
+                )}
               </div>
             );
           })}
         </nav>
 
-        <div className="mt-auto flex flex-col items-center gap-2 pt-3">
-          <div className="group relative flex items-center">
-            <span
-              className="flex size-8 items-center justify-center rounded-lg text-muted"
-              title="本机盘后研究 · 数据与作业由本地量化引擎管理"
-              aria-hidden="true"
-            >
-              <CircleUserRound size={17} strokeWidth={1.5} />
-            </span>
-            <span
-              className="pointer-events-none absolute left-[46px] z-30 whitespace-nowrap rounded-lg border border-line bg-panel px-2.5 py-1 text-xs text-secondary opacity-0 shadow-panel transition-opacity duration-150 group-hover:opacity-100"
-              aria-hidden="true"
-            >
-              本机盘后研究 · 本地量化引擎
-            </span>
+        <div className={`mt-auto flex flex-col gap-2 border-t border-line pt-3 ${sidebarCollapsed ? 'items-center' : 'items-stretch'}`}>
+          <div className={`segmented ${sidebarCollapsed ? 'flex-col' : 'flex-row'}`} role="group" aria-label="界面主题">
+            {THEME_OPTIONS.map((option) => {
+              const Icon = option.icon;
+              const active = preference === option.value;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  className={`segmented-btn flex-1 !px-1.5 !py-1.5 ${active ? 'segmented-btn-active' : ''}`}
+                  aria-label={option.label}
+                  title={option.label}
+                  aria-pressed={active}
+                  onClick={() => setPreference(option.value)}
+                >
+                  <Icon size={14} strokeWidth={1.6} aria-hidden="true" />
+                  <span className={sidebarCollapsed ? 'sr-only' : 'inline'}>{option.value === 'system' ? '自动' : option.label}</span>
+                </button>
+              );
+            })}
           </div>
+          {!sidebarCollapsed && <p className="px-1 text-xs text-muted">本机盘后研究 · 本地引擎</p>}
         </div>
       </aside>
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        <TopStatusBar activePageLabel={activeNav?.shortLabel} onOpenDataCenter={openDataCenter} />
+        <TopStatusBar onOpenDataCenter={openDataCenter} />
         <div ref={mainScrollRef} className="app-main-scroll flex min-h-0 flex-1 flex-col overflow-y-auto">
           <JobProgressBar />
           <main className="mx-auto w-full max-w-[153rem] flex-1 px-6 py-5" id="main-content">

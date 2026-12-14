@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, ArrowUpRight, BarChart3, CalendarDays, CheckCircle2, CircleHelp, FileClock, Layers3, Play, Search, ShieldCheck, X } from 'lucide-react';
 import type { EChartsOption } from 'echarts';
 import type { components } from '../../../shared/api-types';
 import type { ApiError } from '../../../shared/ipc-contract';
-import { changeTone, formatDateRange, formatNullableNumber, formatPercent, formatRatePercent } from '../../../shared/formatters';
+import { changeTone, formatNullableNumber, formatPercent, formatRatePercent } from '../../../shared/formatters';
 import { RegimeBadge, regimeLabel } from '../../components/RegimeBadge';
 import { ErrorBanner } from '../../components/ErrorBanner';
 import { ApiRequestError, requireApiData } from '../../lib/api-client';
@@ -65,9 +65,9 @@ function pctChange(value: number | null): string {
 
 function MetricTile({ label, value, note, tone }: { label: string; value: string; note?: string; tone?: string }) {
   return (
-    <div className="bg-panel px-4 py-3">
+    <div className="kpi-cell">
       <div className="text-xs font-medium text-muted">{label}</div>
-      <div className={`mt-1.5 font-mono text-lg font-semibold tracking-tight tabular-nums ${tone ?? 'text-ink'}`}>{value}</div>
+      <div className={`mt-1.5 text-lg font-semibold tracking-tight tabular-nums ${tone ?? 'text-ink'}`}>{value}</div>
       {note && <div className="mt-0.5 text-xs text-muted">{note}</div>}
     </div>
   );
@@ -76,32 +76,29 @@ function MetricTile({ label, value, note, tone }: { label: string; value: string
 function StateObservationCard({ regime }: { regime: RegimeRecord | null }) {
   if (!regime) {
     return (
-      <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-dashed border-line bg-panel p-4" aria-label="市场状态暂无数据">
+      <section className="panel-surface flex flex-wrap items-center justify-between gap-4 p-5" aria-label="市场状态暂无数据">
         <div className="flex items-start gap-4">
           <div className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-tide-soft text-tide-ink">
-            <CalendarDays size={20} strokeWidth={1.5} aria-hidden="true" />
+            <CalendarDays size={20} strokeWidth={1.6} aria-hidden="true" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-base font-semibold text-ink">暂无已确认的市场状态</h2>
-              <span className="rounded-md bg-warning-soft px-2 py-0.5 text-xs font-semibold text-warning">等待行情数据</span>
-            </div>
-            <p className="mt-2 max-w-xl text-sm leading-6 text-muted">
+            <h2 className="text-base font-semibold text-ink">暂无已确认的市场状态</h2>
+            <p className="mt-1.5 max-w-xl text-sm leading-6 text-muted">
               请通过顶部栏的“增量同步”补齐本地行情与交易日历，再返回查看最新状态。也可以在生成候选清单时选择人工覆写视角。
             </p>
           </div>
         </div>
-        <div className="rounded-xl border border-line bg-surface px-4 py-3 text-xs text-muted">
+        <div className="border-l border-line pl-4 text-xs text-muted">
           <div className="font-semibold text-ink">状态数据来源</div>
-          <div className="mt-1">本地确认态行情，不使用演示数据</div>
+          <div className="mt-0.5">本地确认态行情，不使用演示数据</div>
         </div>
       </section>
     );
   }
 
   return (
-    <section className="overflow-hidden rounded-2xl border border-line bg-panel shadow-card" aria-labelledby="regime-card-title">
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-line bg-panel px-5 py-4">
+    <section className="panel-surface overflow-hidden" aria-labelledby="regime-card-title">
+      <div className="panel-header">
         <div>
           <h2 className="sr-only" id="regime-card-title">当前市场状态观测</h2>
           <div className="flex flex-wrap items-center gap-3">
@@ -109,18 +106,21 @@ function StateObservationCard({ regime }: { regime: RegimeRecord | null }) {
             <span className="font-mono text-xs tabular-nums text-muted">交易日 {regime.trade_date}</span>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="rounded-md border border-line bg-surface px-2.5 py-1 text-xs text-muted">
+        <div className="meta-row tabular-nums">
+          <span>
             原始判断 <strong className="ml-1 font-medium text-ink">{regimeLabel(regime.raw_regime)}</strong>
           </span>
-          <span className="rounded-md border border-line bg-surface px-2.5 py-1 text-xs text-muted">
-            持续 <strong className="ml-1 font-mono font-medium tabular-nums text-ink">{formatNullableNumber(regime.days_in_regime, 0)}</strong> 日
+          <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+          <span>
+            持续 <strong className="mx-0.5 font-mono font-medium text-ink">{formatNullableNumber(regime.days_in_regime, 0)}</strong> 日
           </span>
-          <span className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium ${regime.is_circuit_breaker ? 'bg-rise-soft text-rise' : 'bg-fall-soft text-fall'}`}>
-            <ShieldCheck size={14} strokeWidth={1.5} aria-hidden="true" />
+          <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+          <span className={`inline-flex items-center gap-1 font-medium ${regime.is_circuit_breaker ? 'text-rise' : 'text-fall'}`}>
+            <ShieldCheck size={14} strokeWidth={1.6} aria-hidden="true" />
             {regime.is_circuit_breaker ? '熔断保护' : '未触发熔断'}
           </span>
-          <span className={`rounded-md px-2.5 py-1 text-xs font-medium tabular-nums ${regime.cooldown_remaining > 0 ? 'bg-warning-soft text-warning' : 'bg-surface-raised text-secondary'}`}>
+          <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+          <span className={`font-medium ${regime.cooldown_remaining > 0 ? 'text-warning' : 'text-secondary'}`}>
             冷却倒计时 {formatNullableNumber(regime.cooldown_remaining, 0)} 日
           </span>
         </div>
@@ -285,18 +285,18 @@ function ContributionDock({ candidate, onClose, onUpdateCandidate }: {
   return (
     <aside
       ref={dialogRef}
-      className="flex flex-col overflow-hidden rounded-2xl border border-line bg-panel shadow-card xl:sticky xl:top-4 xl:max-h-[calc(100vh-92px)]"
+      className="panel-surface flex flex-col overflow-hidden xl:sticky xl:top-4 xl:max-h-[calc(100vh-92px)]"
       role="dialog"
       aria-modal="false"
       aria-labelledby="attribution-title"
     >
-      <div className="flex items-start justify-between gap-3 border-b border-line bg-panel px-5 py-4">
+      <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
         <div className="min-w-0">
           <div className="flex flex-wrap items-baseline gap-2">
             <h2 className="text-base font-semibold text-ink" id="attribution-title">{candidate.name ?? '未命名证券'}</h2>
             <span className="font-mono text-xs text-muted">{candidate.ts_code}</span>
           </div>
-          <p className="mt-1 font-mono text-xs tabular-nums text-muted">
+          <p className="mt-1 text-xs tabular-nums text-muted">
             排名 #{formatNullableNumber(candidate.rank_no, 0)} · 综合分 {formatNullableNumber(candidate.total_score, 3)}
             {candidate.close !== null && candidate.close !== undefined ? ` · 收 ¥${formatNullableNumber(candidate.close, 2)}` : ''}
           </p>
@@ -306,10 +306,10 @@ function ContributionDock({ candidate, onClose, onUpdateCandidate }: {
         </button>
       </div>
 
-      <div className="flex-1 space-y-5 overflow-y-auto p-5">
-        <div>
+      <div className="flex-1 divide-y divide-line overflow-y-auto">
+        <div className="p-5">
           <div className="mb-2 flex items-center gap-2">
-            <BarChart3 size={15} strokeWidth={1.5} className="text-muted" aria-hidden="true" />
+            <BarChart3 size={15} strokeWidth={1.6} className="text-muted" aria-hidden="true" />
             <h3 className="text-xs font-semibold text-ink">各因子加权贡献</h3>
           </div>
           {entries.length === 0 ? (
@@ -319,30 +319,30 @@ function ContributionDock({ candidate, onClose, onUpdateCandidate }: {
           )}
         </div>
 
-        <div>
-          <div className="flex items-center gap-2">
-            <Layers3 size={15} strokeWidth={1.5} className="text-muted" aria-hidden="true" />
+        <div className="p-5">
+          <div className="mb-2.5 flex items-center gap-2">
+            <Layers3 size={15} strokeWidth={1.6} className="text-muted" aria-hidden="true" />
             <h3 className="text-xs font-semibold text-ink">原始值、截面百分位与贡献</h3>
           </div>
-          <div className="mt-2.5 overflow-x-auto rounded-xl border border-line">
+          <div className="overflow-x-auto border-t border-line">
             <table className="w-full text-left text-xs tabular-nums">
-              <thead className="bg-surface text-xs text-muted">
+              <thead className="bg-surface/60 text-xs text-muted">
                 <tr>
-                  <th className="px-3 py-2">因子</th>
-                  <th className="px-3 py-2 text-right">原始值</th>
-                  <th className="px-3 py-2 text-right">截面百分位</th>
-                  <th className="px-3 py-2 text-right">加权贡献</th>
+                  <th className="px-2 py-2">因子</th>
+                  <th className="px-2 py-2 text-right">原始值</th>
+                  <th className="px-2 py-2 text-right">截面百分位</th>
+                  <th className="px-2 py-2 text-right">加权贡献</th>
                 </tr>
               </thead>
               <tbody>
                 {entries.map(([factor, attribution]) => (
                   <tr className="border-t border-line/70" key={factor}>
-                    <td className="px-3 py-2 font-medium text-ink">{factor}</td>
-                    <td className="px-3 py-2 text-right font-mono">{formatNullableNumber(finiteNumber(attribution.raw), 4)}</td>
-                    <td className="px-3 py-2 text-right font-mono">
+                    <td className="px-2 py-2 font-medium text-ink">{factor}</td>
+                    <td className="px-2 py-2 text-right">{formatNullableNumber(finiteNumber(attribution.raw), 4)}</td>
+                    <td className="px-2 py-2 text-right">
                       {attribution.percentile === null || attribution.percentile === undefined ? '—' : `${formatNullableNumber(finiteNumber(attribution.percentile), 1)}%`}
                     </td>
-                    <td className={`px-3 py-2 text-right font-mono font-medium ${changeTone(finiteNumber(attribution.contribution))}`}>
+                    <td className={`px-2 py-2 text-right font-medium ${changeTone(finiteNumber(attribution.contribution))}`}>
                       {formatNullableNumber(finiteNumber(attribution.contribution), 3)}
                     </td>
                   </tr>
@@ -352,7 +352,7 @@ function ContributionDock({ candidate, onClose, onUpdateCandidate }: {
           </div>
         </div>
 
-        <section className="rounded-xl border border-line bg-surface p-4" aria-labelledby="candidate-action-title">
+        <section className="p-5" aria-labelledby="candidate-action-title">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold text-ink" id="candidate-action-title">人工研究标记与备注</span>
             <div className="segmented" role="group" aria-label="快捷标记">
@@ -380,8 +380,8 @@ function ContributionDock({ candidate, onClose, onUpdateCandidate }: {
               placeholder="记录关注理由或复盘备注（最多 500 字）"
             />
           </label>
-          <div className="mt-2 flex items-center justify-between gap-2">
-            <span className="text-xs text-muted">
+          <div className="mt-2.5 flex items-center justify-between gap-2">
+            <span className="text-xs tabular-nums text-muted">
               {userNote.length > 500 ? '备注不能超过 500 字' : `${userNote.length}/500 · 保存至当前快照`}
             </span>
             <button className="button-secondary button-sm" type="button" onClick={() => void saveAction()} disabled={savingAction || userNote.length > 500}>
@@ -391,7 +391,7 @@ function ContributionDock({ candidate, onClose, onUpdateCandidate }: {
           {actionError && <div className="mt-3"><ErrorBanner error={actionError} /></div>}
         </section>
 
-        <div className="flex items-center gap-2 rounded-xl bg-surface px-3 py-2.5 text-xs leading-5 text-muted">
+        <div className="flex items-center gap-2 bg-surface/40 px-5 py-3 text-xs leading-5 text-muted">
           <CircleHelp size={14} className="shrink-0" aria-hidden="true" />
           百分位与贡献均来自该交易日截面评分，不跨日期填充。
         </div>
@@ -453,8 +453,8 @@ function CandidateRow({ candidate, snapshot, maxScore, selected, onSelect, onOpe
       aria-haspopup="dialog"
       aria-label={`查看 ${candidate.name ?? candidate.ts_code} 的因子归因`}
     >
-      <td className={`px-3 py-3 ${selected ? 'border-l-2 border-l-tide' : ''}`}>
-        <span className={`inline-flex size-6 items-center justify-center rounded-md font-mono text-xs font-semibold tabular-nums ${selected ? 'bg-tide text-tide-on' : 'bg-surface-raised text-secondary'}`}>
+      <td className={`px-3 py-3 ${selected ? 'border-l-[3px] border-l-tide' : ''}`}>
+        <span className={`inline-flex size-6 items-center justify-center rounded-md text-xs font-semibold tabular-nums ${selected ? 'bg-tide text-tide-on' : 'bg-surface text-secondary'}`}>
           {candidate.rank_no}
         </span>
       </td>
@@ -462,33 +462,33 @@ function CandidateRow({ candidate, snapshot, maxScore, selected, onSelect, onOpe
         <div className="flex items-center gap-2">
           <span className="font-semibold text-ink">{candidate.name ?? '—'}</span>
           {candidate.user_action && (
-            <span className="rounded-md bg-tide-soft px-1.5 py-0.5 text-[11px] font-medium text-tide-ink">
+            <span className="text-xs font-medium text-tide-ink">
               {{ WATCH: '关注', BOUGHT: '已买入', SKIPPED: '跳过' }[candidate.user_action] ?? '已标记'}
             </span>
           )}
         </div>
-        <div className="mt-0.5 font-mono text-[11px] text-muted">{candidate.ts_code}</div>
+        <div className="mt-0.5 font-mono text-xs text-muted">{candidate.ts_code}</div>
       </td>
       <td className="whitespace-nowrap px-3 py-3 text-xs text-muted">{candidate.industry_l1 ?? '—'}</td>
-      <td className="whitespace-nowrap px-3 py-3 text-right font-mono tabular-nums text-ink">{formatNullableNumber(candidate.close, 2)}</td>
-      <td className={`whitespace-nowrap px-3 py-3 text-right font-mono tabular-nums ${changeTone(candidate.pct_chg)}`}>{pctChange(candidate.pct_chg)}</td>
+      <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums text-ink">{formatNullableNumber(candidate.close, 2)}</td>
+      <td className={`whitespace-nowrap px-3 py-3 text-right tabular-nums ${changeTone(candidate.pct_chg)}`}>{pctChange(candidate.pct_chg)}</td>
       <td className="whitespace-nowrap px-3 py-3 text-right">
         <div className="inline-flex items-center justify-end gap-2">
           <span className="score-bar hidden h-1.5 w-10 overflow-hidden rounded-full bg-surface-raised sm:inline-block" aria-hidden="true">
-            <span className="block h-full rounded-full bg-tide/70" style={{ width: `${scoreRatio}%` }} />
+            <span className="block h-full rounded-full bg-tide/75" style={{ width: `${scoreRatio}%` }} />
           </span>
-          <span className="font-mono font-semibold tabular-nums text-ink">{formatNullableNumber(candidate.total_score, 3)}</span>
+          <span className="font-semibold tabular-nums text-ink">{formatNullableNumber(candidate.total_score, 3)}</span>
         </div>
       </td>
       <td className="candidate-overview min-w-[160px] px-3 py-3">
-        <div className="flex flex-wrap gap-1">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-muted">
           {overview.length === 0 ? (
-            <span className="text-muted">—</span>
+            <span>—</span>
           ) : (
             overview.map(([factor, attribution]) => (
-              <span className="rounded-md bg-surface-raised px-1.5 py-0.5 text-[11px] text-muted" key={factor}>
+              <span key={factor}>
                 {factor}{' '}
-                <strong className={`font-mono ${changeTone(finiteNumber(attribution.contribution))}`}>
+                <strong className={`font-semibold ${changeTone(finiteNumber(attribution.contribution))}`}>
                   {formatNullableNumber(finiteNumber(attribution.contribution), 2)}
                 </strong>
               </span>
@@ -538,7 +538,7 @@ function CandidateRow({ candidate, snapshot, maxScore, selected, onSelect, onOpe
 function BoundaryCard({ status, onChooseOverride }: { status: 'no_regime' | 'cash_only'; onChooseOverride: () => void }) {
   if (status === 'cash_only') {
     return (
-      <div className="flex items-start gap-4 rounded-2xl border border-fall/30 bg-fall-soft p-5" role="status">
+      <div className="flex items-start gap-4 rounded-xl border border-fall/30 bg-fall-soft p-5" role="status">
         <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-panel text-fall">
           <ShieldCheck size={20} aria-hidden="true" />
         </div>
@@ -550,7 +550,7 @@ function BoundaryCard({ status, onChooseOverride }: { status: 'no_regime' | 'cas
     );
   }
   return (
-    <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-warning/30 bg-warning-soft p-5" role="status">
+    <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-warning/30 bg-warning-soft p-5" role="status">
       <div className="flex items-start gap-3">
         <AlertTriangle className="mt-0.5 shrink-0 text-warning" size={19} aria-hidden="true" />
         <div>
@@ -620,6 +620,7 @@ export function TodayDashboardPage({
     queryKey: ['screening-snapshot', selectedSnapshotId],
     queryFn: () => requireApiData(window.tideseeker.api.getScreeningSnapshot(selectedSnapshotId ?? 0)),
     enabled: ready && selectedSnapshotId !== null,
+    placeholderData: keepPreviousData,
     retry: false,
   });
   const snapshot: Snapshot | undefined = snapshotQuery.isError ? undefined : snapshotQuery.data;
@@ -738,36 +739,30 @@ export function TodayDashboardPage({
 
   return (
     <div>
-      <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="page-title">今日决策看板</h1>
-          <p className="mt-1.5 max-w-3xl text-sm leading-6 text-muted">确认市场状态，生成候选快照，再逐只查看因子贡献。</p>
-        </div>
-        <div className="rounded-xl border border-line bg-panel px-4 py-2.5 text-xs text-muted">
-          <div className="font-semibold text-ink">本地行情范围</div>
-          <div className="mt-0.5 font-mono tabular-nums">{formatDateRange(system.data?.market_date_bounds)}</div>
-        </div>
+      <div className="mb-5 flex flex-wrap items-baseline gap-x-4 gap-y-2">
+        <h1 className="page-title">今日决策看板</h1>
+        <p className="text-sm text-muted">确认市场状态，生成候选快照，再逐只查看因子贡献。</p>
       </div>
 
       {error && <div className="mb-4"><ErrorBanner error={error} onDismiss={() => setScreeningError(null)} /></div>}
       {regimeQuery.isLoading ? (
-        <div className="mb-5 flex min-h-[190px] items-center justify-center rounded-2xl border border-line bg-panel text-sm text-muted">读取最新市场状态…</div>
+        <div className="panel-surface mb-5 flex min-h-[190px] items-center justify-center text-sm text-muted">读取最新市场状态…</div>
       ) : regimeQuery.error || !regime ? null : (
         <div className="mb-5"><StateObservationCard regime={regime} /></div>
       )}
 
-      <section className="mb-5 rounded-2xl border border-line bg-panel p-5 shadow-card min-[1680px]:grid min-[1680px]:grid-cols-[1.25fr_1fr] min-[1680px]:gap-x-6" id="screening-controls" aria-labelledby="screening-title">
+      <section className="panel-surface mb-5 p-5 min-[1680px]:grid min-[1680px]:grid-cols-[1.25fr_1fr] min-[1680px]:gap-x-6" id="screening-controls" aria-labelledby="screening-title">
         <div className="col-span-full flex flex-wrap items-start justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
-              <Search size={16} strokeWidth={1.5} className="text-muted" aria-hidden="true" />
-              <h2 className="text-sm font-semibold text-ink" id="screening-title">选股控制</h2>
+              <Search size={16} strokeWidth={1.6} className="text-muted" aria-hidden="true" />
+              <h2 className="text-base font-semibold text-ink" id="screening-title">选股控制</h2>
             </div>
-            <p className="mt-1 text-xs text-muted">策略、交易日和实际市场状态相同时，重新运行会更新已有快照。</p>
+            <p className="mt-0.5 text-xs text-muted">策略、交易日和实际市场状态相同时，重新运行会更新已有快照。</p>
           </div>
           {manualLabel && (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-warning/30 bg-warning-soft px-3 py-1 text-xs font-semibold text-warning">
-              <AlertTriangle size={13} aria-hidden="true" />
+            <span className="inline-flex items-center gap-1.5 border-l-2 border-warning pl-2.5 text-xs font-semibold text-warning">
+              <AlertTriangle size={14} aria-hidden="true" />
               人工覆写视角 · {manualLabel}
             </span>
           )}
@@ -784,7 +779,7 @@ export function TodayDashboardPage({
           </label>
           <label className="field-label">
             目标交易日
-            <input className="field-input font-mono" type="date" disabled={submitting} value={tradeDate} max={system.data?.market_date_bounds?.end ?? undefined} min={system.data?.market_date_bounds?.start ?? undefined} onChange={(event) => setTradeDate(event.target.value)} />
+            <input className="field-input tabular-nums" type="date" disabled={submitting} value={tradeDate} max={system.data?.market_date_bounds?.end ?? undefined} min={system.data?.market_date_bounds?.start ?? undefined} onChange={(event) => setTradeDate(event.target.value)} />
           </label>
           <label className="field-label">
             市场视角
@@ -798,10 +793,10 @@ export function TodayDashboardPage({
             {submitting ? '正在生成…' : '生成候选清单'}
           </button>
         </form>
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4 min-[1680px]:border-l min-[1680px]:border-t-0 min-[1680px]:pl-6 min-[1680px]:pt-0">
-          <label className="flex min-w-[280px] flex-1 flex-col gap-1.5 text-xs font-semibold text-ink">
+        <div className="mt-4 flex flex-wrap items-end justify-between gap-3 border-t border-line pt-4 min-[1680px]:border-l min-[1680px]:border-t-0 min-[1680px]:pl-6 min-[1680px]:pt-0">
+          <label className="flex min-w-[260px] flex-1 flex-col gap-1.5 text-xs font-medium text-secondary">
             历史快照
-            <select aria-label="历史快照" disabled={submitting || snapshotsQuery.isLoading} className="field-input !min-h-10" value={selectedSnapshotId === null ? '' : String(selectedSnapshotId)} onChange={(event) => selectSnapshot(event.target.value)}>
+            <select aria-label="历史快照" disabled={submitting || snapshotsQuery.isLoading} className="field-input" value={selectedSnapshotId === null ? '' : String(selectedSnapshotId)} onChange={(event) => selectSnapshot(event.target.value)}>
               <option value="">选择历史快照…</option>
               {snapshot && !snapshots.some((item) => item.id === snapshot.id) && (
                 <option value={snapshot.id}>{snapshot.trade_date} · {snapshot.strategy_id} · 当前快照 #{snapshot.id}</option>
@@ -809,10 +804,10 @@ export function TodayDashboardPage({
               {snapshots.map((item) => <option value={item.id} key={item.id}>{item.trade_date} · {item.strategy_id} · {regimeLabel(item.effective_regime)}{item.is_manual_override ? ' · 人工覆写' : ''}</option>)}
             </select>
           </label>
-          <div className="flex items-center gap-2 text-xs text-muted">
-            <FileClock size={14} aria-hidden="true" />
-            {snapshotsQuery.isLoading ? '正在读取历史快照…' : !offset && snapshotsQuery.data && snapshotsQuery.data.total <= SNAPSHOT_LIMIT
-              ? `当前策略有 ${formatNullableNumber(snapshotsQuery.data.total, 0)} 条历史记录` : null}
+          <div className="flex min-h-9 items-center gap-2 text-xs tabular-nums text-muted">
+            <FileClock size={14} className="shrink-0" aria-hidden="true" />
+            <span>{snapshotsQuery.isLoading ? '正在读取历史快照…' : !offset && snapshotsQuery.data && snapshotsQuery.data.total <= SNAPSHOT_LIMIT
+              ? `当前策略有 ${formatNullableNumber(snapshotsQuery.data.total, 0)} 条历史记录` : null}</span>
             <HistoryPager label="快照" offset={offset} total={snapshotsQuery.data?.total} limit={SNAPSHOT_LIMIT}
               busy={submitting || snapshotsQuery.isFetching} onChange={(next) => changeHistory(strategyId, next)} />
           </div>
@@ -823,21 +818,21 @@ export function TodayDashboardPage({
       {screeningStatus === 'no_regime' && <div className="mb-5"><BoundaryCard status="no_regime" onChooseOverride={chooseManualOverride} /></div>}
       {screeningStatus === 'cash_only' && <div className="mb-5"><BoundaryCard status="cash_only" onChooseOverride={chooseManualOverride} /></div>}
       {screeningStatus === 'ok' && selectedSnapshotId !== null && snapshotQuery.isLoading && (
-        <div className="mb-5 flex min-h-24 items-center justify-center rounded-2xl border border-line bg-panel text-sm text-muted">已保存快照，正在读取候选与归因…</div>
+        <div className="panel-surface mb-5 flex min-h-24 items-center justify-center text-sm text-muted">已保存快照，正在读取候选与归因…</div>
       )}
 
       {screeningStatus === 'ok' && selectedSnapshotId !== null && snapshot && (
-        <div className={`grid items-start gap-4 ${selectedCandidate ? 'xl:grid-cols-[minmax(0,1.35fr)_minmax(380px,0.85fr)] 2xl:grid-cols-[minmax(0,1fr)_min(34vw,46rem)]' : 'grid-cols-1'}`}>
-          <section className="min-w-0 overflow-hidden rounded-2xl border border-line bg-panel shadow-card" aria-labelledby="candidate-title">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-4">
+        <div className={`grid items-start gap-4 transition-opacity duration-150 ${snapshotQuery.isPlaceholderData ? 'opacity-80' : 'opacity-100'} ${selectedCandidate ? 'xl:grid-cols-[minmax(0,1.35fr)_minmax(380px,0.85fr)] 2xl:grid-cols-[minmax(0,1fr)_min(34vw,46rem)]' : 'grid-cols-1'}`}>
+          <section className="panel-surface min-w-0 overflow-hidden" aria-labelledby="candidate-title">
+            <div className="panel-header">
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2.5">
                   <CheckCircle2 size={16} className="text-fall" aria-hidden="true" />
-                  <h2 className="text-sm font-semibold text-ink" id="candidate-title">候选清单</h2>
-                  <span className="rounded-md bg-tide-soft px-2 py-0.5 font-mono text-xs font-semibold text-tide-ink">{snapshot.trade_date}</span>
-                  {snapshot.is_manual_override && <span className="rounded-md bg-warning-soft px-2 py-0.5 text-xs font-semibold text-warning">人工覆写视角</span>}
+                  <h2 className="text-base font-semibold text-ink" id="candidate-title">候选清单</h2>
+                  <span className="font-mono text-xs font-semibold tabular-nums text-tide-ink">{snapshot.trade_date}</span>
+                  {snapshot.is_manual_override && <span className="border-l-2 border-warning pl-2 text-xs font-semibold text-warning">人工覆写视角</span>}
                 </div>
-                <p className="mt-1 text-xs text-muted">
+                <p className="mt-0.5 text-xs tabular-nums text-muted">
                   {snapshot.strategy_id} · {regimeLabel(snapshot.effective_regime)} · {formatNullableNumber(snapshot.candidates.length, 0)} 只候选 · 快照 #{snapshot.id}
                 </p>
               </div>
@@ -905,12 +900,12 @@ export function TodayDashboardPage({
         <div className="mb-5"><ErrorBanner error={snapshotQuery.error instanceof ApiRequestError ? snapshotQuery.error.apiError : null} /></div>
       )}
       {screeningStatus === 'ok' && selectedSnapshotId === null && (
-        <div className="rounded-2xl border border-warning/30 bg-warning-soft p-4 text-sm text-ink" role="status">
+        <div className="rounded-xl border border-warning/30 bg-warning-soft p-4 text-sm text-ink" role="status">
           引擎返回了有效状态，但没有快照编号，因此不会从扁平响应渲染候选行。
         </div>
       )}
       {screeningStatus === 'idle' && !emptyRegime && (
-        <div className="flex min-h-56 flex-col items-center justify-center rounded-2xl border border-dashed border-line bg-panel px-6 text-center">
+        <div className="panel-surface flex min-h-56 flex-col items-center justify-center px-6 text-center">
           <div className="flex size-12 items-center justify-center rounded-2xl bg-tide-soft text-tide-ink">
             <BarChart3 size={21} aria-hidden="true" />
           </div>

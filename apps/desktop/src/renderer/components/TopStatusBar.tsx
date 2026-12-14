@@ -1,30 +1,20 @@
 import { useState } from 'react';
-import { Activity, AlertTriangle, ArrowDownToLine, RotateCw } from 'lucide-react';
+import { Activity, AlertTriangle, ArrowDownToLine, Database, RotateCw } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { formatDateRange } from '../../shared/formatters';
 import { jobStore, useJobStore } from '../lib/job-store';
 import { queryClient } from '../lib/query-client';
 import { ApiRequestError, requireApiData } from '../lib/api-client';
-import { useTheme, type ThemePreference } from '../lib/theme';
 import { ErrorBanner } from './ErrorBanner';
 import { RegimeBadge } from './RegimeBadge';
 import { SyncDialog } from './SyncDialog';
 
-const THEME_OPTIONS: Array<{ value: ThemePreference; label: string }> = [
-  { value: 'system', label: '跟随系统' },
-  { value: 'light', label: '浅色' },
-  { value: 'dark', label: '深色' },
-];
-
 export function TopStatusBar({
-  activePageLabel,
   onOpenDataCenter,
 }: {
-  activePageLabel?: string | undefined;
   onOpenDataCenter: () => void;
 }) {
   const { engine, syncBlocked, notice } = useJobStore();
-  const { preference, setPreference } = useTheme();
   const [syncOpen, setSyncOpen] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const ready = engine.status === 'READY';
@@ -86,26 +76,21 @@ export function TopStatusBar({
     <>
       <header className="sticky top-0 z-20 border-b border-line bg-panel/95 backdrop-blur-sm">
         <div
-          className={`titlebar-drag flex min-h-11 flex-wrap items-center justify-between gap-3 px-5 py-1.5 ${isWinOverlay ? 'titlebar-win-overlay' : ''}`}
+          className={`titlebar-drag flex h-11 flex-nowrap items-center justify-between gap-3 px-6 ${isWinOverlay ? 'titlebar-win-overlay' : ''}`}
         >
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            {activePageLabel && (
-              <>
-                <span className="text-sm font-semibold tracking-tight text-ink">{activePageLabel}</span>
-                <span className="h-3.5 w-px bg-line" aria-hidden="true" />
-              </>
-            )}
-
+          <div className="flex min-w-0 flex-nowrap items-center gap-3 overflow-hidden">
             <RegimeBadge regime={system.data?.latest_regime?.confirmed_regime} />
 
-            <div className="flex items-center gap-1.5 text-xs text-muted">
-              <Activity size={14} strokeWidth={1.5} className="text-muted" aria-hidden="true" />
-              <span className="tabular-nums">{formatDateRange(system.data?.market_date_bounds)}</span>
+            <span className="h-3.5 w-px shrink-0 bg-line" aria-hidden="true" />
+
+            <div className="flex shrink-0 items-center gap-1.5 text-xs text-muted">
+              <Activity size={14} strokeWidth={1.6} className="shrink-0 text-muted" aria-hidden="true" />
+              <span className="whitespace-nowrap tabular-nums">{formatDateRange(system.data?.market_date_bounds)}</span>
             </div>
 
-            <span className="hidden h-3.5 w-px bg-line lg:block" aria-hidden="true" />
+            <span className="h-3.5 w-px shrink-0 bg-line" aria-hidden="true" />
 
-            <div className="flex items-center gap-1.5" aria-live="polite">
+            <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap" aria-live="polite">
               <span className={`size-2 rounded-full ${lifecycleTone}`} aria-hidden="true" />
               <span className="text-xs font-medium text-secondary">{lifecycleLabel}</span>
               {(engine.status === 'FAILED' || engine.status === 'STOPPED') && (
@@ -116,39 +101,32 @@ export function TopStatusBar({
             </div>
 
             {system.data && (
-              <span className="hidden text-xs font-medium text-muted xl:inline-flex">
-                Tushare {system.data.tushare_configured ? '已配置' : '未配置'}
-              </span>
+              <>
+                <span className="hidden h-3.5 w-px shrink-0 bg-line xl:block" aria-hidden="true" />
+                <span className="hidden shrink-0 whitespace-nowrap text-xs font-medium text-muted xl:inline-flex">
+                  Tushare {system.data.tushare_configured ? '已配置' : '未配置'}
+                </span>
+              </>
             )}
           </div>
 
-          <div className="flex items-center gap-2">
-            <div className="segmented" role="group" aria-label="界面主题">
-              {THEME_OPTIONS.map((option) => (
-                <button
-                  key={option.value}
-                  type="button"
-                  className={`segmented-btn ${preference === option.value ? 'segmented-btn-active' : ''}`}
-                  aria-pressed={preference === option.value}
-                  onClick={() => setPreference(option.value)}
-                >
-                  {option.label}
-                </button>
-              ))}
-            </div>
-
-            <button className="button-secondary button-sm" type="button" onClick={onOpenDataCenter} disabled={!ready}>
-              <AlertTriangle size={14} strokeWidth={1.5} aria-hidden="true" />
+          <div className="flex shrink-0 items-center gap-2">
+            <button className="button-secondary button-sm whitespace-nowrap" type="button" onClick={onOpenDataCenter} disabled={!ready}>
+              {warningCount > 0 ? (
+                <AlertTriangle size={14} strokeWidth={1.6} className="text-warning" aria-hidden="true" />
+              ) : (
+                <Database size={14} strokeWidth={1.6} aria-hidden="true" />
+              )}
               <span>数据覆盖</span>
               {warningCount > 0 && (
-                <span className="rounded bg-warning-soft px-1.5 py-0.5 font-mono text-xs font-medium tabular-nums text-warning">
+                <span className="font-mono text-xs font-semibold tabular-nums text-warning">
                   {warningCount}
                 </span>
               )}
             </button>
 
-            <button className="button-primary button-sm" type="button" onClick={() => setSyncOpen(true)} disabled={!ready || syncBlocked}>
-              <ArrowDownToLine size={14} strokeWidth={1.5} aria-hidden="true" />
+            <button className="button-primary button-sm whitespace-nowrap" type="button" onClick={() => setSyncOpen(true)} disabled={!ready || syncBlocked}>
+              <ArrowDownToLine size={14} strokeWidth={1.6} aria-hidden="true" />
               <span>{syncBlocked ? '同步进行中' : '增量同步'}</span>
             </button>
           </div>

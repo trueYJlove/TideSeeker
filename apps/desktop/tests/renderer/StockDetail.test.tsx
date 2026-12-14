@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { EChartsOption } from 'echarts';
 import type { components } from '../../src/shared/api-types';
 import { StockDetailPage } from '../../src/renderer/pages/StockDetail';
+import { getChartPalette } from '../../src/renderer/lib/chart-theme';
 import type { StockContext } from '../../src/renderer/lib/navigation';
 
 const chartMocks = vi.hoisted(() => {
@@ -249,8 +250,9 @@ describe('StockDetail', () => {
     expect(option).toBeTruthy();
     const series = (option as { series: Array<{ data?: Array<{ value: number; itemStyle: { color: string } }> }> }).series[0];
     expect(series?.data?.map((item) => item.value)).toEqual([0.6, -0.3]);
-    expect(series?.data?.[0]?.itemStyle.color).toBe('#c43842');
-    expect(series?.data?.[1]?.itemStyle.color).toBe('#167b59');
+    const lightPalette = getChartPalette('light');
+    expect(series?.data?.[0]?.itemStyle.color).toBe(lightPalette.rise);
+    expect(series?.data?.[1]?.itemStyle.color).toBe(lightPalette.fall);
     const tooltip = (option as { tooltip: { formatter: (input: unknown) => string } }).tooltip;
     const tooltipText = tooltip.formatter([{ dataIndex: 0 }]);
     expect(tooltipText).toContain('momentum&lt;svg&gt;');

@@ -16,15 +16,15 @@ export function JobProgressBar() {
   const label = job.jobType === 'SYNC' ? '行情同步' : '回测任务';
 
   return (
-    <section className="mx-6 mt-4 rounded-xl border border-line bg-panel px-5 py-3.5 shadow-card" aria-label="后台作业进度">
+    <section className="border-b border-line bg-panel px-6 py-3" aria-label="后台作业进度">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <span className="flex size-8 items-center justify-center rounded-lg bg-tide-soft text-tide-ink" aria-hidden="true">
-          <LoaderCircle className="animate-spin motion-reduce:animate-none" size={16} strokeWidth={1.5} />
+        <span className="flex size-7 items-center justify-center rounded-lg bg-tide-soft text-tide-ink" aria-hidden="true">
+          <LoaderCircle className="animate-spin motion-reduce:animate-none" size={15} strokeWidth={1.6} />
         </span>
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2 text-sm font-medium text-ink">
+          <div className="flex items-center gap-2.5 text-sm font-medium text-ink">
             <span>{label}</span>
-            <span className="rounded-md bg-surface-raised px-2 py-0.5 text-xs font-medium text-secondary">
+            <span className="text-xs font-medium text-tide-ink">
               {STATUS_LABELS[job.status] ?? job.status}
             </span>
           </div>
@@ -42,7 +42,7 @@ export function JobProgressBar() {
           )}
         </div>
       </div>
-      <progress className="job-progress mt-3" max={100} value={percent ?? undefined} aria-label={`${label}进度`} />
+      <progress className="job-progress mt-2.5" max={100} value={percent ?? undefined} aria-label={`${label}进度`} />
     </section>
   );
 }

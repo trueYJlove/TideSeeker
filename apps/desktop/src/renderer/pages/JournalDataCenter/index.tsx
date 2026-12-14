@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Activity, ArrowDownToLine, Database, FileClock, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import type { components } from '../../../shared/api-types';
 import type { ApiError } from '../../../shared/ipc-contract';
@@ -113,7 +113,7 @@ function IndexCoverageTile({ series }: { series: Coverage['index_daily'] }) {
 }
 
 function CoverageTile({ label, value, detail }: { label: string; value: string; detail: string }) {
-  return <div className="rounded-xl border border-line bg-panel p-4"><div className="text-xs font-medium text-muted">{label}</div><div className="mt-2 text-sm font-semibold text-ink">{value}</div><div className="mt-1 text-xs leading-5 text-muted">{detail}</div></div>;
+  return <div className="kpi-cell"><div className="text-xs font-medium text-muted">{label}</div><div className="mt-1.5 text-base font-semibold tabular-nums text-ink">{value}</div><div className="mt-1 text-xs leading-5 text-muted">{detail}</div></div>;
 }
 
 export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsumeDraft, onOpenStock }: JournalDataCenterPageProps) {
@@ -166,6 +166,7 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
       ...(regime ? { regime } : {}),
     })),
     enabled: ready && activeTab === 'trades',
+    placeholderData: keepPreviousData,
     retry: false,
   });
   useEffect(() => {
@@ -324,20 +325,17 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
   return (
     <div>
       {confirmation}
-      <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="page-title">交易复盘与数据中心</h1>
-          <p className="mt-2 max-w-3xl text-sm leading-6 text-muted">记录人工交易、核对数据覆盖与同步历史；所有数据保存在本机工作区。</p>
-        </div>
-        <span className={`rounded-md px-2.5 py-1 text-xs font-medium ${ready ? 'bg-fall-soft text-fall' : 'bg-warning-soft text-warning'}`} role="status">{ready ? '本地引擎就绪' : '等待本地引擎就绪'}</span>
+      <div className="mb-5 flex flex-wrap items-baseline gap-x-4 gap-y-2">
+        <h1 className="page-title">交易复盘与数据中心</h1>
+        <p className="max-w-3xl text-sm leading-6 text-muted">记录人工交易、核对数据覆盖与同步历史；所有数据保存在本机工作区。</p>
       </div>
 
-      <div className="mb-5 flex gap-2 border-b border-line" role="tablist" aria-label="交易与数据中心">
-        <button className={`px-4 py-3 text-sm font-semibold transition-colors ${activeTab === 'trades' ? 'border-b-2 border-tide text-tide' : 'text-muted hover:text-ink'}`} type="button" role="tab" aria-selected={activeTab === 'trades'} onClick={() => onTabChange('trades')}>人工交易复盘</button>
-        <button className={`px-4 py-3 text-sm font-semibold transition-colors ${activeTab === 'data' ? 'border-b-2 border-tide text-tide' : 'text-muted hover:text-ink'}`} type="button" role="tab" aria-selected={activeTab === 'data'} onClick={() => onTabChange('data')}>本地数据中心</button>
+      <div className="tab-bar mb-5" role="tablist" aria-label="交易与数据中心">
+        <button className={`tab-item ${activeTab === 'trades' ? 'tab-item-active' : ''}`} type="button" role="tab" aria-selected={activeTab === 'trades'} onClick={() => onTabChange('trades')}>人工交易复盘</button>
+        <button className={`tab-item ${activeTab === 'data' ? 'tab-item-active' : ''}`} type="button" role="tab" aria-selected={activeTab === 'data'} onClick={() => onTabChange('data')}>本地数据中心</button>
       </div>
 
-      {!ready && <div className="mb-5 rounded-xl border border-dashed border-line bg-panel p-5 text-sm text-muted" role="status">引擎就绪后会读取本地交易、覆盖度与同步历史。当前查询和写操作均已暂停。</div>}
+      {!ready && <div className="panel-surface mb-5 border-dashed p-5 text-sm text-muted" role="status">引擎就绪后会读取本地交易、覆盖度与同步历史。当前查询和写操作均已暂停。</div>}
       {pageError && <div className="mb-5"><ErrorBanner error={pageError} onDismiss={() => setPageError(null)} /></div>}
 
       {activeTab === 'trades' ? (
@@ -350,12 +348,12 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
             <TradeMetric label="相对模型 Top-K 平均超额" value={formatPercent(summary?.avg_excess_return_pct)} note="按有效模型基准记录计算" tone={changeTone(summary?.avg_excess_return_pct ?? null)} />
           </div>
 
-          <section className="rounded-2xl border border-line bg-panel shadow-card" aria-labelledby="journal-table-title">
-            <div className="flex flex-wrap items-end justify-between gap-3 border-b border-line px-5 py-4">
-              <div><div className="flex items-center gap-2"><Activity size={16} strokeWidth={1.5} className="text-muted" aria-hidden="true" /><h2 className="text-sm font-semibold" id="journal-table-title">人工交易台账</h2></div><p className="mt-1 text-xs text-muted">点击证券代码查看个股归因与相关记录。</p></div>
+          <section className="panel-surface overflow-hidden" aria-labelledby="journal-table-title">
+            <div className="panel-header">
+              <div><div className="flex items-center gap-2"><Activity size={16} strokeWidth={1.6} className="text-muted" aria-hidden="true" /><h2 className="text-base font-semibold text-ink" id="journal-table-title">人工交易台账</h2></div><p className="mt-0.5 text-xs text-muted">点击证券代码查看个股归因与相关记录。</p></div>
               <button className="button-primary" type="button" onClick={openCreateForm} disabled={!ready}><Plus size={15} aria-hidden="true" />记录新交易</button>
             </div>
-            <div className="flex flex-wrap items-end gap-3 border-b border-line bg-surface px-5 py-4">
+            <div className="flex flex-wrap items-end gap-3 border-b border-line bg-surface/60 px-5 py-4">
               <StockPicker mode="filter" value={filterInput} onChange={changeFilter} onSelect={changeFilter} disabled={!ready} />
               <label className="field-label min-w-[140px]">持仓状态<select className="field-input" value={status} onChange={(event) => { setTradeOffset(0); setStatus(event.target.value as TradeStatus); }} disabled={!ready}><option value="ALL">全部</option><option value="OPEN">持仓中</option><option value="CLOSED">已平仓</option></select></label>
               <label className="field-label min-w-[160px]">入场市场状态<select className="field-input" value={regime} onChange={(event) => { setTradeOffset(0); setRegime(event.target.value); }} disabled={!ready}><option value="">全部状态</option><option value="BULL_LARGE">大盘趋势</option><option value="BULL_SMALL">小盘趋势</option><option value="OSC_LARGE">大盘震荡</option><option value="OSC_SMALL">小盘震荡</option><option value="BEAR_RISK_OFF">风险防御</option></select></label>
@@ -368,25 +366,25 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
             )}
             {tradesQuery.error ? <div className="p-5"><ErrorBanner error={toApiError(tradesQuery.error, '无法读取交易复盘记录。')} /></div> : tradesQuery.isLoading && ready ? <div className="flex min-h-48 items-center justify-center text-sm text-muted">读取交易记录…</div> : trades.length === 0 ? (
               <div className="flex min-h-64 flex-col items-center justify-center px-6 text-center" role="status">
-                <div className="flex size-12 items-center justify-center rounded-2xl bg-tide-soft text-tide"><FileClock size={21} aria-hidden="true" /></div>
+                <div className="flex size-12 items-center justify-center rounded-2xl bg-tide-soft text-tide-ink"><FileClock size={21} aria-hidden="true" /></div>
                 <h3 className="mt-3 text-sm font-semibold text-ink">还没有符合条件的交易记录</h3>
                 <p className="mt-1 max-w-md text-xs leading-5 text-muted">可以从今日候选或个股详情带入信号，也可以手动记录一笔实际成交。</p>
                 <button className="button-secondary mt-4" type="button" onClick={openCreateForm} disabled={!ready}>记录第一笔交易</button>
               </div>
             ) : (
-              <div className="workspace-table overflow-auto rounded-b-2xl">
+              <div className={`workspace-table overflow-auto transition-opacity duration-150 ${tradesQuery.isPlaceholderData ? 'opacity-80' : 'opacity-100'}`}>
                 <table className="min-w-[1240px] w-full text-left text-xs">
-                  <thead className="sticky top-0 z-[1] bg-surface text-xs font-medium text-muted"><tr>{['证券', '状态', '入场日 / 价格', '平仓日 / 价格', '税前毛收益', '相对 Top-K', '排名 / 入场状态', '复权', '备注', '操作'].map((label) => <th className="px-3 py-3" key={label}>{label}</th>)}</tr></thead>
+                  <thead className="sticky top-0 z-[1] bg-surface text-xs font-medium text-muted"><tr>{(['证券', '状态', '入场日 / 价格', '平仓日 / 价格', '税前毛收益', '相对 Top-K', '排名 / 入场状态', '复权', '备注', '操作'] as const).map((label, index) => <th className={`px-3 py-3 ${index >= 2 && index <= 5 ? 'text-right' : ''}`} key={label}>{label}</th>)}</tr></thead>
                   <tbody>{trades.map((trade) => (
                     <tr className="border-t border-line/70 hover:bg-surface" key={trade.id}>
-                      <td className="whitespace-nowrap px-3 py-3"><button className="font-mono font-semibold text-tide underline-offset-2 hover:underline" type="button" onClick={() => onOpenStock({ tsCode: trade.ts_code, ...(trade.snapshot_id !== null ? { snapshotId: trade.snapshot_id } : {}), tradeDate: trade.entry_date, source: 'journal', returnTo: 'journal' })}>{trade.ts_code}</button><div className="mt-1 text-xs text-muted">{trade.entry_shares} 股</div></td>
-                      <td className="px-3 py-3"><span className={`rounded-md px-2 py-0.5 text-xs font-medium ${trade.exit_date ? 'bg-surface-raised text-muted' : 'bg-fall-soft text-fall'}`}>{trade.exit_date ? '已平仓' : '持仓中'}</span></td>
-                      <td className="whitespace-nowrap px-3 py-3 tabular-nums">{trade.entry_date}<div className="mt-1 text-muted">¥{formatNullableNumber(trade.entry_price, 2)}</div></td>
-                      <td className="whitespace-nowrap px-3 py-3 tabular-nums">{trade.exit_date ?? '—'}<div className="mt-1 text-muted">{trade.exit_price === null ? '—' : `¥${formatNullableNumber(trade.exit_price, 2)}`}</div></td>
-                      <td className={`whitespace-nowrap px-3 py-3 font-semibold tabular-nums ${changeTone(trade.realized_return_pct)}`}>{formatPercent(trade.realized_return_pct)}</td>
-                      <td className={`whitespace-nowrap px-3 py-3 tabular-nums ${changeTone(trade.realized_return_pct !== null && trade.benchmark_topk_return_pct !== null ? trade.realized_return_pct - trade.benchmark_topk_return_pct : null)}`}>{trade.realized_return_pct !== null && trade.benchmark_topk_return_pct !== null ? formatPercent(trade.realized_return_pct - trade.benchmark_topk_return_pct) : '—'}</td>
-                      <td className="whitespace-nowrap px-3 py-3">{trade.model_rank_at_entry === null ? '—' : `#${trade.model_rank_at_entry}`}<div className="mt-1 text-muted">{regimeLabel(trade.regime_at_entry)}</div></td>
-                      <td className="px-3 py-3">{trade.is_adj_corrected ? <span className="rounded-md bg-fall-soft px-2 py-1 text-xs font-semibold text-fall">已复权修正</span> : <span className="text-muted">{trade.realized_return_source === 'UNKNOWN' ? '口径未知' : trade.realized_return_source === 'RAW' ? '裸价' : '—'}</span>}</td>
+                      <td className="whitespace-nowrap px-3 py-3"><button className="font-mono font-semibold text-tide-ink underline-offset-2 hover:underline" type="button" onClick={() => onOpenStock({ tsCode: trade.ts_code, ...(trade.snapshot_id !== null ? { snapshotId: trade.snapshot_id } : {}), tradeDate: trade.entry_date, source: 'journal', returnTo: 'journal' })}>{trade.ts_code}</button><div className="mt-1 text-xs tabular-nums text-muted">{trade.entry_shares} 股</div></td>
+                      <td className="px-3 py-3"><span className={`text-xs font-semibold ${trade.exit_date ? 'text-muted' : 'text-fall'}`}>{trade.exit_date ? '已平仓' : '持仓中'}</span></td>
+                      <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums">{trade.entry_date}<div className="mt-1 text-muted">¥{formatNullableNumber(trade.entry_price, 2)}</div></td>
+                      <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums">{trade.exit_date ?? '—'}<div className="mt-1 text-muted">{trade.exit_price === null ? '—' : `¥${formatNullableNumber(trade.exit_price, 2)}`}</div></td>
+                      <td className={`whitespace-nowrap px-3 py-3 text-right font-semibold tabular-nums ${changeTone(trade.realized_return_pct)}`}>{formatPercent(trade.realized_return_pct)}</td>
+                      <td className={`whitespace-nowrap px-3 py-3 text-right tabular-nums ${changeTone(trade.realized_return_pct !== null && trade.benchmark_topk_return_pct !== null ? trade.realized_return_pct - trade.benchmark_topk_return_pct : null)}`}>{trade.realized_return_pct !== null && trade.benchmark_topk_return_pct !== null ? formatPercent(trade.realized_return_pct - trade.benchmark_topk_return_pct) : '—'}</td>
+                      <td className="whitespace-nowrap px-3 py-3 tabular-nums">{trade.model_rank_at_entry === null ? '—' : `#${trade.model_rank_at_entry}`}<div className="mt-1 text-muted">{regimeLabel(trade.regime_at_entry)}</div></td>
+                      <td className="px-3 py-3">{trade.is_adj_corrected ? <span className="text-xs font-semibold text-fall">已复权修正</span> : <span className="text-muted">{trade.realized_return_source === 'UNKNOWN' ? '口径未知' : trade.realized_return_source === 'RAW' ? '裸价' : '—'}</span>}</td>
                       <td className="max-w-[180px] truncate px-3 py-3 text-muted" title={trade.note ?? undefined}>{trade.note ?? '—'}</td>
                       <td className="whitespace-nowrap px-3 py-2"><div className="flex gap-1"><button className="button-secondary button-sm" type="button" onClick={() => openEditForm(trade)} disabled={!ready}>{trade.exit_date ? '编辑' : '平仓 / 编辑'}</button><button className="icon-button !min-h-8 !min-w-8 text-rise" type="button" aria-label={`删除 ${trade.ts_code} 交易记录`} onClick={() => requestDeleteTrade(trade)} disabled={!ready}><Trash2 size={14} aria-hidden="true" /></button></div></td>
                     </tr>
@@ -399,51 +397,51 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
       ) : (
         <section className="space-y-5" aria-label="本地数据中心">
           {(coverageQuery.error || systemQuery.error) && <ErrorBanner error={toApiError(coverageQuery.error ?? systemQuery.error, '无法读取本地数据中心信息。')} />}
-          <section className="rounded-2xl border border-line bg-panel p-5 shadow-card" aria-labelledby="coverage-title">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+          <section className="panel-surface overflow-hidden" aria-labelledby="coverage-title">
+            <div className="panel-header">
               <div>
                 <div className="flex items-center gap-2">
-                  <Database size={16} strokeWidth={1.5} className="text-muted" aria-hidden="true" />
-                  <h2 className="text-sm font-semibold" id="coverage-title">数据覆盖度</h2>
+                  <Database size={16} strokeWidth={1.6} className="text-muted" aria-hidden="true" />
+                  <h2 className="text-base font-semibold text-ink" id="coverage-title">数据覆盖度</h2>
                 </div>
-                <p className="mt-1 text-xs text-muted">本地日历中，任一标的有记录即计作当日覆盖，不代表全部个股数据齐全。</p>
+                <p className="mt-0.5 text-xs text-muted">本地日历中，任一标的有记录即计作当日覆盖，不代表全部个股数据齐全。</p>
               </div>
-              <div className="flex flex-wrap gap-2 text-xs">
-                {latestRun && <span className="rounded-md bg-surface-raised px-2 py-0.5 text-muted">最近来源 · {latestRun.provider} · {syncRunStatusLabel(latestRun.status)}</span>}
-                {latestRun?.pit_mode && <span className="rounded-md bg-surface-raised px-2 py-0.5 text-muted">PIT · {latestRun.pit_mode}</span>}
-                {latestRun?.st_mode && <span className="rounded-md bg-surface-raised px-2 py-0.5 text-muted">ST · {latestRun.st_mode}</span>}
+              <div className="meta-row">
+                {latestRun && <span>最近来源 · {latestRun.provider} · {syncRunStatusLabel(latestRun.status)}</span>}
+                {latestRun?.pit_mode && <span>PIT · {latestRun.pit_mode}</span>}
+                {latestRun?.st_mode && <span>ST · {latestRun.st_mode}</span>}
                 {latestRun?.mv_mode && (
-                  <span className="rounded-md bg-surface-raised px-2 py-0.5 text-muted"
+                  <span
                     title="仅说明最近一次成功同步写入的非空市值。沿用值不是本次数据源提供，可能包含估算值或来源未核实的旧记录。">
                     本次市值 · {CAP_WRITE_LABELS[latestRun.mv_mode] ?? '来源未核实'}
                   </span>
                 )}
-                {systemQuery.data && <span className="rounded-md bg-surface-raised px-2 py-0.5 text-muted">Tushare Pro · {systemQuery.data.tushare_configured ? '已配置' : '未配置'}</span>}
+                {systemQuery.data && <span>Tushare Pro · {systemQuery.data.tushare_configured ? '已配置' : '未配置'}</span>}
               </div>
             </div>
-            {coverageQuery.isLoading && ready ? <div className="mt-4 flex min-h-24 items-center justify-center text-sm text-muted">读取本地数据覆盖…</div> : coverage ? (
-              <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+            {coverageQuery.isLoading && ready ? <div className="flex min-h-24 items-center justify-center p-5 text-sm text-muted">读取本地数据覆盖…</div> : coverage ? (
+              <div className="grid gap-px bg-line sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
                 <CoverageTile label="交易日历" value={`${formatNullableNumber(coverage.calendar.trading_sessions, 0)} 个交易日`} detail={formatDateRange({ start: coverage.calendar.start, end: coverage.calendar.end })} />
                 <button type="button" aria-expanded={dailyOpen} aria-controls={dailyOpen ? 'daily-records' : undefined}
                   onClick={() => setDailyOpen((value) => !value)}
-                  className={`flex flex-col rounded-xl border p-4 text-left transition-colors hover:border-tide ${dailyOpen ? 'border-tide bg-tide-soft' : 'border-line bg-panel'}`}>
+                  className={`kpi-cell flex flex-col text-left transition-colors hover:bg-surface ${dailyOpen ? '!bg-tide-soft/55' : ''}`}>
                   <span className="flex w-full flex-wrap justify-between gap-1 text-xs font-medium text-muted">
-                    日线行情<span className="text-tide-ink">{dailyOpen ? '收起明细' : '查看明细'}</span>
+                    日线行情<span className="font-semibold text-tide-ink">{dailyOpen ? '收起明细' : '查看明细'}</span>
                   </span>
-                  <span className="mt-2 block text-sm font-semibold text-ink">{formatNullableNumber(coverage.daily_bars.valid_stock_count, 0)} 只标的</span>
-                  <span className="mt-1 block text-xs leading-5 text-muted">{formatDateRange(coverage.daily_bars)} · 覆盖 {formatCoveragePercent(coverage.daily_bars.coverage_pct)}</span>
+                  <span className="mt-1.5 block text-base font-semibold tabular-nums text-ink">{formatNullableNumber(coverage.daily_bars.valid_stock_count, 0)} 只标的</span>
+                  <span className="mt-1 block text-xs leading-5 tabular-nums text-muted">{formatDateRange(coverage.daily_bars)} · 覆盖 {formatCoveragePercent(coverage.daily_bars.coverage_pct)}</span>
                 </button>
                 <IndexCoverageTile series={coverage.index_daily} />
                 <CoverageTile label="估值日线" value={`${formatNullableNumber(coverage.valuation_daily.covered_sessions, 0)} 个交易日`} detail={`覆盖 ${formatCoveragePercent(coverage.valuation_daily.coverage_pct)}`} />
                 <CoverageTile label="财报 PIT" value={`${formatNullableNumber(coverage.financial_pit.covered_sessions, 0)} 个生效日`} detail={`${coverage.financial_pit.pit_mode ?? '暂无 PIT 模式'} · 覆盖 ${formatCoveragePercent(coverage.financial_pit.coverage_pct)}`} />
               </div>
-            ) : !ready ? <div className="mt-4 rounded-xl border border-dashed border-line bg-surface p-5 text-sm text-muted">引擎连接后将显示行情、日历、指数与估值覆盖情况。</div> : <div className="mt-4 rounded-xl border border-dashed border-line bg-surface p-5 text-sm text-muted">本地暂无覆盖数据。选择数据源和区间后，可在下方发起首次同步。</div>}
-            {dailyOpen && coverage && <DailyRecords bounds={coverage.daily_bars} ready={ready} />}
-            {coverage && coverage.daily_bars.valid_stock_count === 0 && coverage.calendar.trading_sessions === 0 && <p className="mt-3 rounded-lg bg-tide-soft/60 px-3 py-2 text-xs text-ink" role="status">本机工作区尚无行情数据；可从“增量同步”开始建立本地数据。</p>}
+            ) : !ready ? <div className="p-5 text-sm text-muted">引擎连接后将显示行情、日历、指数与估值覆盖情况。</div> : <div className="p-5 text-sm text-muted">本地暂无覆盖数据。选择数据源和区间后，可在下方发起首次同步。</div>}
+            {dailyOpen && coverage && <div className="border-t border-line px-5 pb-5"><DailyRecords bounds={coverage.daily_bars} ready={ready} /></div>}
+            {coverage && coverage.daily_bars.valid_stock_count === 0 && coverage.calendar.trading_sessions === 0 && <p className="border-t border-line bg-tide-soft/40 px-5 py-2.5 text-xs text-ink" role="status">本机工作区尚无行情数据；可从“增量同步”开始建立本地数据。</p>}
             {coverage?.warnings.length ? (
-              <ul className="mt-4 space-y-2">
+              <ul className="space-y-2 border-t border-line p-5">
                 {coverage.warnings.map((warning, index) => (
-                  <li key={`${warning.code}-${index}`} className="rounded-lg border border-warning/30 bg-warning-soft px-3 py-2 text-xs leading-5 text-ink [overflow-wrap:anywhere]">
+                  <li key={`${warning.code}-${index}`} className="notice-strip text-xs leading-5 text-ink [overflow-wrap:anywhere]">
                     <details>
                       <summary className="cursor-pointer">{Object.hasOwn(coverageLabels, warning.code) ? coverageLabels[warning.code] : warning.message}</summary>
                       <p className="mt-1 text-secondary"><code>{warning.code}</code> · {warning.message}</p>
@@ -455,8 +453,8 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
           </section>
 
           <section className="grid grid-cols-1 gap-5 xl:grid-cols-[min(36%,36rem)_minmax(0,1fr)]">
-            <div className="rounded-2xl border border-line bg-panel p-5 shadow-card" aria-labelledby="sync-form-title">
-              <div className="mb-4 flex items-center gap-2"><ArrowDownToLine size={16} strokeWidth={1.5} className="text-muted" aria-hidden="true" /><div><h2 className="text-sm font-semibold" id="sync-form-title">增量同步</h2><p className="mt-1 text-xs text-muted">任务在本机后台执行，可在顶部查看进度。</p></div></div>
+            <div className="panel-surface p-5" aria-labelledby="sync-form-title">
+              <div className="mb-4 flex items-center gap-2"><ArrowDownToLine size={16} strokeWidth={1.6} className="text-muted" aria-hidden="true" /><div><h2 className="text-base font-semibold text-ink" id="sync-form-title">增量同步</h2><p className="mt-0.5 text-xs text-muted">任务在本机后台执行，可在顶部查看进度。</p></div></div>
               <SyncForm dateBounds={systemQuery.data?.market_date_bounds ?? null} tushareConfigured={systemQuery.data?.tushare_configured} ready={ready} syncBlocked={syncBlocked} />
             </div>
 

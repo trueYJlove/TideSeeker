@@ -579,4 +579,52 @@ describe('BacktestLab workflow', () => {
     fireEvent.change(scope, { target: { value: 'YEAR' } });
     await waitFor(() => expect(segment.value).toBe(''));
   });
+
+  it('keeps the report and charts mounted without flashing loading states when switching runs', async () => {
+    const base = defaultApi();
+    const firstRun = (await base.listBacktests()).data.items[0]!;
+    const secondRun = { ...firstRun, run_id: 'run-002', strategy_id: 'smoke_test_v1', total_return: -0.0209 };
+    let resolveSecondDetail!: (value: { data: components['schemas']['BacktestDetailResponse'] }) => void;
+    let resolveSecondNav!: (value: { data: components['schemas']['BacktestNavResponse'] }) => void;
+    const api = {
+      ...base,
+      listBacktests: vi.fn(async () => ({ data: { items: [firstRun, secondRun], total: 2, limit: 10, offset: 0 } })),
+      getBacktestDetail: vi.fn((runId?: string) => (runId === 'run-002'
+        ? new Promise<{ data: components['schemas']['BacktestDetailResponse'] }>((resolve) => { resolveSecondDetail = resolve; })
+        : Promise.resolve({ data: detail }))),
+      getBacktestNav: vi.fn((runId: string, query?: { benchmark?: '000300.SH' | '000985.CSI' }) => (runId === 'run-002'
+        ? new Promise<{ data: components['schemas']['BacktestNavResponse'] }>((resolve) => { resolveSecondNav = resolve; })
+        : base.getBacktestNav(runId, query))),
+    };
+
+    renderPage(api);
+    const report = await screen.findByRole('region', { name: '回测诊断与可视化工作区' });
+    const navChart = await within(report).findByRole('img', { name: /策略净值、基准净值/ });
+    expect(within(report).getByText('run-001')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /smoke_test_v1 · 1/ }));
+    await waitFor(() => expect(api.getBacktestDetail).toHaveBeenCalledWith('run-002'));
+
+    // Previous report and ECharts DOM stay mounted while run-002 loads.
+    expect(within(report).queryByText('读取回测诊断…')).toBeNull();
+    expect(within(report).queryByText('读取净值序列…')).toBeNull();
+    expect(report.contains(navChart)).toBe(true);
+    expect(within(report).getByText('run-001')).toBeTruthy();
+
+    resolveSecondDetail({ data: { ...detail, run_id: 'run-002', strategy_id: 'smoke_test_v1' } });
+    resolveSecondNav({
+      data: {
+        run_id: 'run-002',
+        total: 2,
+        benchmark: '000300.SH',
+        items: [
+          navItem('2025-01-02', 'BULL_LARGE', 1, 1),
+          navItem('2025-01-03', 'BULL_LARGE', 0.98, 1.01),
+        ],
+      },
+    });
+
+    await within(report).findByText('run-002');
+    expect(report.contains(navChart)).toBe(true);
+  });
 });
