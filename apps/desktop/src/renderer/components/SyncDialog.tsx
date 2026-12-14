@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { FormDialog } from './FormDialog';
 import { ArrowDownToLine, X } from 'lucide-react';
 import { SyncForm } from './SyncForm';
 
@@ -19,24 +19,10 @@ export function SyncDialog({
   ready,
   syncBlocked,
 }: SyncDialogProps) {
-  useEffect(() => {
-    if (!open) return undefined;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
-
   if (!open) return null;
 
   return (
-    <div
-      className="fixed inset-0 z-40 flex items-center justify-center bg-black/45 p-6 backdrop-blur-[2px]"
-      role="presentation"
-      onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}
-    >
-      <section className="w-full max-w-xl rounded-2xl border border-line bg-panel p-6 shadow-panel" role="dialog" aria-modal="true" aria-labelledby="sync-title">
+    <FormDialog titleId="sync-title" onDismiss={onClose} dismissOnBackdrop>
         <div className="flex items-start justify-between gap-4">
           <div className="flex items-start gap-3">
             <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-tide-soft text-tide-ink">
@@ -60,7 +46,6 @@ export function SyncDialog({
             onCancel={onClose}
           />
         </div>
-      </section>
-    </div>
+    </FormDialog>
   );
 }

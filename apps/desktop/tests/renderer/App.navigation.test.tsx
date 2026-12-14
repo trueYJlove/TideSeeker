@@ -1,3 +1,4 @@
+import './dialog-test-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -136,6 +137,53 @@ beforeEach(() => vi.clearAllMocks());
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('App navigation', () => {
+  it('keeps the strategy and second page with a selected snapshot on drilldown', async () => {
+    const api = defaultApi();
+    const custom = { ...snapshot, strategy_id: 'custom_alpha', active_sub_strategy: 'bull_small' };
+    api.listStrategies.mockResolvedValue({ data: { items: ['a_share_regime_v1', 'custom_alpha'].map((id) => ({
+      id, version: '1', is_builtin: id !== 'custom_alpha', is_active: true, content_hash: 'hash',
+    })), total: 2 } });
+    api.listScreeningSnapshots.mockImplementation(async (q?: { offset?: number }) => ({
+      data: { items: [q?.offset ? custom : { ...custom, id: 43 }], total: 51, limit: 50, offset: q?.offset ?? 0 },
+    }));
+    api.getScreeningSnapshot.mockResolvedValue({ data: custom });
+    renderApp(api);
+    fireEvent.click(screen.getByRole('button', { name: '今日决策看板' }));
+    await screen.findByRole('option', { name: /custom_alpha · 1/ });
+    fireEvent.change(screen.getByLabelText('策略'), { target: { value: 'custom_alpha' } });
+    fireEvent.click(await screen.findByRole('button', { name: '下一页快照' }));
+    await waitFor(() => expect(screen.getByLabelText('历史快照').querySelector('[value="42"]')).toBeTruthy());
+    fireEvent.change(screen.getByLabelText('历史快照'), { target: { value: '42' } });
+    fireEvent.click(await screen.findByRole('button', { name: '个股归因' }));
+    expect(screen.getByTestId('stock-context').textContent).toBe('today:600001.SH:custom_alpha');
+    fireEvent.click(screen.getByRole('button', { name: '返回来源页' }));
+    await screen.findByText('合成样本甲');
+    expect(screen.getByLabelText('策略')).toHaveProperty('value', 'custom_alpha');
+    expect(screen.getByLabelText('历史快照')).toHaveProperty('value', '42');
+    expect(api.listScreeningSnapshots).toHaveBeenLastCalledWith({ strategy_id: 'custom_alpha', offset: 50, limit: 50 });
+  });
+
+  it('does not send a late screening result into a newer dashboard after leaving', async () => {
+    const api = defaultApi();
+    const result = await api.runScreening();
+    api.runScreening.mockClear();
+    let finish!: (value: typeof result) => void;
+    api.runScreening.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    renderApp(api);
+    fireEvent.click(screen.getByRole('button', { name: '今日决策看板' }));
+    const generate = screen.getByRole('button', { name: '生成候选清单' });
+    await waitFor(() => expect(generate).toHaveProperty('disabled', false));
+    fireEvent.click(generate);
+    fireEvent.click(screen.getByRole('button', { name: '风格回测实验室' }));
+    fireEvent.click(screen.getByRole('button', { name: '今日决策看板' }));
+    await screen.findByRole('option', { name: /2025-06-30/ });
+    expect(api.runScreening).toHaveBeenCalledOnce();
+    finish(result);
+    await waitFor(() => expect(api.listScreeningSnapshots.mock.calls.length).toBeGreaterThan(2));
+    expect(screen.getByLabelText('历史快照')).toHaveProperty('value', '');
+    expect(api.getScreeningSnapshot).not.toHaveBeenCalled();
+  });
+
   it('drills from a backtest trade into stock detail and restores the selected run on return', async () => {
     renderApp();
     fireEvent.click(screen.getByRole('button', { name: '选择运行' }));
@@ -226,11 +274,14 @@ describe('App navigation', () => {
     fireEvent.click(screen.getByRole('button', { name: '记一笔交易' }));
     expect(onCreateJournalDraft).toHaveBeenCalledWith({ tsCode: '600001.SH', snapshotId: 42, signalDate: '2025-06-30' });
     expect(screen.queryByRole('dialog')).toBeNull();
+    client.setQueryDefaults(['stock-attribution'], { gcTime: 60_000, staleTime: 10_000 });
+    client.setQueryData(['stock-attribution', '600001.SH', 42], { staleNote: 'old' });
     fireEvent.click(screen.getByText('行内标记'));
     fireEvent.change(screen.getByLabelText('个人标记 600001.SH'), { target: { value: 'WATCH' } });
     fireEvent.change(screen.getByLabelText('候选备注 600001.SH'), { target: { value: '行内跟踪' } });
     fireEvent.click(screen.getByRole('button', { name: '保存标记与备注' }));
     await waitFor(() => expect(api.updateScreeningCandidate).toHaveBeenCalledWith(42, '600001.SH', { user_action: 'WATCH', user_note: '行内跟踪' }));
+    await waitFor(() => expect(client.getQueryState(['stock-attribution', '600001.SH', 42])?.isInvalidated).toBe(true));
     expect(api.getScreeningSnapshot).toHaveBeenCalledWith(42);
   });
 

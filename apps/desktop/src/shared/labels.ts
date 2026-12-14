@@ -39,6 +39,7 @@ const SYNC_STATUS_LABELS: Record<string, string> = {
 };
 
 const LOW_COVERAGE_PATTERN = /^Factor\s+(\S+)\s+has minimum coverage below 10%\.$/;
+const MARKET_GAPS_PATTERN = /^No daily bars for (\d+) trading session\(s\)\. First and last quoted dates: (\d{4}-\d{2}-\d{2}) \/ (\d{4}-\d{2}-\d{2})\.$/;
 const EMPTY_SIGNALS_PATTERN = /^(\d+)\s+active signal day\(s\) had no ranked candidates\.$/;
 
 export function blockedReasonLabel(key: string): string {
@@ -60,6 +61,12 @@ export function syncRunStatusLabel(status: string): string {
 }
 
 export function formatDiagnosticWarningMessage(warning: { code: string; message: string }): string {
+  if (warning.code === 'MARKET_SESSION_GAPS') {
+    const gaps = MARKET_GAPS_PATTERN.exec(warning.message);
+    if (gaps) {
+      return `回测区间内有 ${gaps[1]} 个交易日缺少全部日线行情。首末有记录的日期为 ${gaps[2]} 和 ${gaps[3]}，请补齐数据后重跑。`;
+    }
+  }
   const lowCoverage = LOW_COVERAGE_PATTERN.exec(warning.message);
   if (lowCoverage) {
     return `因子 ${lowCoverage[1]} 最低覆盖率不足 10%（当前数据源可能缺少对应数据或历史窗口不足）`;

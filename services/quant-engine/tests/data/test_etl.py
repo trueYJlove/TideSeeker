@@ -5,11 +5,13 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
 from threading import Event, Timer
+from time import monotonic, sleep
 from typing import Any
 from uuid import uuid4
 
 import polars as pl
 import pytest
+from fastapi.testclient import TestClient
 from polars.testing import assert_frame_equal
 
 from quant_engine.config import initialize_workspace
@@ -24,10 +26,12 @@ from quant_engine.data.base import (
     TransientProviderError,
 )
 from quant_engine.data.etl import IncrementalETL, SyncCancelled
+from quant_engine.data.generations import record_parent
 from quant_engine.data.providers._rows import portable_row
 from quant_engine.data.providers.baostock import BaoStockProvider
 from quant_engine.data.providers.local_parquet import LocalParquetProvider
 from quant_engine.db.sqlite import transaction
+from quant_engine.local_api import create_app
 
 _CALENDAR = (date(2025, 6, 2), date(2025, 6, 3), date(2025, 6, 4), date(2025, 6, 5))
 _WINDOW = DateRange(_CALENDAR[1], _CALENDAR[-1])
@@ -649,3 +653,71 @@ def test_impossible_report_date_cannot_replace_valid_publication(
     assert result.failures[0][1] == "SYNC_DISCLOSURE_CONFLICT"
     assert pointer.read_bytes() == published
     assert etl.store.read("financial_pit")["net_profit_ttm"].to_list() == [100.0]
+
+
+@pytest.mark.parametrize("before_switch", [True, False])
+def test_sync_cancel_agrees_with_published_generation(
+    workspace: Path,
+    daily_bars: pl.DataFrame,
+    stock_basic: pl.DataFrame,
+    monkeypatch: pytest.MonkeyPatch,
+    before_switch: bool,
+) -> None:
+    """Hold preparation or the irreversible switch while a real API cancel arrives."""
+    config = initialize_workspace()
+    source = Source(daily_bars, stock_basic)
+    monkeypatch.setattr("quant_engine.api.routes.data._provider", lambda *_: source)
+    entered, release = Event(), Event()
+    replace = storage.replace_staged_file
+
+    def pause() -> None:
+        entered.set()
+        assert release.wait(10)
+
+    def preparing(candidate: Path, baseline: Path, root: Path) -> None:
+        record_parent(candidate, baseline, root)
+        if before_switch:
+            pause()
+
+    def committing(staged: Path, destination: Path) -> None:
+        if not before_switch and destination.name == "CURRENT":
+            pause()
+        replace(staged, destination)
+
+    monkeypatch.setattr(storage, "record_parent", preparing)
+    monkeypatch.setattr(storage, "replace_staged_file", committing)
+    with TestClient(
+        create_app(8765, "sync-test", config),
+        base_url="http://127.0.0.1:8765",
+        headers={"X-Session-Token": "sync-test"},
+    ) as client:
+        job = client.post(
+            "/api/v1/data/sync",
+            json={"provider": "baostock", "start": "2025-06-03", "end": "2025-06-05"},
+        ).json()["job"]
+        url = f"/api/v1/jobs/{job['id']}"
+        try:
+            assert entered.wait(10)
+            cancel = client.post(f"{url}/cancel")
+        finally:
+            release.set()
+        deadline = monotonic() + 10
+        while (status := client.get(url).json()["status"]) == "RUNNING":
+            assert monotonic() < deadline
+            sleep(0.01)
+        run = client.get("/api/v1/data/sync-runs").json()["items"][0]
+    etl = IncrementalETL(config)
+    if before_switch:
+        assert cancel.status_code == 200
+        assert status == "CANCELLED"
+        assert run["status"] == "PARTIAL"
+        assert not (config.data_dir / "CURRENT").exists()
+        source.calls.clear()
+        assert etl.sync(_WINDOW, source, run_id=run["id"]).status == "DONE"
+        assert not source.calls
+    else:
+        assert cancel.status_code == 409
+        assert cancel.json()["error"]["details"]["reason"] == "SYNC_PUBLISHING"
+        assert status == "SUCCEEDED"
+        assert run["status"] == "DONE"
+    assert etl.store.read("daily_bars").height == 3

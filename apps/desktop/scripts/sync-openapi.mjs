@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import openapiTS, { astToString } from 'openapi-typescript';
@@ -58,6 +58,9 @@ function assertConcreteResponses(document) {
   for (const pathItem of Object.values(document.paths ?? {})) {
     for (const operation of Object.values(pathItem ?? {})) {
       if (!operation || typeof operation !== 'object' || !('operationId' in operation)) continue;
+      if (found.has(operation.operationId)) {
+        throw new Error(`Duplicate OpenAPI operationId: ${operation.operationId}`);
+      }
       found.add(operation.operationId);
       const responses = operation.responses ?? {};
       const success = responses['200'] ?? responses['201'] ?? responses['202'];
@@ -88,12 +91,26 @@ function assertConcreteResponses(document) {
   return found.size;
 }
 
+const args = process.argv.slice(2);
+if (args.length && (args.length !== 1 || args[0] !== '--check')) {
+  throw new Error('Usage: node scripts/sync-openapi.mjs [--check]');
+}
+
 const document = exportOpenApi();
 const count = assertConcreteResponses(document);
 const generated = astToString(await openapiTS(document));
 if (generated.includes('Record<string, unknown>')) {
   throw new Error('Generated OpenAPI response types contain an untyped Record<string, unknown>');
 }
-mkdirSync(dirname(outputPath), { recursive: true });
-writeFileSync(outputPath, generated, 'utf8');
-console.log(`Generated ${count} concrete API operation types at ${outputPath}`);
+if (args[0] === '--check') {
+  // Git may check out CRLF on Windows. Do not normalize any other changes.
+  const current = existsSync(outputPath) ? readFileSync(outputPath, 'utf8') : '';
+  if (current.replaceAll('\r\n', '\n') !== generated.replaceAll('\r\n', '\n')) {
+    throw new Error('Missing or stale api-types.ts. Run pnpm --filter @tideseeker/desktop run sync:openapi and review the diff.');
+  }
+  console.log(`Verified ${count} concrete API operation types`);
+} else {
+  mkdirSync(dirname(outputPath), { recursive: true });
+  writeFileSync(outputPath, generated, 'utf8');
+  console.log(`Generated ${count} concrete API operation types at ${outputPath}`);
+}

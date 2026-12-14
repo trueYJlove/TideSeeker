@@ -42,6 +42,12 @@ describe('formatters and localized labels', () => {
     ).toContain('因子 roe_ttm 最低覆盖率不足 10%');
     expect(
       formatDiagnosticWarningMessage({
+        code: 'MARKET_SESSION_GAPS',
+        message: 'No daily bars for 2 trading session(s). First and last quoted dates: 2025-06-03 / 2025-06-05.',
+      }),
+    ).toBe('回测区间内有 2 个交易日缺少全部日线行情。首末有记录的日期为 2025-06-03 和 2025-06-05，请补齐数据后重跑。');
+    expect(
+      formatDiagnosticWarningMessage({
         code: 'EMPTY_SIGNAL_DAYS',
         message: '19 active signal day(s) had no ranked candidates.',
       }),

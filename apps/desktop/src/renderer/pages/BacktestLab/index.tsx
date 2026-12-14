@@ -13,6 +13,8 @@ import { useECharts } from '../../lib/useECharts';
 import { escapeHtml, getChartPalette } from '../../lib/chart-theme';
 import { useTheme } from '../../lib/theme';
 import { DEFAULT_HISTORY_VIEW, type BacktestHistoryView, type StockContext } from '../../lib/navigation';
+import { StockPicker } from '../../components/StockPicker';
+import { STOCK_CODE, stockQuery } from '../../lib/stock-search';
 import { ErrorBanner } from '../../components/ErrorBanner';
 import { useConfirmation } from '../../components/ConfirmationDialog';
 import { detailQuery, navQuery, quantilesQuery, tradesQuery } from './report-queries';
@@ -242,8 +244,17 @@ function TradesPanel({ runId, strategyId, onArtifactMissing, onOpenStock }: {
   const [codeInput, setCodeInput] = useState('');
   const [code, setCode] = useState('');
   const [side, setSide] = useState<'' | 'BUY' | 'SELL'>('');
+  const [reasonInput, setReasonInput] = useState('');
   const [reason, setReason] = useState('');
   const [offset, setOffset] = useState(0);
+  function changeStock(text: string) {
+    setCodeInput(text);
+    const next = stockQuery(text);
+    if (next !== code && (!next || STOCK_CODE.test(next))) {
+      setOffset(0);
+      setCode(next);
+    }
+  }
   const query = useQuery(tradesQuery(runId, PAGE_SIZE, code, side, reason, offset));
   useEffect(() => {
     if (artifactMissing(query.error)) onArtifactMissing();
@@ -253,14 +264,21 @@ function TradesPanel({ runId, strategyId, onArtifactMissing, onOpenStock }: {
   return (
     <section className="rounded-2xl border border-line bg-panel p-5" aria-labelledby="trades-title">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div><div className="flex items-center gap-2"><Table2 size={16} strokeWidth={1.5} className="text-muted" aria-hidden="true" /><h3 className="text-sm font-semibold" id="trades-title">成交明细</h3></div><p className="mt-1 text-xs text-muted">共 {formatNullableNumber(result?.total, 0)} 笔 · 按成交日倒序</p></div>
-        <form className="flex flex-wrap items-center gap-2" onSubmit={(event) => { event.preventDefault(); setOffset(0); setCode(codeInput.trim()); }}>
-          <label className="sr-only" htmlFor="trade-code">证券代码</label><input className="field-input !min-h-9 !w-32 text-xs" id="trade-code" placeholder="证券代码" value={codeInput} onChange={(event) => setCodeInput(event.target.value)} />
+        <div><div className="flex items-center gap-2"><Table2 size={16} strokeWidth={1.5} className="text-muted" aria-hidden="true" /><h3 className="text-sm font-semibold" id="trades-title">成交明细</h3></div><p className="mt-1 text-xs text-muted">共 {formatNullableNumber(result?.total, 0)} 笔 · 按回测记录顺序</p></div>
+        <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => {
+          event.preventDefault();
+          setOffset(0);
+          setReason(reasonInput.trim());
+        }}>
+          <StockPicker mode="filter" value={codeInput} onChange={changeStock} onSelect={changeStock} disabled={false} />
           <select aria-label="成交方向" className="field-input !min-h-9 !w-auto text-xs" value={side} onChange={(event) => { setOffset(0); setSide(event.target.value as '' | 'BUY' | 'SELL'); }}><option value="">全部方向</option><option value="BUY">买入</option><option value="SELL">卖出</option></select>
-          <input className="field-input !min-h-9 !w-32 text-xs" aria-label="成交原因" placeholder="成交原因" value={reason} onChange={(event) => setReason(event.target.value)} />
+          <input className="field-input !min-h-9 !w-32 text-xs" aria-label="成交原因" placeholder="成交原因" value={reasonInput} onChange={(event) => setReasonInput(event.target.value)} />
           <button className="button-secondary button-sm" type="submit" aria-label="筛选成交"><Search size={14} aria-hidden="true" /></button>
         </form>
       </div>
+      {stockQuery(codeInput) !== code && (
+        <p role="status" className="mt-2 text-xs text-muted">当前显示：{code || '全部证券'}。选择候选后应用新筛选。</p>
+      )}
       {query.isLoading ? <LoadingPanel label="读取成交明细…" /> : query.error ? <div className="mt-4"><ErrorBanner error={errorFrom(query.error)} /></div> : (
         <>
           <div className="mt-4 max-h-[clamp(420px,50vh,720px)] overflow-auto rounded-xl border border-line">

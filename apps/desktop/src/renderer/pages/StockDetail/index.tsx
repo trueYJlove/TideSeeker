@@ -189,7 +189,7 @@ export function StockDetailPage({ context, onContextChange, onReturn, onCreateJo
     setUserAction(candidateAction === 'WATCH' || candidateAction === 'BOUGHT' || candidateAction === 'SKIPPED' ? candidateAction : '');
     setUserNote(snapshot?.user_note ?? '');
     setActionError(null);
-  }, [snapshot?.snapshot_id, snapshot?.user_action, snapshot?.user_note]);
+  }, [selectedCode, snapshot?.snapshot_id, snapshot?.user_action, snapshot?.user_note]);
 
   const selectStock = (code: string) => {
     setCodeInput(code);
@@ -220,7 +220,10 @@ export function StockDetailPage({ context, onContextChange, onReturn, onCreateJo
         user_action: userAction || null,
         user_note: userNote || null,
       }));
-      await queryClient.invalidateQueries({ queryKey: ['stock-attribution', selectedCode] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['stock-attribution', selectedCode] }),
+        queryClient.invalidateQueries({ queryKey: ['screening-snapshot', snapshot.snapshot_id] }),
+      ]);
     } catch (error) {
       setActionError(error instanceof ApiRequestError ? error.apiError : { code: 'INTERNAL_ERROR', message: '保存候选标记失败。', details: null });
     } finally {

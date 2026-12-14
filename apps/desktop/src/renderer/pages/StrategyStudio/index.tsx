@@ -1,3 +1,4 @@
+import { FormDialog } from '../../components/FormDialog';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { archiveError } from '../../lib/archive-error';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -854,13 +855,7 @@ export function StrategyStudioPage({
 
       {confirmation}
       {createOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/45 p-6" role="presentation">
-          <section
-            className="my-auto w-full max-w-xl rounded-2xl border border-line bg-panel p-6 shadow-panel"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="create-strategy-title"
-          >
+        <FormDialog titleId="create-strategy-title" onDismiss={closeCreateDialog} busy={busy === 'creating'}>
             <div className="flex items-start justify-between gap-4">
               <div>
                 <h2 className="text-lg font-semibold text-ink" id="create-strategy-title">
@@ -945,8 +940,7 @@ export function StrategyStudioPage({
                 </button>
               </div>
             </form>
-          </section>
-        </div>
+        </FormDialog>
       )}
     </div>
   );

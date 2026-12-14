@@ -5,6 +5,8 @@ import type { components } from '../../../shared/api-types';
 import type { ApiError } from '../../../shared/ipc-contract';
 import { formatDateRange, formatNullableNumber, formatPercent, formatRatePercent, changeTone } from '../../../shared/formatters';
 import { syncRunStatusLabel } from '../../../shared/labels';
+import { FormDialog } from '../../components/FormDialog';
+import { HistoryPager } from '../../components/HistoryPager';
 import { StockPicker } from '../../components/StockPicker';
 import { STOCK_CODE, stockQuery } from '../../lib/stock-search';
 import { ErrorBanner } from '../../components/ErrorBanner';
@@ -16,6 +18,8 @@ import { regimeLabel } from '../../components/RegimeBadge';
 import { ApiRequestError, requireApiData, requireDeletion } from '../../lib/api-client';
 import { useJobStore } from '../../lib/job-store';
 import type { JournalDraft, JournalTab, StockContext } from '../../lib/navigation';
+
+const TRADE_LIMIT = 100;
 
 type JournalTrade = components['schemas']['JournalTradeItem'];
 type Coverage = components['schemas']['DataCoverageResponse'];
@@ -81,11 +85,24 @@ function TradeMetric({ label, value, note, tone }: { label: string; value: strin
 
 const coverageLabels: Record<string, string> = {
   MARKET_CAP_UNAVAILABLE: '当前行情缺少市值数据，依赖市值的筛选条件或因子可能无法计算。',
-  FINANCIAL_DATA_SPARSE: '按披露时点可用的财报（PIT）覆盖不足 10% 的交易日，财务因子可能缺少样本。',
+  FINANCIAL_DATA_SPARSE: '财报（PIT）生效日覆盖不足 10% 的交易日。此处统计新增生效日期，不是财务因子的可用天数。',
 };
 
 function formatCoveragePercent(value: number | null | undefined): string {
   return typeof value === 'number' && Number.isFinite(value) ? formatNullableNumber(value) + '%' : '—';
+}
+
+const indexNames: Record<string, string> = {
+  '000300.SH': '沪深 300', '000852.SH': '中证 1000', '000985.CSI': '中证全指',
+};
+
+function IndexCoverageTile({ series }: { series: Coverage['index_daily'] }) {
+  const indices = Object.entries(series);
+  const loaded = indices.filter(([, item]) => item.covered_sessions > 0).length;
+  // The same session can occur in every series. Aggregation by sum would
+  // triple-count those dates; the summary cannot reconstruct a date union.
+  return <CoverageTile label="指数行情" value={indices.length ? `${loaded} / ${indices.length} 个指数有记录` : '暂无指数记录'}
+    detail={indices.map(([code, item]) => `${indexNames[code] ?? code}：${item.covered_sessions} 日`).join(' · ')} />;
 }
 
 function CoverageTile({ label, value, detail }: { label: string; value: string; detail: string }) {
@@ -97,6 +114,7 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
   const ready = engine.status === 'READY';
   const queryClient = useQueryClient();
   const [dailyOpen, setDailyOpen] = useState(false);
+  const [tradeOffset, setTradeOffset] = useState(0);
   const [filterInput, setFilterInput] = useState('');
   const [tsCodeFilter, setTsCodeFilter] = useState('');
   const [status, setStatus] = useState<TradeStatus>('ALL');
@@ -126,13 +144,16 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
   const changeFilter = (text: string) => {
     setFilterInput(text);
     const code = stockQuery(text);
-    if (!code || STOCK_CODE.test(code)) setTsCodeFilter(code);
+    if (code !== tsCodeFilter && (!code || STOCK_CODE.test(code))) {
+      setTradeOffset(0);
+      setTsCodeFilter(code);
+    }
   };
   const tradesQuery = useQuery({
-    queryKey: ['journal-trades', tsCodeFilter, status, regime],
+    queryKey: ['journal-trades', tsCodeFilter, status, regime, tradeOffset],
     queryFn: () => requireApiData(window.tideseeker.api.listJournalTrades({
-      limit: 100,
-      offset: 0,
+      limit: TRADE_LIMIT,
+      offset: tradeOffset,
       status,
       ...(tsCodeFilter ? { ts_code: tsCodeFilter } : {}),
       ...(regime ? { regime } : {}),
@@ -156,6 +177,14 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
     setFormOpen(true);
     onConsumeDraft();
   }, [draft, onConsumeDraft]);
+
+  const tradeTotal = tradesQuery.data?.total;
+  useEffect(() => {
+    if (tradeTotal === undefined || tradesQuery.isFetching || tradesQuery.isError) return;
+    // Removing or closing the last matching trade can make this page disappear.
+    const last = Math.max(0, Math.ceil(tradeTotal / TRADE_LIMIT) - 1) * TRADE_LIMIT;
+    if (tradeOffset > last) setTradeOffset(last);
+  }, [tradeTotal, tradeOffset, tradesQuery.isFetching, tradesQuery.isError]);
 
   const trades = tradesQuery.data?.items ?? [];
   const summary = tradesQuery.data?.summary;
@@ -321,9 +350,11 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
             </div>
             <div className="flex flex-wrap items-end gap-3 border-b border-line bg-surface px-5 py-4">
               <StockPicker mode="filter" value={filterInput} onChange={changeFilter} onSelect={changeFilter} disabled={!ready} />
-              <label className="field-label min-w-[140px]">持仓状态<select className="field-input" value={status} onChange={(event) => setStatus(event.target.value as TradeStatus)} disabled={!ready}><option value="ALL">全部</option><option value="OPEN">持仓中</option><option value="CLOSED">已平仓</option></select></label>
-              <label className="field-label min-w-[160px]">入场市场状态<select className="field-input" value={regime} onChange={(event) => setRegime(event.target.value)} disabled={!ready}><option value="">全部状态</option><option value="BULL_LARGE">大盘趋势</option><option value="BULL_SMALL">小盘趋势</option><option value="OSC_LARGE">大盘震荡</option><option value="OSC_SMALL">小盘震荡</option><option value="BEAR_RISK_OFF">风险防御</option></select></label>
+              <label className="field-label min-w-[140px]">持仓状态<select className="field-input" value={status} onChange={(event) => { setTradeOffset(0); setStatus(event.target.value as TradeStatus); }} disabled={!ready}><option value="ALL">全部</option><option value="OPEN">持仓中</option><option value="CLOSED">已平仓</option></select></label>
+              <label className="field-label min-w-[160px]">入场市场状态<select className="field-input" value={regime} onChange={(event) => { setTradeOffset(0); setRegime(event.target.value); }} disabled={!ready}><option value="">全部状态</option><option value="BULL_LARGE">大盘趋势</option><option value="BULL_SMALL">小盘趋势</option><option value="OSC_LARGE">大盘震荡</option><option value="OSC_SMALL">小盘震荡</option><option value="BEAR_RISK_OFF">风险防御</option></select></label>
               <button className="button-secondary" type="button" aria-label="刷新交易记录" onClick={() => void tradesQuery.refetch()} disabled={!ready}><RefreshCw size={15} aria-hidden="true" /></button>
+              <HistoryPager label="交易" offset={tradeOffset} total={tradeTotal} limit={TRADE_LIMIT}
+                busy={!ready || tradesQuery.isFetching} onChange={setTradeOffset} />
             </div>
             {stockQuery(filterInput) !== tsCodeFilter && (
               <p className="px-5 pt-3 text-xs text-muted" role="status">当前显示：{tsCodeFilter || '全部证券'}。选择候选后应用新筛选。</p>
@@ -362,22 +393,22 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
         <section className="space-y-5" aria-label="本地数据中心">
           {(coverageQuery.error || systemQuery.error) && <ErrorBanner error={toApiError(coverageQuery.error ?? systemQuery.error, '无法读取本地数据中心信息。')} />}
           <section className="rounded-2xl border border-line bg-panel p-5 shadow-card" aria-labelledby="coverage-title">
-            <div className="flex flex-wrap items-center justify-between gap-3"><div><div className="flex items-center gap-2"><Database size={16} strokeWidth={1.5} className="text-muted" aria-hidden="true" /><h2 className="text-sm font-semibold" id="coverage-title">数据覆盖度</h2></div><p className="mt-1 text-xs text-muted">状态与覆盖信息来自本地引擎，不代表盘中实时数据。</p></div><div className="flex flex-wrap gap-2 text-xs">{latestRun && <span className="rounded-md bg-surface-raised px-2 py-0.5 text-muted">最近来源 · {latestRun.provider} · {syncRunStatusLabel(latestRun.status)}</span>}{latestRun?.pit_mode && <span className="rounded-md bg-surface-raised px-2 py-0.5 text-muted">PIT · {latestRun.pit_mode}</span>}{latestRun?.st_mode && <span className="rounded-md bg-surface-raised px-2 py-0.5 text-muted">ST · {latestRun.st_mode}</span>}{latestRun?.mv_mode && <span className="rounded-md bg-surface-raised px-2 py-0.5 text-muted">市值 · {latestRun.mv_mode}</span>}{systemQuery.data && <span className="rounded-md bg-surface-raised px-2 py-0.5 text-muted">Tushare Pro · {systemQuery.data.tushare_configured ? '已配置' : '未配置'}</span>}</div></div>
+            <div className="flex flex-wrap items-center justify-between gap-3"><div><div className="flex items-center gap-2"><Database size={16} strokeWidth={1.5} className="text-muted" aria-hidden="true" /><h2 className="text-sm font-semibold" id="coverage-title">数据覆盖度</h2></div><p className="mt-1 text-xs text-muted">本地日历中，任一标的有记录即计作当日覆盖，不代表全部个股数据齐全。</p></div><div className="flex flex-wrap gap-2 text-xs">{latestRun && <span className="rounded-md bg-surface-raised px-2 py-0.5 text-muted">最近来源 · {latestRun.provider} · {syncRunStatusLabel(latestRun.status)}</span>}{latestRun?.pit_mode && <span className="rounded-md bg-surface-raised px-2 py-0.5 text-muted">PIT · {latestRun.pit_mode}</span>}{latestRun?.st_mode && <span className="rounded-md bg-surface-raised px-2 py-0.5 text-muted">ST · {latestRun.st_mode}</span>}{latestRun?.mv_mode && <span className="rounded-md bg-surface-raised px-2 py-0.5 text-muted">市值 · {latestRun.mv_mode}</span>}{systemQuery.data && <span className="rounded-md bg-surface-raised px-2 py-0.5 text-muted">Tushare Pro · {systemQuery.data.tushare_configured ? '已配置' : '未配置'}</span>}</div></div>
             {coverageQuery.isLoading && ready ? <div className="mt-4 flex min-h-24 items-center justify-center text-sm text-muted">读取本地数据覆盖…</div> : coverage ? (
               <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
                 <CoverageTile label="交易日历" value={`${formatNullableNumber(coverage.calendar.trading_sessions, 0)} 个交易日`} detail={formatDateRange({ start: coverage.calendar.start, end: coverage.calendar.end })} />
                 <button type="button" aria-expanded={dailyOpen} aria-controls={dailyOpen ? 'daily-records' : undefined}
                   onClick={() => setDailyOpen((value) => !value)}
-                  className={`rounded-xl border p-4 text-left transition-colors hover:border-tide ${dailyOpen ? 'border-tide bg-tide-soft' : 'border-line bg-panel'}`}>
-                  <span className="flex flex-wrap justify-between gap-1 text-xs font-medium text-muted">
+                  className={`flex flex-col rounded-xl border p-4 text-left transition-colors hover:border-tide ${dailyOpen ? 'border-tide bg-tide-soft' : 'border-line bg-panel'}`}>
+                  <span className="flex w-full flex-wrap justify-between gap-1 text-xs font-medium text-muted">
                     日线行情<span className="text-tide-ink">{dailyOpen ? '收起明细' : '查看明细'}</span>
                   </span>
                   <span className="mt-2 block text-sm font-semibold text-ink">{formatNullableNumber(coverage.daily_bars.valid_stock_count, 0)} 只标的</span>
                   <span className="mt-1 block text-xs leading-5 text-muted">{formatDateRange(coverage.daily_bars)} · 覆盖 {formatCoveragePercent(coverage.daily_bars.coverage_pct)}</span>
                 </button>
-                <CoverageTile label="指数行情" value={`${Object.keys(coverage.index_daily).length} 个指数`} detail={`${formatNullableNumber(Object.values(coverage.index_daily).reduce((sum, item) => sum + item.covered_sessions, 0), 0)} 个已覆盖交易日`} />
+                <IndexCoverageTile series={coverage.index_daily} />
                 <CoverageTile label="估值日线" value={`${formatNullableNumber(coverage.valuation_daily.covered_sessions, 0)} 个交易日`} detail={`覆盖 ${formatCoveragePercent(coverage.valuation_daily.coverage_pct)}`} />
-                <CoverageTile label="财报 PIT" value={`${formatNullableNumber(coverage.financial_pit.covered_sessions, 0)} 个交易日`} detail={`${coverage.financial_pit.pit_mode ?? '暂无 PIT 模式'} · 覆盖 ${formatCoveragePercent(coverage.financial_pit.coverage_pct)}`} />
+                <CoverageTile label="财报 PIT" value={`${formatNullableNumber(coverage.financial_pit.covered_sessions, 0)} 个生效日`} detail={`${coverage.financial_pit.pit_mode ?? '暂无 PIT 模式'} · 覆盖 ${formatCoveragePercent(coverage.financial_pit.coverage_pct)}`} />
               </div>
             ) : !ready ? <div className="mt-4 rounded-xl border border-dashed border-line bg-surface p-5 text-sm text-muted">引擎连接后将显示行情、日历、指数与估值覆盖情况。</div> : <div className="mt-4 rounded-xl border border-dashed border-line bg-surface p-5 text-sm text-muted">本地暂无覆盖数据。选择数据源和区间后，可在下方发起首次同步。</div>}
             {dailyOpen && coverage && <DailyRecords bounds={coverage.daily_bars} ready={ready} />}
@@ -425,13 +456,12 @@ function TradeDialog({ form, setForm, editingTrade, signalDate, saving, error, o
   const changeCode = (tsCode: string) => set('tsCode', tsCode);
   const set = (key: keyof FormState, value: string) => setForm((current) => ({ ...current, [key]: value }));
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/45 p-6" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <section className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-line bg-panel p-6 shadow-panel" role="dialog" aria-modal="true" aria-labelledby="trade-dialog-title">
-        <div className="flex items-start justify-between gap-4"><div><h2 className="text-lg font-semibold text-ink" id="trade-dialog-title">{editingTrade ? '编辑 / 平仓' : '记录新交易'}</h2></div><button className="button-secondary button-sm" type="button" onClick={onClose}>取消</button></div>
+    <FormDialog titleId="trade-dialog-title" onDismiss={onClose} busy={saving} wide dismissOnBackdrop>
+        <div className="flex items-start justify-between gap-4"><div><h2 className="text-lg font-semibold text-ink" id="trade-dialog-title">{editingTrade ? '编辑 / 平仓' : '记录新交易'}</h2></div><button className="button-secondary button-sm" type="button" onClick={onClose} disabled={saving}>取消</button></div>
         {signalDate && !editingTrade && <div className="mt-4 rounded-lg bg-tide-soft/70 px-3 py-2 text-xs text-ink" role="status">来源信号日（只读）：<strong>{signalDate}</strong>。实际入场日可按成交情况调整。</div>}
         {editingTrade && <div className="mt-4 rounded-lg bg-surface px-3 py-2 text-xs text-muted">{editingTrade.ts_code} · 入场 {editingTrade.entry_date} · {editingTrade.entry_shares} 股。已保存的入场信息为只读，可编辑平仓信息与备注。</div>}
         <form className="mt-5 space-y-4" onSubmit={onSubmit}>
-          <div className="grid gap-4 sm:grid-cols-3">
+          <fieldset disabled={saving} className="grid gap-4 sm:grid-cols-3">
             <StockPicker mode="entry" value={form.tsCode} onChange={changeCode} onSelect={changeCode} disabled={Boolean(editingTrade) || saving} />
             <label className="field-label">实际入场日<input className="field-input" type="date" value={form.entryDate} onChange={(event) => set('entryDate', event.target.value)} required disabled={Boolean(editingTrade)} /></label>
             <label className="field-label">入场价格<input className="field-input" type="number" min="0.01" step="0.01" value={form.entryPrice} onChange={(event) => set('entryPrice', event.target.value)} required disabled={Boolean(editingTrade)} /></label>
@@ -439,13 +469,12 @@ function TradeDialog({ form, setForm, editingTrade, signalDate, saving, error, o
             <label className="field-label">平仓日（可选）<input className="field-input" type="date" value={form.exitDate} min={form.entryDate || undefined} onChange={(event) => set('exitDate', event.target.value)} /></label>
             <label className="field-label">平仓价格（可选）<input className="field-input" type="number" min="0.01" step="0.01" value={form.exitPrice} onChange={(event) => set('exitPrice', event.target.value)} /></label>
             <label className="field-label">平仓股数（可选）<input className="field-input" type="number" min="1" step="1" value={form.exitShares} onChange={(event) => set('exitShares', event.target.value)} /></label>
-          </div>
-          <label className="field-label">备注<textarea className="field-input min-h-24 resize-y py-2" value={form.note} maxLength={1000} onChange={(event) => set('note', event.target.value)} placeholder="成交背景、复盘要点或调整说明" /></label>
+          </fieldset>
+          <label className="field-label">备注<textarea disabled={saving} className="field-input min-h-24 resize-y py-2" value={form.note} maxLength={1000} onChange={(event) => set('note', event.target.value)} placeholder="成交背景、复盘要点或调整说明" /></label>
           {error && <p className="rounded-lg border border-rise/30 bg-rise-soft px-3 py-2 text-xs text-rise" role="alert">{error}</p>}
           {!editingTrade && <p className="text-xs text-muted">单表不支持半平仓；平仓三项须完整填写且股数等于入场股数。分批卖出请拆单记录。</p>}
-          <div className="flex justify-end gap-2 border-t border-line pt-4"><button className="button-secondary" type="button" onClick={onClose}>取消</button><button className="button-primary" type="submit" disabled={saving}>{saving ? '正在保存…' : editingTrade ? '保存更改' : '保存交易'}</button></div>
+          <div className="flex justify-end gap-2 border-t border-line pt-4"><button className="button-secondary" type="button" onClick={onClose} disabled={saving}>取消</button><button className="button-primary" type="submit" disabled={saving}>{saving ? '正在保存…' : editingTrade ? '保存更改' : '保存交易'}</button></div>
         </form>
-      </section>
-    </div>
+    </FormDialog>
   );
 }

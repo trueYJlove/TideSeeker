@@ -160,6 +160,9 @@ def _watch_parent(
 async def serve(handshake: TextIO, stdin_fd: int | None) -> None:
     """Reserve the loopback socket once and announce only after ASGI startup."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        # HTTP headers and small bodies may be written separately. Don't wait
+        # for a delayed ACK between writes on a persistent loopback connection.
+        listener.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         listener.bind((LOOPBACK, 0))
         port = int(listener.getsockname()[1])
         token = secrets.token_urlsafe(32)

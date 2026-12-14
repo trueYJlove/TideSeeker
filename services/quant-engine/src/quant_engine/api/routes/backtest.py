@@ -97,6 +97,21 @@ def _kpis(nav: pl.DataFrame) -> dict[str, float | None]:
 
 def _diagnostics(audit: dict[str, object]) -> list[dict[str, str]]:
     warnings: list[dict[str, str]] = []
+    quotes = audit.get("daily_quote_coverage")
+    if isinstance(quotes, dict):
+        missing = quotes.get("missing_sessions")
+        if isinstance(missing, int) and missing > 0:
+            warnings.append(
+                {
+                    "code": "MARKET_SESSION_GAPS",
+                    "severity": "warning",
+                    "message": (
+                        f"No daily bars for {missing} trading session(s). "
+                        f"First and last quoted dates: {quotes.get('first_date')} "
+                        f"/ {quotes.get('last_date')}."
+                    ),
+                }
+            )
     coverage = audit.get("factor_coverage_summary")
     if isinstance(coverage, dict):
         for factor, summary in sorted(coverage.items()):

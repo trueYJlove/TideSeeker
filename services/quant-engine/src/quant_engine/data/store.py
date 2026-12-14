@@ -264,12 +264,18 @@ class SnapshotReader:
     def factor_history(self, day: date, window: int) -> pl.DataFrame:
         """Read the trailing traded observations and today's suspension rows."""
         today = self.scan("daily_bars", start=day, end=day).collect()
-        remaining = dict.fromkeys(
-            today.filter(~pl.col("is_suspended"))["ts_code"].to_list(), window - 1
-        )
+        codes = today.filter(~pl.col("is_suspended"))["ts_code"].to_list()
+        prior = self.prior_factor_bars(day, codes, window - 1)
+        return pl.concat([today, prior]).sort("ts_code", "trade_date")
+
+    def prior_factor_bars(
+        self, day: date, codes: list[str], count: int
+    ) -> pl.DataFrame:
+        """Read at most count traded observations per symbol, strictly before day."""
+        remaining = dict.fromkeys(codes, count)
         history: list[pl.DataFrame] = []
         for path in reversed(self._store._files("daily_bars", _TABLES["daily_bars"])):
-            if not remaining or window == 1:
+            if not remaining or count == 0:
                 break
             year = int(path.parent.name[5:])
             if year > day.year:
@@ -291,19 +297,20 @@ class SnapshotReader:
                 .collect()
             )
             history.append(previous)
-            for code, count in previous.group_by("ts_code").len().iter_rows():
-                remaining[code] -= count
+            for code, size in previous.group_by("ts_code").len().iter_rows():
+                remaining[code] -= size
                 if remaining[code] <= 0:
                     del remaining[code]
-        if history:
-            prior = (
-                pl.concat(history)
-                .sort("trade_date")
-                .group_by("ts_code")
-                .tail(window - 1)
-            )
-            today = pl.concat([today, prior.select(today.columns)])
-        return today.sort("ts_code", "trade_date")
+        schema = self._store.schema("daily_bars")
+        if not history:
+            return pl.DataFrame(schema=schema)
+        return (
+            pl.concat(history)
+            .sort("trade_date")
+            .group_by("ts_code")
+            .tail(count)
+            .select(schema.names())
+        )
 
     def read_stock_bars(
         self,
@@ -408,6 +415,7 @@ class ParquetStore:
             [Callable[[str], pl.DataFrame]],
             Iterable[tuple[str, pl.DataFrame, int | None]],
         ],
+        before_switch: Callable[[], None] | None = None,
     ) -> None:
         """Build a private generation and switch readers with one atomic rename."""
         staging = self._data_dir / ".staging"
@@ -451,6 +459,9 @@ class ParquetStore:
                             "Market generation changed during preparation; "
                             "retry publication"
                         )
+                    if before_switch is not None:
+                        # Commit gate only: no I/O or callbacks to the job manager.
+                        before_switch()
                     switch_attempted = True
                     replace_staged_file(pointer, self._data_dir / "CURRENT")
             except Exception:

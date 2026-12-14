@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, ArrowUpRight, BarChart3, CalendarDays, CheckCircle2, CircleHelp, FileClock, Layers3, Play, Search, ShieldCheck, X } from 'lucide-react';
 import type { EChartsOption } from 'echarts';
@@ -12,7 +12,10 @@ import { useECharts } from '../../lib/useECharts';
 import { escapeHtml, getChartPalette } from '../../lib/chart-theme';
 import { useTheme } from '../../lib/theme';
 import { useJobStore } from '../../lib/job-store';
-import type { JournalDraft, StockContext } from '../../lib/navigation';
+import { DEFAULT_SNAPSHOT_VIEW, type SnapshotHistoryView, type JournalDraft, type StockContext } from '../../lib/navigation';
+import { HistoryPager } from '../../components/HistoryPager';
+
+const SNAPSHOT_LIMIT = 50;
 
 type RegimeRecord = components['schemas']['RegimeRecord'];
 type Strategy = components['schemas']['StrategyMetadata'];
@@ -252,6 +255,7 @@ function ContributionDock({ candidate, onClose, onUpdateCandidate }: {
   useEffect(() => {
     closeButtonRef.current?.focus();
     const handleKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || document.querySelector('dialog[open]')) return;
       if (event.key === 'Escape') {
         onClose();
         return;
@@ -560,11 +564,15 @@ function BoundaryCard({ status, onChooseOverride }: { status: 'no_regime' | 'cas
 }
 
 export function TodayDashboardPage({
+  historyView,
+  onHistoryViewChange,
   selectedSnapshotId: controlledSelectedSnapshotId,
   onSelectedSnapshotIdChange,
   onOpenStock,
   onCreateJournalDraft,
 }: {
+  historyView?: SnapshotHistoryView;
+  onHistoryViewChange?: (view: SnapshotHistoryView) => void;
   selectedSnapshotId?: number | null;
   onSelectedSnapshotIdChange?: (snapshotId: number | null) => void;
   onOpenStock?: (context: StockContext) => void;
@@ -573,7 +581,14 @@ export function TodayDashboardPage({
   const { engine } = useJobStore();
   const ready = engine.status === 'READY';
   const queryClient = useQueryClient();
-  const [strategyId, setStrategyId] = useState('a_share_regime_v1');
+  const [localView, setLocalView] = useState(DEFAULT_SNAPSHOT_VIEW);
+  const { strategyId, offset } = historyView ?? localView;
+  const setHistoryView = onHistoryViewChange ?? setLocalView;
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const [tradeDate, setTradeDate] = useState('');
   const [manualOverride, setManualOverride] = useState<ManualRegime | ''>('');
   const [localSelectedSnapshotId, setLocalSelectedSnapshotId] = useState<number | null>(null);
@@ -593,9 +608,10 @@ export function TodayDashboardPage({
   const regimeQuery = useQuery({ queryKey: ['latest-regime'], queryFn: () => requireApiData(window.tideseeker.api.getLatestRegime()), enabled: ready, retry: false });
   const strategiesQuery = useQuery({ queryKey: ['strategies'], queryFn: () => requireApiData(window.tideseeker.api.listStrategies()), enabled: ready, retry: false });
   const strategies = strategiesQuery.data?.items ?? EMPTY_STRATEGIES;
+  const strategyAvailable = strategies.some((item) => item.id === strategyId);
   const snapshotsQuery = useQuery({
-    queryKey: ['screening-snapshots', strategyId],
-    queryFn: () => requireApiData(window.tideseeker.api.listScreeningSnapshots({ strategy_id: strategyId, limit: 50, offset: 0 })),
+    queryKey: ['screening-snapshots', strategyId, offset],
+    queryFn: () => requireApiData(window.tideseeker.api.listScreeningSnapshots({ strategy_id: strategyId, limit: SNAPSHOT_LIMIT, offset })),
     enabled: ready,
     retry: false,
   });
@@ -634,8 +650,10 @@ export function TodayDashboardPage({
     if (!selectedCandidate) candidateTriggerRef.current?.focus();
   }, [selectedCandidate]);
 
-  const updateStrategy = (value: string) => {
-    setStrategyId(value);
+  const closeCandidate = useCallback(() => setSelectedCandidateCode(null), []);
+  const changeHistory = (strategyId: string, offset: number) => {
+    setHistoryView({ strategyId, offset });
+    setScreeningError(null);
     setSelectedSnapshotId(null);
     setScreeningStatus('idle');
     setSelectedCandidateCode(null);
@@ -643,7 +661,7 @@ export function TodayDashboardPage({
 
   const runScreening = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!ready || submitting || !tradeDate) return;
+    if (!ready || submitting || !tradeDate || !strategyAvailable) return;
     setSubmitting(true);
     setScreeningError(null);
     try {
@@ -652,23 +670,19 @@ export function TodayDashboardPage({
         trade_date: tradeDate,
         ...(manualOverride ? { manual_override: manualOverride } : {}),
       }));
-      setScreeningStatus(response.status);
-      setSelectedCandidateCode(null);
-      if (response.status === 'ok' && response.snapshot_id !== null) {
+      // The write still happened when a user left this page. Refresh caches
+      // but never overwrite the next dashboard instance's selection.
+      if (response.snapshot_id !== null) {
+        void queryClient.invalidateQueries({ queryKey: ['stock-attribution'] });
         await queryClient.invalidateQueries({
           queryKey: ['screening-snapshot', response.snapshot_id], exact: true, refetchType: 'all',
-        }, { throwOnError: true });
-        setSelectedSnapshotId(response.snapshot_id);
-        await queryClient.invalidateQueries({ queryKey: ['screening-snapshots', strategyId] });
-      } else {
-        setSelectedSnapshotId(null);
-        if (response.snapshot_id !== null) {
-          await queryClient.invalidateQueries({
-            queryKey: ['screening-snapshot', response.snapshot_id], exact: true, refetchType: 'all',
-          });
-        }
-        await queryClient.invalidateQueries({ queryKey: ['screening-snapshots', strategyId] });
+        }, { throwOnError: response.status === 'ok' });
       }
+      await queryClient.invalidateQueries({ queryKey: ['screening-snapshots', strategyId] });
+      if (!mounted.current) return;
+      setScreeningStatus(response.status);
+      setSelectedCandidateCode(null);
+      setSelectedSnapshotId(response.status === 'ok' ? response.snapshot_id : null);
     } catch (cause) {
       const apiError = cause instanceof ApiRequestError ? cause.apiError : null;
       setScreeningError(apiError ?? {
@@ -707,7 +721,10 @@ export function TodayDashboardPage({
       candidate.ts_code,
       patch,
     ));
-    await queryClient.invalidateQueries({ queryKey: ['screening-snapshot', selectedSnapshotId] });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['screening-snapshot', selectedSnapshotId] }),
+      queryClient.invalidateQueries({ queryKey: ['stock-attribution', candidate.ts_code] }),
+    ]);
   };
   const updateCandidate = (patch: { user_action: CandidateAction | null; user_note: string | null }) =>
     selectedCandidate ? persistCandidate(selectedCandidate, patch) : Promise.resolve();
@@ -746,7 +763,7 @@ export function TodayDashboardPage({
               <Search size={16} strokeWidth={1.5} className="text-muted" aria-hidden="true" />
               <h2 className="text-sm font-semibold text-ink" id="screening-title">选股控制</h2>
             </div>
-            <p className="mt-1 text-xs text-muted">每次运行创建本地快照，历史结果可随时切换查看</p>
+            <p className="mt-1 text-xs text-muted">策略、交易日和实际市场状态相同时，重新运行会更新已有快照。</p>
           </div>
           {manualLabel && (
             <span className="inline-flex items-center gap-1.5 rounded-full border border-warning/30 bg-warning-soft px-3 py-1 text-xs font-semibold text-warning">
@@ -758,23 +775,25 @@ export function TodayDashboardPage({
         <form className="mt-4 grid grid-cols-1 items-end gap-3 lg:grid-cols-[minmax(190px,1.2fr)_minmax(150px,.8fr)_minmax(190px,1fr)_auto]" onSubmit={(event) => void runScreening(event)}>
           <label className="field-label">
             策略
-            <select className="field-input" value={strategyId} onChange={(event) => updateStrategy(event.target.value)} disabled={strategies.length === 0}>
-              {strategies.length === 0 && <option value="a_share_regime_v1" disabled>读取策略列表…</option>}
+            <select className="field-input" value={strategyId} onChange={(event) => changeHistory(event.target.value, 0)} disabled={submitting || strategies.length === 0}>
+              {!strategyAvailable && <option value={strategyId} disabled>
+                {strategiesQuery.isLoading ? '读取策略列表…' : strategyId + ' · 当前不可用'}
+              </option>}
               {strategies.map((item) => <option value={item.id} key={item.id}>{item.id}{item.is_builtin ? ' · 内置' : ''} · {item.version}</option>)}
             </select>
           </label>
           <label className="field-label">
             目标交易日
-            <input className="field-input font-mono" type="date" value={tradeDate} max={system.data?.market_date_bounds?.end ?? undefined} min={system.data?.market_date_bounds?.start ?? undefined} onChange={(event) => setTradeDate(event.target.value)} />
+            <input className="field-input font-mono" type="date" disabled={submitting} value={tradeDate} max={system.data?.market_date_bounds?.end ?? undefined} min={system.data?.market_date_bounds?.start ?? undefined} onChange={(event) => setTradeDate(event.target.value)} />
           </label>
           <label className="field-label">
             市场视角
-            <select className="field-input" value={manualOverride} onChange={(event) => setManualOverride(event.target.value as ManualRegime | '')}>
+            <select className="field-input" value={manualOverride} disabled={submitting} onChange={(event) => setManualOverride(event.target.value as ManualRegime | '')}>
               <option value="">跟随自动状态</option>
               {MANUAL_REGIMES.map((item) => <option value={item.value} key={item.value}>人工覆写 · {item.label}</option>)}
             </select>
           </label>
-          <button className="button-primary min-w-[168px]" type="submit" disabled={!ready || !tradeDate || submitting || strategies.length === 0}>
+          <button className="button-primary min-w-[168px]" type="submit" disabled={!ready || !tradeDate || submitting || !strategyAvailable}>
             <Play size={15} strokeWidth={1.6} aria-hidden="true" />
             {submitting ? '正在生成…' : '生成候选清单'}
           </button>
@@ -782,14 +801,20 @@ export function TodayDashboardPage({
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4 min-[1680px]:border-l min-[1680px]:border-t-0 min-[1680px]:pl-6 min-[1680px]:pt-0">
           <label className="flex min-w-[280px] flex-1 flex-col gap-1.5 text-xs font-semibold text-ink">
             历史快照
-            <select aria-label="历史快照" className="field-input !min-h-10" value={selectedSnapshotId === null ? '' : String(selectedSnapshotId)} onChange={(event) => selectSnapshot(event.target.value)}>
+            <select aria-label="历史快照" disabled={submitting || snapshotsQuery.isLoading} className="field-input !min-h-10" value={selectedSnapshotId === null ? '' : String(selectedSnapshotId)} onChange={(event) => selectSnapshot(event.target.value)}>
               <option value="">选择历史快照…</option>
+              {snapshot && !snapshots.some((item) => item.id === snapshot.id) && (
+                <option value={snapshot.id}>{snapshot.trade_date} · {snapshot.strategy_id} · 当前快照 #{snapshot.id}</option>
+              )}
               {snapshots.map((item) => <option value={item.id} key={item.id}>{item.trade_date} · {item.strategy_id} · {regimeLabel(item.effective_regime)}{item.is_manual_override ? ' · 人工覆写' : ''}</option>)}
             </select>
           </label>
           <div className="flex items-center gap-2 text-xs text-muted">
             <FileClock size={14} aria-hidden="true" />
-            {snapshotsQuery.isLoading ? '正在读取历史快照…' : `当前策略有 ${formatNullableNumber(snapshotsQuery.data?.total, 0)} 条历史记录`}
+            {snapshotsQuery.isLoading ? '正在读取历史快照…' : !offset && snapshotsQuery.data && snapshotsQuery.data.total <= SNAPSHOT_LIMIT
+              ? `当前策略有 ${formatNullableNumber(snapshotsQuery.data.total, 0)} 条历史记录` : null}
+            <HistoryPager label="快照" offset={offset} total={snapshotsQuery.data?.total} limit={SNAPSHOT_LIMIT}
+              busy={submitting || snapshotsQuery.isFetching} onChange={(next) => changeHistory(strategyId, next)} />
           </div>
         </div>
       </section>
@@ -813,7 +838,7 @@ export function TodayDashboardPage({
                   {snapshot.is_manual_override && <span className="rounded-md bg-warning-soft px-2 py-0.5 text-xs font-semibold text-warning">人工覆写视角</span>}
                 </div>
                 <p className="mt-1 text-xs text-muted">
-                  {regimeLabel(snapshot.effective_regime)} · {formatNullableNumber(snapshot.candidates.length, 0)} 只候选 · 快照 #{snapshot.id}
+                  {snapshot.strategy_id} · {regimeLabel(snapshot.effective_regime)} · {formatNullableNumber(snapshot.candidates.length, 0)} 只候选 · 快照 #{snapshot.id}
                 </p>
               </div>
               <span className="inline-flex items-center gap-1.5 text-xs text-muted">
@@ -869,7 +894,7 @@ export function TodayDashboardPage({
           {selectedCandidate && (
             <ContributionDock
               candidate={selectedCandidate}
-              onClose={() => setSelectedCandidateCode(null)}
+              onClose={closeCandidate}
               onUpdateCandidate={updateCandidate}
             />
           )}

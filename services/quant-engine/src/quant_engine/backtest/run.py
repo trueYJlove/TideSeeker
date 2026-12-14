@@ -21,7 +21,7 @@ from quant_engine.backtest.portfolio import (
 )
 from quant_engine.backtest.quantile import quantile_statistics
 from quant_engine.config import WorkspaceConfig
-from quant_engine.data.store import ParquetStore
+from quant_engine.data.store import ParquetStore, SnapshotReader
 from quant_engine.factors.registry import FactorRegistry
 from quant_engine.factors.scorer import CrossSectionalScorer
 from quant_engine.regime.classifier import snapshot_market_regime
@@ -51,6 +51,16 @@ class BacktestRun:
 
 class BacktestCancelled(RuntimeError):
     """Raised when a backtest cooperatively stops before publication."""
+
+
+class NoBacktestData(ValueError):
+    public_message = (
+        "No daily bars in the requested backtest period. "
+        "Sync data or adjust the dates."
+    )
+
+    def __init__(self) -> None:
+        super().__init__(self.public_message)
 
 
 ProgressCallback = Callable[[float, str, str], None]
@@ -258,6 +268,7 @@ def _publish(
     groups: int,
     pit_mode: str | None,
     has_delisted_data: bool,
+    daily_quote_coverage: dict[str, str | int],
     cancel_event: threading.Event | None = None,
     progress_callback: ProgressCallback | None = None,
 ) -> tuple[str, Path]:
@@ -292,6 +303,7 @@ def _publish(
                     "quantile_groups": groups,
                     "pit_mode": pit_mode,
                     "has_delisted_data": has_delisted_data,
+                    "daily_quote_coverage": daily_quote_coverage,
                     **result.portfolio.audit,
                 },
                 file,
@@ -306,6 +318,37 @@ def _publish(
         _check_cancel(cancel_event)
         directory.rename(destination)
     return run_id, destination
+
+
+def _supplement_warmup(
+    read: SnapshotReader,
+    bars: pl.DataFrame,
+    stocks: pl.DataFrame,
+    begins: date,
+    start: date,
+    window: int,
+) -> pl.DataFrame:
+    """Only long gaps need observations earlier than the normal calendar buffer."""
+    if window <= 1:
+        return bars
+    day = pl.col("trade_date")
+    short = (
+        bars.lazy()
+        .filter(~pl.col("is_suspended"))
+        .group_by("ts_code")
+        .agg((day < start).sum().alias("prior"), day.max().alias("last"))
+        .filter(pl.col("prior") < window - 1, pl.col("last") >= start)
+        .collect()
+    )
+    if short.is_empty():
+        return bars
+    # Recent listings cannot have observations before the warmup window.
+    recent = stocks.filter(pl.col("list_date") >= begins)["ts_code"]
+    codes = sorted(set(short["ts_code"]) - set(recent))
+    if not codes:
+        return bars
+    prior = read.prior_factor_bars(begins, codes, window - 1)
+    return pl.concat([prior, bars]) if not prior.is_empty() else bars
 
 
 def run_backtest(
@@ -333,30 +376,40 @@ def run_backtest(
         for branch in strategy.sub_strategies.values()
         for weight in branch.factors
     ]
-    begins = warmup_start(
-        start, max((item.lookback_days for item in metadata), default=0)
-    )
+    window = max((item.lookback_days for item in metadata), default=0)
+    begins = warmup_start(start, window)
     needs_pit = any(item.requires_fundamental for item in metadata)
     store = ParquetStore(config.data_dir)
     with store.read_snapshot() as read:
         regimes = snapshot_market_regime(read)
-        bars = read("daily_bars", start=begins)
+        # Factor preparation and quote indexing sort their own narrow panels.
+        # Avoid a third sort of the full-width data across yearly partitions.
+        bars = read.scan("daily_bars", start=begins).collect()
         calendar = read("trade_calendar", start=begins)
         stocks = read("stock_basic")
         financial = read.scan("financial_pit", end=end).collect() if needs_pit else None
         valuation = read("valuation_daily") if needs_pit else None
+        warm_bars = _supplement_warmup(
+            read, _clip_window(bars, begins, end), stocks, begins, start, window
+        )
     _check_cancel(cancel_event)
-    if bars.is_empty():
-        raise ValueError("No daily bars are available for the backtest")
-    observed = bars["trade_date"].unique()
-    last_observed = observed.max()
-    assert isinstance(last_observed, date)
-    sessions = sorted(
-        set(observed.to_list())
-        | {day for day in calendar["trade_date"].to_list() if day <= last_observed}
-    )
+    # Warmup and forward-label bars alone cannot support a backtest. A real
+    # suspension row still counts as data, even when the portfolio holds cash.
+    observed: set[date] = set(bars["trade_date"].unique().to_list())
+    quoted = {day for day in observed if start <= day <= end}
+    if not quoted:
+        raise NoBacktestData
+    trading_days: set[date] = set(calendar["trade_date"].to_list())
+    expected = {day for day in trading_days if start <= day <= end}
+    coverage: dict[str, str | int] = {
+        "first_date": min(quoted).isoformat(),
+        "last_date": max(quoted).isoformat(),
+        "quoted_sessions": len(quoted),
+        "missing_sessions": len(expected - quoted),
+    }
+    last_observed = max(observed)
+    sessions = sorted(observed | {day for day in trading_days if day <= last_observed})
     past = pl.col("trade_date") <= end
-    warm_bars = bars.filter(past)
     if progress_callback is not None:
         progress_callback(18.0, "REGIME", "Classifying market regimes")
     regimes = regimes.filter(past)
@@ -421,6 +474,7 @@ def run_backtest(
         groups,
         pit_mode,
         has_delisted_data,
+        coverage,
         cancel_event,
         progress_callback,
     )

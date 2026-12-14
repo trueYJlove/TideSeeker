@@ -129,12 +129,9 @@ export class GlobalJobStore {
   }
 
   public trackJob(job: JobResponse): void {
-    const next = viewJob(job);
-    const jobs = [...this.snapshot.jobs.filter((item) => item.jobId !== job.id), next];
-    this.snapshot = { ...this.snapshot, jobs, syncBlocked: this.syncConflictBlocked || this.hasActiveSync(jobs) };
-    this.persistInFlightJobs();
-    this.publish();
-    if (!terminal(next.status)) void this.pollOnce();
+    // A short job can finish before its submission response arrives.
+    this.applyJobResponse(job);
+    if (!terminal(job.status)) void this.pollOnce();
   }
 
   public async cancelJob(jobId: string): Promise<void> {
@@ -148,6 +145,8 @@ export class GlobalJobStore {
       this.applyJobResponse(result);
       void this.pollOnce();
     } catch (error) {
+      const latest = this.snapshot.jobs.find((job) => job.jobId === jobId);
+      if (!latest || terminal(latest.status)) return;
       const apiError = error instanceof ApiRequestError ? error.apiError : null;
       if (apiError?.code === 'ENGINE_TIMEOUT') {
         // The cancel request may have reached the engine; keep the cancelling state and reconcile by polling.
@@ -155,13 +154,18 @@ export class GlobalJobStore {
         void this.pollOnce();
         return;
       }
+      this.updateJob({ ...latest, status: current.status, cancelling: false });
       if (apiError?.code === 'CONFLICT') {
-        this.setNotice(apiError);
+        // A rejected cancellation is not a cancellation in progress.
+        const details = apiError.details;
+        const publishing = details && typeof details === 'object'
+          && 'reason' in details && details.reason === 'SYNC_PUBLISHING';
+        this.setNotice(publishing
+          ? { ...apiError, message: '数据已开始发布，无法再取消。请等待同步结果。' }
+          : apiError);
         void this.pollOnce();
         return;
       }
-      const latest = this.snapshot.jobs.find((job) => job.jobId === jobId);
-      if (latest) this.updateJob({ ...latest, status: current.status, cancelling: false });
       if (apiError) this.setNotice(apiError);
     }
   }
@@ -258,6 +262,7 @@ export class GlobalJobStore {
       } catch (error) {
         // An engine lifecycle event will stop polling while unavailable.
         if (error instanceof ApiRequestError && error.apiError.code === 'RESOURCE_NOT_FOUND') {
+          if (this.snapshot.jobs.some((item) => item.jobId === job.jobId && terminal(item.status))) return;
           this.updateJob({
             ...job,
             status: 'FAILED',
@@ -279,16 +284,25 @@ export class GlobalJobStore {
 
   private applyJobResponse(job: JobResponse): void {
     const previous = this.snapshot.jobs.find((item) => item.jobId === job.id);
+    // Poll and cancellation replies may arrive out of order. A terminal job
+    // must neither return to the in-flight list nor invalidate caches twice.
+    if (previous && terminal(previous.status)) return;
     this.updateJob(viewJob(job, previous?.cancelling ?? false));
-    if (job.status === 'FAILED' && previous && !terminal(previous.status)) {
+    if (job.status === 'FAILED') {
       this.setNotice({
         code: 'INTERNAL_ERROR',
-        message: job.error_message || '后台作业失败，请查看引擎工作区日志。',
+        message: job.job_type === 'BACKTEST'
+          && job.error_message === 'No daily bars in the requested backtest period. Sync data or adjust the dates.'
+          ? '指定回测区间内没有本地日线行情，请先同步数据或调整日期。'
+          : job.error_message || '后台作业失败，请查看引擎工作区日志。',
         details: null,
       });
     }
-    if (job.job_type === 'SYNC' && terminal(job.status) && (!previous || !terminal(previous.status))) {
-      const invalidations = [queryClient.invalidateQueries({ queryKey: ['data-sync-runs'] })];
+    if (job.job_type === 'SYNC' && terminal(job.status)) {
+      const invalidations = [
+        queryClient.invalidateQueries({ queryKey: ['data-sync-runs'] }),
+        queryClient.invalidateQueries({ queryKey: ['data-sync-run'] }),
+      ];
       if (job.status === 'SUCCEEDED') {
         invalidations.push(
           queryClient.invalidateQueries({ queryKey: ['system-status'] }),
@@ -298,12 +312,14 @@ export class GlobalJobStore {
           queryClient.cancelQueries({ queryKey: ['stock-directory'] })
             .then(() => queryClient.invalidateQueries({ queryKey: ['stock-directory'] })),
           queryClient.invalidateQueries({ queryKey: ['stock-bars'] }),
+          // Snapshot details include live names and daily quotes.
+          queryClient.invalidateQueries({ queryKey: ['screening-snapshot'] }),
           queryClient.invalidateQueries({ queryKey: ['stock-attribution'] }),
         );
       }
       void Promise.all(invalidations);
     }
-    if (job.job_type === 'BACKTEST' && job.status === 'SUCCEEDED' && previous && !terminal(previous.status)) {
+    if (job.job_type === 'BACKTEST' && job.status === 'SUCCEEDED') {
       void queryClient.invalidateQueries({ queryKey: ['backtests'] });
     }
   }

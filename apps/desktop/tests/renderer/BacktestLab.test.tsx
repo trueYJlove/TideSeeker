@@ -84,6 +84,9 @@ function defaultApi() {
       } };
     }),
     getBacktestQuantiles: vi.fn(async (_runId: string, query?: { scope?: string }) => ({ data: { total: 2, items: query?.scope === 'REGIME' ? [quantile('REGIME', 'BULL_LARGE'), quantile('REGIME', 'OSC_SMALL', 2)] : [quantile('ALL', 'ALL')] } })),
+    listStockDirectory: vi.fn(async () => ({ data: { items: [
+      { ts_code: '600001.SH', name: '龙头科技', is_delisted: false },
+    ] } })),
     listBacktestTrades: vi.fn(async () => ({ data: { items: [trade], total: 1, limit: 10, offset: 0 } })),
     startBacktest: vi.fn(),
     getSystemHealth: vi.fn(), getJob: vi.fn(), cancelJob: vi.fn(), getDataCoverage: vi.fn(), startDataSync: vi.fn(),
@@ -122,6 +125,24 @@ afterEach(() => {
 });
 
 describe('BacktestLab chart diagnostics', () => {
+  it('uses a directory match for bare codes and submits the reason as one exact filter', async () => {
+    const { api } = renderPage();
+    const trades = within(await screen.findByRole('region', { name: '成交明细' }));
+    await trades.findByText('龙头科技');
+    const code = trades.getByLabelText('证券代码');
+    fireEvent.change(code, { target: { value: '600001' } });
+    fireEvent.keyDown(code, { key: 'Enter' });
+    await waitFor(() => expect(api.listBacktestTrades).toHaveBeenLastCalledWith('run-001',
+      expect.objectContaining({ ts_code: '600001.SH', offset: 0 })));
+    const previous = api.listBacktestTrades.mock.calls.length;
+    fireEvent.change(trades.getByLabelText('成交原因'), { target: { value: 'TOP' } });
+    fireEvent.change(trades.getByLabelText('成交原因'), { target: { value: 'TOP_RANK' } });
+    expect(api.listBacktestTrades.mock.calls).toHaveLength(previous);
+    fireEvent.click(trades.getByRole('button', { name: '筛选成交' }));
+    await waitFor(() => expect(api.listBacktestTrades).toHaveBeenLastCalledWith('run-001',
+      expect.objectContaining({ ts_code: '600001.SH', reason: 'TOP_RANK', offset: 0 })));
+  });
+
   it('consumes an incoming strategy preset and selects it for a new backtest', async () => {
     const api = defaultApi();
     api.listStrategies = vi.fn(async () => ({ data: {

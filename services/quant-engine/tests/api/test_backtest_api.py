@@ -413,3 +413,73 @@ def test_invalid_financial_dates_block_only_visible_reports_and_explain_failure(
         assert error["details"]["reason"] == "SYNC_DISCLOSURE_CONFLICT"
         assert "disclosure" in error["message"]
         assert "000001.SZ" not in response.text
+
+
+def test_requested_period_distinguishes_absent_bars_from_no_trades(
+    workspace: Path,
+    daily_bars: pl.DataFrame,
+    stock_basic: pl.DataFrame,
+) -> None:
+    config = initialize_workspace()
+    first = date(2025, 6, 3)
+    # The 4th is a known open session but has no quotes at all. The 5th
+    # has a suspension row. The 6th is a second gap at the end.
+    _seed_store(config, daily_bars[[0, 2]], stock_basic, first)
+    store = ParquetStore(config.data_dir)
+    store.write(
+        "trade_calendar",
+        pl.DataFrame({"trade_date": [date(2025, 6, i) for i in range(3, 7)]}),
+    )
+    with TestClient(
+        create_app(8766, "window-test", config),
+        base_url="http://127.0.0.1:8766",
+        headers={"X-Session-Token": "window-test"},
+    ) as client:
+
+        def run(start: int, end: int) -> dict[str, object]:
+            response = client.post(
+                "/api/v1/backtests",
+                json={
+                    "strategy_id": "a_share_regime_v1",
+                    "start": date(2025, 6, start).isoformat(),
+                    "end": date(2025, 6, end).isoformat(),
+                },
+            )
+            assert response.status_code == 202
+            path = "/api/v1/jobs/" + response.json()["job"]["id"]
+            deadline = monotonic() + 8
+            while (job := client.get(path).json())["status"] in ("QUEUED", "RUNNING"):
+                assert monotonic() < deadline
+                sleep(0.01)
+            return dict(job)
+
+        for day in (4, 6):
+            job = run(day, day)
+            assert job["status"] == "FAILED"
+            assert job["error_message"] == (
+                "No daily bars in the requested backtest period. "
+                "Sync data or adjust the dates."
+            )
+        assert client.get("/api/v1/backtests").json()["total"] == 0
+        assert not list((config.root / "backtest_artifacts").iterdir())
+
+        for start, end, missing in ((3, 6, 2), (5, 5, 0), (1, 3, 0)):
+            job = run(start, end)
+            assert job["status"] == "SUCCEEDED"
+            assert isinstance(job["result"], dict)
+            run_id = job["result"]["run_id"]
+            detail = client.get(f"/api/v1/backtests/{run_id}").json()
+            assert detail["audit"]["trade_count"] == 0
+            coverage = detail["audit"]["daily_quote_coverage"]
+            assert coverage["missing_sessions"] == missing
+            gaps = [
+                item for item in detail["diagnostic_warnings"]
+                if item["code"] == "MARKET_SESSION_GAPS"
+            ]
+            if missing:
+                assert gaps[0]["message"] == (
+                    "No daily bars for 2 trading session(s). "
+                    "First and last quoted dates: 2025-06-03 / 2025-06-05."
+                )
+            else:
+                assert not gaps

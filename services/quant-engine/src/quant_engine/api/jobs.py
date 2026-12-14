@@ -9,6 +9,7 @@ from typing import Callable, Mapping
 from uuid import uuid4
 
 from quant_engine.api.errors import ApiError
+from quant_engine.concurrency import JobCancellation
 from quant_engine.config import WorkspaceConfig
 from quant_engine.data.store import ParquetStore
 from quant_engine.data.sync_errors import DisclosureTimelineError
@@ -39,7 +40,7 @@ class _Control:
     job_id: str
     job_type: JobType
     operation: JobOperation
-    cancel_event: Event = field(default_factory=Event)
+    cancel_event: JobCancellation = field(default_factory=JobCancellation)
     future: Future[None] | None = None
     provider: object | None = None
     on_success: JobResultHandler | None = None
@@ -142,10 +143,19 @@ class JobManager:
                 control.cancel_event, progress, register_provider
             )
         except Exception as error:
+            from quant_engine.backtest.run import NoBacktestData
             from quant_engine.data.etl import SyncCancelled
 
             if isinstance(error, SyncCancelled) or control.cancel_event.is_set():
                 self._finish(control, "CANCELLED", message="Job cancelled")
+                return
+            if isinstance(error, NoBacktestData):
+                self._finish(
+                    control,
+                    "FAILED",
+                    message="No daily bars in the backtest period",
+                    error_message=error.public_message,
+                )
                 return
             if isinstance(error, DisclosureTimelineError):
                 self._finish(
@@ -240,7 +250,13 @@ class JobManager:
             control = self._controls.get(job_id)
             if control is None:
                 raise ApiError(409, "CONFLICT", "The job is no longer active")
-            control.cancel_event.set()
+            if not control.cancel_event.request():
+                raise ApiError(
+                    409,
+                    "CONFLICT",
+                    "Market publication has begun; cancellation is too late",
+                    {"reason": "SYNC_PUBLISHING"},
+                )
             if status == "QUEUED" and control.future is not None:
                 if control.future.cancel():
                     self._finish(control, "CANCELLED", message="Cancelled before start")
@@ -259,9 +275,12 @@ class JobManager:
     def shutdown(self) -> None:
         with self._lock:
             self._shutdown = True
-            controls = list(self._controls.values())
+            controls = [
+                control
+                for control in self._controls.values()
+                if control.cancel_event.request()
+            ]
             for control in controls:
-                control.cancel_event.set()
                 if control.future is not None and control.future.cancel():
                     self._finish(control, "CANCELLED", message="Engine shutdown")
         for control in controls:

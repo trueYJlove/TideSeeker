@@ -95,6 +95,60 @@ beforeEach(() => { vi.clearAllMocks(); jobState.status = 'READY'; });
 afterEach(() => cleanup());
 
 describe('JournalDataCenter', () => {
+  it('wraps keyboard focus inside the trade dialog and restores the trigger on cancel', async () => {
+    renderPage();
+    const trigger = await screen.findByRole('button', { name: '记录新交易' });
+    trigger.focus();
+    fireEvent.click(trigger);
+    const dialog = screen.getByRole('dialog');
+    const first = within(dialog).getAllByText('取消')[0]!;
+    const last = within(dialog).getByText('保存交易');
+    first.focus();
+    fireEvent.keyDown(first, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(last);
+    fireEvent.keyDown(last, { key: 'Tab' });
+    expect(document.activeElement).toBe(first);
+    fireEvent(dialog, new Event('cancel', { cancelable: true }));
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('reaches the 101st trade, resets filters, and clamps the last page after deletion', async () => {
+    const api = defaultApi();
+    let total = 101;
+    api.listJournalTrades.mockImplementation(async (q?: { offset?: number }) => {
+      const offset = q?.offset ?? 0;
+      const items = offset >= total ? [] : [{ ...openTrade, note: offset ? '最早一笔' : '最新一笔' }];
+      return { data: { items, total, limit: 100, offset, summary: { ...tradeSummary, total_trades: total } } };
+    });
+    renderPage(api);
+    await screen.findByText('最新一笔');
+    fireEvent.click(screen.getByRole('button', { name: '下一页交易' }));
+    await screen.findByText('最早一笔');
+    expect(api.listJournalTrades).toHaveBeenLastCalledWith({ limit: 100, offset: 100, status: 'ALL' });
+    fireEvent.change(screen.getByLabelText('持仓状态'), { target: { value: 'OPEN' } });
+    await screen.findByText('最新一笔');
+    expect(api.listJournalTrades).toHaveBeenLastCalledWith({ limit: 100, offset: 0, status: 'OPEN' });
+    fireEvent.click(screen.getByRole('button', { name: '下一页交易' }));
+    await screen.findByText('最早一笔');
+    fireEvent.click(screen.getByLabelText('删除 600001.SH 交易记录'));
+    total = 100;
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByText('确认删除'));
+    await screen.findByText('最新一笔');
+    expect(api.listJournalTrades).toHaveBeenLastCalledWith({ limit: 100, offset: 0, status: 'OPEN' });
+  });
+
+  it('does not add overlapping calendar sessions or count empty indices as loaded', async () => {
+    const api = defaultApi();
+    const series = { start: '2025-01-02', end: '2025-01-03', covered_sessions: 2, coverage_pct: 100 };
+    api.getDataCoverage.mockResolvedValue({ data: { ...coverage(), index_daily: {
+      '000300.SH': series, '000852.SH': series, '000985.CSI': { start: null, end: null, covered_sessions: 0, coverage_pct: 0 },
+    } } });
+    renderPage(api, { activeTab: 'data' });
+    expect(await screen.findByText('2 / 3 个指数有记录')).toBeTruthy();
+    expect(screen.queryByText('4 个已覆盖交易日')).toBeNull();
+    expect(screen.getByText(/中证全指：0 日/)).toBeTruthy();
+  });
+
   it('never sends partial codes to the trade API and clears only the security filter', async () => {
     const { api } = renderPage();
     await screen.findByText('还没有符合条件的交易记录');

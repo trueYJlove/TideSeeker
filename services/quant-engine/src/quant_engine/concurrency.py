@@ -2,7 +2,30 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from threading import Condition
+from threading import Condition, Event, Lock
+
+
+class JobCancellation(Event):
+    """Make cancellation and the start of irreversible publication exclusive."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._decision = Lock()
+        self._publishing = False
+
+    def request(self) -> bool:
+        with self._decision:
+            if self._publishing:
+                return False
+            self.set()
+            return True
+
+    def begin_publication(self) -> bool:
+        with self._decision:
+            if self.is_set():
+                return False
+            self._publishing = True
+            return True
 
 
 class StorageRWLock:

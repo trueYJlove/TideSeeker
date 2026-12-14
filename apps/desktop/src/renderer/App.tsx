@@ -10,7 +10,7 @@ import { TodayDashboardPage } from './pages/TodayDashboard';
 import { StockDetailPage } from './pages/StockDetail';
 import { StrategyStudioPage } from './pages/StrategyStudio';
 import { JournalDataCenterPage } from './pages/JournalDataCenter';
-import { DEFAULT_HISTORY_VIEW, type JournalDraft, type JournalTab, type NavigationGuard, type Page, type StockContext } from './lib/navigation';
+import { DEFAULT_HISTORY_VIEW, DEFAULT_SNAPSHOT_VIEW, type JournalDraft, type JournalTab, type NavigationGuard, type Page, type StockContext } from './lib/navigation';
 
 const enabledNavigation: Array<{ id: Page; label: string; shortLabel: string; icon: typeof BarChart3 }> = [
   { id: 'backtest', label: '风格回测实验室', shortLabel: '回测实验室', icon: ChartNoAxesCombined },
@@ -25,6 +25,7 @@ export function App() {
   const [stockContext, setStockContext] = useState<StockContext | null>(null);
   const [journalDraft, setJournalDraft] = useState<JournalDraft | null>(null);
   const [journalTab, setJournalTab] = useState<JournalTab>('trades');
+  const [snapshotView, setSnapshotView] = useState(DEFAULT_SNAPSHOT_VIEW);
   const [selectedSnapshotId, setSelectedSnapshotId] = useState<number | null>(null);
   const [historyView, setHistoryView] = useState(DEFAULT_HISTORY_VIEW);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
@@ -139,6 +140,8 @@ export function App() {
             )}
             {activePage === 'today' && (
               <TodayDashboardPage
+                historyView={snapshotView}
+                onHistoryViewChange={setSnapshotView}
                 selectedSnapshotId={selectedSnapshotId}
                 onSelectedSnapshotIdChange={setSelectedSnapshotId}
                 onOpenStock={openStock}

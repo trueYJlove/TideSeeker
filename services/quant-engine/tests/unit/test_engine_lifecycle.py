@@ -31,10 +31,19 @@ raise SystemExit(main())
 """
 _LOADED_START = """
 import asyncio
+import socket
 import time
 from concurrent.futures import ThreadPoolExecutor
 from quant_engine import local_api
 from quant_engine.main import main
+# Check the listener directly. A timing-only assertion can pass even when
+# Nagle and delayed ACKs consume nearly the whole loopback latency budget.
+startup = local_api._EngineServer.startup
+async def check_listener(self, sockets=None):
+    assert sockets[0].getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY) == 1
+    await startup(self, sockets=sockets)
+local_api._EngineServer.startup = check_listener
+
 original = local_api.create_app
 def instrumented(port, token):
     app = original(port, token)
@@ -340,7 +349,7 @@ def test_health_latency_during_two_concurrent_backtests(tmp_path: Path) -> None:
         assert max(timings) <= 50
 
 
-def test_export_openapi_cli_emits_all_thirty_operations(tmp_path: Path) -> None:
+def test_export_openapi_cli_emits_all_operations(tmp_path: Path) -> None:
     workspace = tmp_path / "unused-workspace"
     command = shutil.which("quant-engine")
     assert command is not None
@@ -360,12 +369,13 @@ def test_export_openapi_cli_emits_all_thirty_operations(tmp_path: Path) -> None:
     )
     schema = json.loads(result.stdout)
     assert schema["openapi"] == "3.1.0"
-    operation_ids = {
+    operation_ids = [
         operation["operationId"]
         for route in schema["paths"].values()
         for operation in route.values()
-    }
-    assert operation_ids == {
+    ]
+    assert len(operation_ids) == len(set(operation_ids))
+    assert set(operation_ids) == {
         "getSystemHealth",
         "getSystemStatus",
         "getJob",
@@ -445,5 +455,5 @@ def test_export_openapi_cli_emits_all_thirty_operations(tmp_path: Path) -> None:
         timeout=20,
     )
     assert written.stdout == ""
-    assert json.loads(output_path.read_text(encoding="utf-8"))["openapi"] == "3.1.0"
+    assert json.loads(output_path.read_text(encoding="utf-8")) == schema
     assert not workspace.exists()

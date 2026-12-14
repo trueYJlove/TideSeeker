@@ -8,7 +8,7 @@
 | 本地存储 | Parquet 保存行情、财务、因子与回测明细，DuckDB 执行本地查询和分析，SQLite WAL 保存业务与复盘数据。用户工作区与安装目录隔离。 |
 | 量化引擎 | 市场状态模块识别趋势、风格与风险，策略路由层从 YAML 规则选择策略。因子模块运行内置因子与经时间截断验证的 Python 插件，并生成选股、归因与排雷结果。 |
 | 回测与归因 | 回测按信号日期与下一交易日开盘分别处理决策和成交，结合历史可见财报、涨跌停和停牌约束。复盘侧关联人工记录与同期模型信号。 |
-| 使用入口 | 本地契约层（当前 API `0.3.0`，在 V0.2a 17 端点基础上扩展至 30 个端点）经回环 Host 与会话令牌保护，异步执行同步和回测任务；`quant-engine export-openapi` 离线导出 OpenAPI 3.1 JSON。Electron 桌面端（当前 `0.6.0`）已实现五页研究工作台，Renderer 通过白名单 IPC 访问本地服务。 |
+| 使用入口 | 本地契约层（当前 API `0.3.0`）经回环 Host 与会话令牌保护，异步执行同步和回测任务；`quant-engine export-openapi` 离线导出 OpenAPI 3.1 JSON。Electron 桌面端（当前 `0.6.0`）已实现五页研究工作台，Renderer 通过白名单 IPC 访问本地服务。 |
 
 典型盘后流程为数据更新、市场状态识别、策略路由、因子评分、候选清单、人工选择和复盘。状态切换历史、策略版本及人工覆写记录用于回溯候选结果。存储目录、结构、接口和里程碑验收细节以定稿规格书为准。
 
@@ -28,15 +28,15 @@ V0.1 先验证本地内核与工作区契约。V0.5+ 将桌面壳、静态界面
 
 ### 桌面端本地开发（当前 `0.6.0`）
 
-桌面端开发需要先安装量化引擎环境和 pnpm workspace 依赖，再离线同步 OpenAPI 类型并启动 Electron：
+桌面端开发需要先安装量化引擎环境和 pnpm workspace 依赖，再离线核对 OpenAPI 类型并启动 Electron：
 
 ```bash
 cd services/quant-engine
 uv sync --locked
 cd ../..
-pnpm install
-pnpm --filter @tideseeker/desktop run sync:openapi
+pnpm install --frozen-lockfile
+pnpm --filter @tideseeker/desktop run check:openapi
 pnpm --filter @tideseeker/desktop dev
 ```
 
-`sync:openapi` 只导出本地服务契约，不访问行情工作区；桌面端运行时由主进程拉起真实 `quant_engine.main` 子进程。
+`check:openapi` 核对本地服务契约与已提交类型是否一致，不改写文件或访问行情工作区；桌面端运行时由主进程拉起真实 `quant_engine.main` 子进程。

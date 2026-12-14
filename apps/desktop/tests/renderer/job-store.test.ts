@@ -29,6 +29,96 @@ afterEach(() => {
 });
 
 describe('GlobalJobStore transient request handling', () => {
+  it('explains a backtest without any local quotes instead of suggesting a flat result', () => {
+    const store = new GlobalJobStore();
+    try {
+      store.trackJob({ ...runningJob, status: 'FAILED',
+        error_message: 'No daily bars in the requested backtest period. Sync data or adjust the dates.' });
+      expect(store.getSnapshot().notice?.message).toBe('指定回测区间内没有本地日线行情，请先同步数据或调整日期。');
+    } finally {
+      store.dispose();
+    }
+  });
+
+  it('never resurrects a cancelled sync when an older poll arrives afterwards', async () => {
+    const sync: JobResponse = { ...runningJob, id: 'cancel-wins', job_type: 'SYNC' };
+    let resolvePoll!: (data: { data: JobResponse }) => void;
+    const getJob = vi.fn(() => new Promise<{ data: JobResponse }>((resolve) => { resolvePoll = resolve; }));
+    setDesktopBridge({ getJob, cancelJob: async () => ({ data: { ...sync, status: 'CANCELLED' } }) });
+    const store = new GlobalJobStore();
+    try {
+      await new Promise((resolve) => setImmediate(resolve));
+      store.trackJob(sync);
+      await store.cancelJob(sync.id);
+      resolvePoll({ data: sync });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(store.getSnapshot().jobs[0]?.status).toBe('CANCELLED');
+      expect(store.getSnapshot().syncBlocked).toBe(false);
+    } finally {
+      store.dispose();
+      sessionStorage.clear();
+    }
+  });
+
+  it('keeps a completed job terminal even if the pending cancel fails', async () => {
+    let rejectCancel!: (error: Error) => void;
+    const cancelJob = vi.fn(() => new Promise<never>((_, reject) => { rejectCancel = reject; }));
+    setDesktopBridge({ getJob: async () => ({ data: { ...runningJob, status: 'SUCCEEDED' } }), cancelJob });
+    const store = new GlobalJobStore();
+    try {
+      await new Promise((resolve) => setImmediate(resolve));
+      store.trackJob(runningJob);
+      const pending = store.cancelJob(runningJob.id);
+      await vi.waitFor(() => expect(store.getSnapshot().jobs[0]?.status).toBe('SUCCEEDED'));
+      rejectCancel(new Error('late error'));
+      await pending;
+      expect(store.getSnapshot().jobs[0]?.status).toBe('SUCCEEDED');
+    } finally {
+      store.dispose();
+      sessionStorage.clear();
+    }
+  });
+
+  it('reconciles rejected publication cancellation without claiming it is cancelling', async () => {
+    const sync: JobResponse = { ...runningJob, id: 'publishing', job_type: 'SYNC' };
+    const getJob = vi.fn().mockResolvedValueOnce({ data: sync }).mockResolvedValueOnce({ data: sync })
+      .mockResolvedValue({ data: { ...sync, status: 'SUCCEEDED' } });
+    setDesktopBridge({
+      getJob, cancelJob: async () => ({ error: {
+        code: 'CONFLICT', details: { reason: 'SYNC_PUBLISHING' }, message: 'too late',
+      } }),
+    });
+    const store = new GlobalJobStore();
+    try {
+      await new Promise((resolve) => setImmediate(resolve));
+      store.trackJob(sync);
+      await new Promise((resolve) => setImmediate(resolve));
+      await store.cancelJob(sync.id);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(store.getSnapshot().jobs[0]).toMatchObject({ status: 'RUNNING', cancelling: false });
+      expect(store.getSnapshot().syncBlocked).toBe(true);
+      expect(store.getSnapshot().notice?.message).toContain('发布');
+      await vi.waitFor(() => expect(store.getSnapshot().syncBlocked).toBe(false), { timeout: 2200 });
+    } finally {
+      store.dispose();
+      sessionStorage.clear();
+    }
+  });
+
+  it('invalidates the open checkpoint and dependent quotes even for an already finished sync', async () => {
+    setDesktopBridge({});
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue();
+    const store = new GlobalJobStore();
+    try {
+      store.trackJob({ ...runningJob, job_type: 'SYNC', status: 'SUCCEEDED' });
+      for (const key of ['data-sync-run', 'data-sync-runs', 'stock-bars', 'screening-snapshot']) {
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: [key] });
+      }
+    } finally {
+      store.dispose();
+    }
+  });
+
   it('keeps a timed-out cancellation in CANCELLING and reconciles it by polling', async () => {
     const getJob = vi.fn()
       .mockResolvedValueOnce({ error: { code: 'ENGINE_TIMEOUT' as const, message: 'timeout', details: null } })

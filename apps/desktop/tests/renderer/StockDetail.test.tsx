@@ -240,7 +240,9 @@ describe('StockDetail', () => {
 
   it('shows bidirectional factor contributions, escaped tooltip text, PIT risk tags, and saves candidate marks', async () => {
     const api = defaultApi();
-    renderPage(api);
+    const { client } = renderPage(api);
+    client.setQueryDefaults(['screening-snapshot'], { gcTime: 60_000, staleTime: 10_000 });
+    client.setQueryData(['screening-snapshot', 42], { id: 42, staleNote: 'old' });
     expect(await screen.findByText('存在公告日风险事件')).toBeTruthy();
     await waitFor(() => expect(chartOptions().length).toBeGreaterThan(0));
     const option = chartOptions().find((item) => (item as { series?: Array<{ name?: string }> }).series?.some((series) => series.name === '相对中位数超额贡献'));
@@ -261,6 +263,7 @@ describe('StockDetail', () => {
     fireEvent.change(screen.getByLabelText('候选备注'), { target: { value: '新备注' } });
     fireEvent.click(screen.getByRole('button', { name: '保存标记' }));
     await waitFor(() => expect(api.updateScreeningCandidate).toHaveBeenCalledWith(42, '600001.SH', { user_action: 'BOUGHT', user_note: '新备注' }));
+    await waitFor(() => expect(client.getQueryState(['screening-snapshot', 42])?.isInvalidated).toBe(true));
   });
 
   it('shows the no-snapshot backtest explanation and clears the real chart when bars become empty', async () => {

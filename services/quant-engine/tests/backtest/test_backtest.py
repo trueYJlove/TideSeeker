@@ -487,3 +487,41 @@ def test_limit_up_signal_remains_in_the_theoretical_quantile_only() -> None:
     assert executable["quantile"].to_list() == [2, 3, 4, 5]
     assert theoretical["mean_return"][0] == pytest.approx(12 / 11 - 1)
     assert outcome.portfolio.trades["ts_code"].to_list() == ["B"]
+
+
+@pytest.mark.parametrize("offset", [0, 3])
+def test_resumed_stock_ranks_like_same_day_screen_after_long_suspension(
+    tmp_path: Path, offset: int
+) -> None:
+    days = _dates(322)
+    config = _write_workbench(tmp_path, len(days))
+    store = ParquetStore(config.data_dir)
+    resumed = days[-2]
+    ticker, date_col = pl.col("ts_code"), pl.col("trade_date")
+    paused = (ticker == "A") & date_col.is_between(days[95], resumed, closed="left")
+    bars = store.read("daily_bars").with_columns(
+        is_suspended=paused,
+        volume=pl.when(paused).then(0.0).otherwise("volume"),
+        amount=pl.when(paused).then(0.0).otherwise("amount"),
+    )
+    store.write("daily_bars", bars, year=2025)
+    refresh_market_regime(store)
+    strategy = StrategyConfig.model_validate(
+        {
+            "id": "resumption",
+            "version": "1",
+            "routes": {state.value: "score" for state in MarketRegime},
+            "sub_strategies": {
+                "score": {"top_k": 1, "factors": [{"id": "rps_20d", "weight": 1.0}]}
+            },
+        }
+    )
+    registry = FactorRegistry()
+    screen = StrategyRouter(strategy, registry).screen_day(store, resumed)
+    expected = screen.ranking["ts_code"].to_list()
+    assert expected == list("ABCDE")
+    run = run_backtest(config, strategy, registry, days[-2 - offset], days[-1])
+    assert run.ranking.filter(date_col == resumed)["ts_code"].to_list() == expected
+    if not offset:
+        trades = run.validation.portfolio.trades
+        assert trades.select("trade_date", "ts_code").rows() == [(days[-1], "A")]

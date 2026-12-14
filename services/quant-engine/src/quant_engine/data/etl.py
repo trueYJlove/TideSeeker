@@ -19,6 +19,7 @@ from uuid import UUID, uuid4
 
 import polars as pl
 
+from quant_engine.concurrency import JobCancellation
 from quant_engine.config import WorkspaceConfig
 from quant_engine.data.ashare_rules import (
     complete_daily_bars,
@@ -776,7 +777,26 @@ class IncrementalETL:
 
         incoming = self._load(directory, parts)
         modes = _Modes()
+
+        def check_cancel() -> None:
+            if cancel_event is not None and cancel_event.is_set():
+                raise SyncCancelled
+
+        def build(read: Callable[[str], pl.DataFrame]) -> Iterator[Update]:
+            check_cancel()
+            for update in self._updates(read, incoming, calendar, window, modes):
+                check_cancel()
+                yield update
+
+        def before_switch() -> None:
+            if isinstance(cancel_event, JobCancellation):
+                if not cancel_event.begin_publication():
+                    raise SyncCancelled
+            else:
+                check_cancel()
+
         try:
+            check_cancel()
             if isinstance(source, BaoStockProvider):
                 # Earlier versions staged ambiguous BaoStock profit under this key.
                 # Keep the downloaded market data and use only dated issuer disclosures.
@@ -784,9 +804,10 @@ class IncrementalETL:
                 reports = source.disclosure_reports(window)
                 if reports:
                     incoming["financial_reports"] = reports
-            self.store.apply_updates(
-                lambda read: self._updates(read, incoming, calendar, window, modes)
-            )
+            self.store.apply_updates(build, before_switch)
+        except SyncCancelled:
+            self._partial(run_id, ())
+            raise
         except (ValueError, OSError, sqlite3.Error, pl.exceptions.PolarsError) as error:
             message = sync_failure("publish", error)
             publication = Partition("publish", "workspace")
