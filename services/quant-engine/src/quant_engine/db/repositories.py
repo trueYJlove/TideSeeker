@@ -13,6 +13,7 @@ import yaml
 
 from quant_engine.data.sync_errors import public_sync_error
 from quant_engine.db.sqlite import transaction
+from quant_engine.db.sync_history import check_sync_run_id
 from quant_engine.strategy.router import DailyScreen
 from quant_engine.strategy.schema import BUILTIN_STRATEGIES, StrategyConfig
 
@@ -22,6 +23,14 @@ JobStatus = Literal["QUEUED", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED"]
 
 class ArchivedStrategyError(ValueError):
     """A concurrent archive superseded a strategy accepted before submission."""
+
+
+def strategy_revision_floor(db: sqlite3.Connection, strategy_id: str) -> int:
+    """Recreating the same ID and YAML must not revive old delete requests."""
+    row = db.execute(
+        "SELECT last_revision FROM purged_strategies WHERE id=?", (strategy_id,)
+    ).fetchone()
+    return int(row[0]) + 1 if row else 0
 
 
 def _utc_now() -> str:
@@ -164,6 +173,10 @@ class WorkspaceRepository:
     def strategy(self, strategy_id: str) -> dict[str, object] | None:
         return self._record("SELECT * FROM strategies WHERE id=?", strategy_id)
 
+    def file_strategy_revision(self, strategy_id: str) -> int:
+        with transaction(self._path) as db:
+            return strategy_revision_floor(db, strategy_id)
+
     def list_strategies(self, archived: bool = False) -> list[dict[str, object]]:
         """Merge database records with builtin and workspace YAML metadata."""
         strategies: dict[str, dict[str, object]] = {}
@@ -201,6 +214,9 @@ class WorkspaceRepository:
                 }
         with transaction(self._path) as db:
             db.row_factory = sqlite3.Row
+            for strategy_id, item in strategies.items():
+                if not item["is_builtin"]:
+                    item["record_revision"] = strategy_revision_floor(db, strategy_id)
             for row in db.execute(
                 """SELECT id, version, content_hash, is_builtin, is_active, updated_at,
                        archived_at, record_revision
@@ -493,6 +509,8 @@ class WorkspaceRepository:
         created_at = _utc_now()
         encoded = json.dumps(dict(params), allow_nan=False, separators=(",", ":"))
         with transaction(self._path, immediate=True) as db:
+            if job_type == "SYNC":
+                check_sync_run_id(db, params.get("run_id"))
             # Serialize queue entry against archive, including another HTTP worker.
             if (
                 job_type == "BACKTEST"
@@ -502,6 +520,13 @@ class WorkspaceRepository:
                 ).fetchone()
             ):
                 raise ArchivedStrategyError
+            if job_type == "BACKTEST":
+                strategy_id = str(params.get("strategy_id"))
+                revision = params.get("strategy_revision", 0)
+                if not isinstance(revision, int) or revision < strategy_revision_floor(
+                    db, strategy_id
+                ):
+                    raise ArchivedStrategyError
             db.execute(
                 """INSERT INTO background_jobs
                 (id, job_type, status, params_json, created_at)
@@ -626,6 +651,7 @@ class WorkspaceRepository:
         screen: DailyScreen,
         *,
         is_builtin: bool,
+        strategy_revision: int = 0,
     ) -> int | None:
         decision = screen.route
         if decision is None:
@@ -662,15 +688,16 @@ class WorkspaceRepository:
                 "SELECT is_builtin, archived_at FROM strategies WHERE id=?",
                 (strategy.id,),
             ).fetchone()
-            if registered and registered[1] is not None:
+            floor = strategy_revision_floor(db, strategy.id)
+            if strategy_revision < floor or (registered and registered[1] is not None):
                 raise ArchivedStrategyError("Strategy archived during screening")
             if registered and registered[0] and not is_builtin:
                 raise ValueError("Cannot overwrite a built-in strategy")
             db.execute(
                 """INSERT INTO strategies
                 (id, version, yaml_content, content_hash, is_builtin, is_active,
-                 updated_at)
-                VALUES (?, ?, ?, ?, ?, 1, ?) ON CONFLICT(id) DO NOTHING""",
+                 updated_at, record_revision)
+                VALUES (?, ?, ?, ?, ?, 1, ?, ?) ON CONFLICT(id) DO NOTHING""",
                 (
                     strategy.id,
                     strategy.version,
@@ -678,6 +705,7 @@ class WorkspaceRepository:
                     digest,
                     is_builtin,
                     updated_at,
+                    floor,
                 ),
             )
             row = db.execute(
@@ -771,10 +799,24 @@ class WorkspaceRepository:
         return self._record("SELECT * FROM trade_journal WHERE id=?", trade_id)
 
     def save_backtest(
-        self, run_id: str, directory: Path, audit: Mapping[str, object]
+        self,
+        run_id: str,
+        directory: Path,
+        audit: Mapping[str, object],
+        *,
+        strategy_revision: int = 0,
     ) -> None:
         created_at = audit.get("created_at") or _utc_now()
+        strategy_id = audit.get("strategy") or audit.get("strategy_id")
         with transaction(self._path, immediate=True) as db:
+            if isinstance(
+                strategy_id, str
+            ) and strategy_revision < strategy_revision_floor(db, strategy_id):
+                raise ArchivedStrategyError("Strategy deleted during backtest")
+            if db.execute(
+                "SELECT 1 FROM pending_backtest_purges WHERE run_id=?", (run_id,)
+            ).fetchone():
+                raise ValueError("Backtest deletion is pending")
             db.execute(
                 """INSERT INTO backtest_runs
                 (id, strategy_hash, pit_mode, has_delisted_data,
@@ -795,7 +837,7 @@ class WorkspaceRepository:
                     audit.get("has_delisted_data"),
                     json.dumps(dict(audit), allow_nan=False),
                     str(directory),
-                    audit.get("strategy") or audit.get("strategy_id"),
+                    strategy_id,
                     audit.get("start_date"),
                     audit.get("end_date"),
                     created_at,

@@ -1,3 +1,4 @@
+import './dialog-test-dom';
 import type { ApiMethods } from '../../src/shared/ipc-contract';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -50,7 +51,7 @@ function defaultApi(initialTrades: Trade[] = []) {
       { ts_code: '600000.SH', name: '浦发银行', is_delisted: false },
     ] } })),
     getSystemStatus: vi.fn(async () => ({ data: systemStatus() })),
-    getDataCoverage: vi.fn(async () => ({ data: coverage() })),
+    getDataCoverage: vi.fn<ApiMethods['getDataCoverage']>(async () => ({ data: coverage() })),
     listJournalTrades: vi.fn(async () => ({ data: { items: trades, total: trades.length, limit: 100, offset: 0, summary: { ...tradeSummary, total_trades: trades.length, open_trades: trades.filter((item) => item.exit_date === null).length, closed_trades: trades.filter((item) => item.exit_date !== null).length } } })),
     createJournalTrade: vi.fn(async (request: components['schemas']['JournalTradeCreateRequest']) => {
       const created: Trade = {
@@ -70,6 +71,7 @@ function defaultApi(initialTrades: Trade[] = []) {
     }),
     deleteJournalTrade: vi.fn(async (id: number) => { trades = trades.filter((item) => item.id !== id); return { data: { deleted: true, id } }; }),
     listDataSyncRuns: vi.fn<ApiMethods['listDataSyncRuns']>(async () => ({ data: { items: [], total: 0, limit: 20, offset: 0 } })),
+    deleteDataSyncRun: vi.fn<ApiMethods['deleteDataSyncRun']>(),
     getDataSyncRun: vi.fn<ApiMethods['getDataSyncRun']>(), startDataSync: vi.fn(), getSystemHealth: vi.fn(), getJob: vi.fn(), cancelJob: vi.fn(),
     getLatestRegime: vi.fn(), listStrategies: vi.fn(), runScreening: vi.fn(), listScreeningSnapshots: vi.fn(), getScreeningSnapshot: vi.fn(),
     listBacktests: vi.fn(), getBacktestDetail: vi.fn(), getBacktestNav: vi.fn(), getBacktestQuantiles: vi.fn(), listBacktestTrades: vi.fn(), startBacktest: vi.fn(),
@@ -201,12 +203,79 @@ describe('JournalDataCenter', () => {
     await waitFor(() => expect(api.deleteJournalTrade).toHaveBeenCalledWith(7));
   });
 
+  it('confirms checkpoint loss, deletes only the selected history and keeps coverage provenance', async () => {
+    const api = defaultApi();
+    const run = {
+      id: 'sync-partial', record_revision: 4, provider: 'baostock', sync_scope: '2025-07-01:2025-08-01:baostock',
+      status: 'PARTIAL', pit_mode: null, st_mode: null, mv_mode: null, has_delisted: null,
+      created_at: '2025-08-01T08:00:00Z', checkpoints: { total: 3, done: 1, failed: 1, pending: 1 },
+    };
+    api.getDataCoverage.mockResolvedValue({ data: {
+      ...coverage(), latest_sync: { provider: 'akshare', status: 'DONE', pit_mode: null, st_mode: null, mv_mode: null },
+      warnings: [
+        { code: 'MARKET_CAP_UNAVAILABLE', message: 'Market cap unavailable', severity: 'WARNING' },
+        { code: 'FINANCIAL_DATA_SPARSE', message: 'Sparse', severity: 'WARNING' },
+      ],
+    } });
+    api.listDataSyncRuns.mockResolvedValueOnce({ data: { items: [run], total: 1, limit: 20, offset: 0 } });
+    api.deleteDataSyncRun.mockResolvedValue({ data: { deleted: true, id: run.id, cleanup_pending: true } });
+    renderPage(api, { activeTab: 'data' });
+    const remove = await screen.findByRole('button', { name: /删除同步记录 baostock/ });
+    fireEvent.click(remove);
+    const dialog = within(screen.getByRole('alertdialog'));
+    expect(dialog.getByText(/无法再从这些检查点继续同步。已入库的行情和财报不受影响/)).toBeTruthy();
+    fireEvent.click(dialog.getByText('取消'));
+    expect(api.deleteDataSyncRun).not.toHaveBeenCalled();
+    fireEvent.click(remove);
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByText('删除记录'));
+    await screen.findByText('还没有同步运行记录');
+    expect(api.deleteDataSyncRun).toHaveBeenCalledWith(run.id, { expected_revision: 4 });
+    expect(screen.getByText(/部分临时文件待下次引擎启动/)).toBeTruthy();
+    expect(screen.getByText(/最近来源 · akshare · 已完成/)).toBeTruthy();
+    expect(screen.getByText(/当前行情缺少市值数据/)).toBeTruthy();
+    expect(screen.getByText(/覆盖不足 10% 的交易日/)).toBeTruthy();
+    expect(screen.getByText('MARKET_CAP_UNAVAILABLE').closest('details')?.open).toBe(false);
+  });
+
+  it('never offers removal for unknown or active runs and retreats from an emptied last page', async () => {
+    const api = defaultApi();
+    let runs = Array.from({ length: 21 }, (_, i) => ({
+      id: String(i), record_revision: i, provider: 'baostock', sync_scope: 'daily',
+      status: i === 20 ? 'DONE' : i % 2 ? 'RUNNING' : 'UNKNOWN', pit_mode: null, st_mode: null,
+      mv_mode: null, has_delisted: null, created_at: null, checkpoints: { total: 1, done: 1, failed: 0, pending: 0 },
+    }));
+    api.listDataSyncRuns.mockImplementation(async ({ offset = 0 } = {}) => ({
+      data: { items: runs.slice(offset, offset + 20), total: runs.length, limit: 20, offset },
+    }));
+    api.deleteDataSyncRun.mockResolvedValueOnce({
+      error: { code: 'CONFLICT', message: 'busy', details: { reason: 'SYNC_BUSY' } },
+    }).mockImplementation(async (id) => {
+      runs = runs.filter((run) => run.id !== id);
+      return { data: { deleted: true, id, cleanup_pending: false } };
+    });
+    renderPage(api, { activeTab: 'data' });
+    await screen.findByText('1–20 / 21');
+    expect(screen.queryByRole('button', { name: /删除同步记录/ })).toBeNull();
+    fireEvent.click(screen.getByText('下一页'));
+    const remove = await screen.findByRole('button', { name: /删除同步记录/ });
+    fireEvent.click(remove);
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByText('删除记录'));
+    await screen.findByText(/同步任务正在运行或排队/);
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    fireEvent.click(remove);
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByText('删除记录'));
+    await screen.findByText('已删除同步记录，已入库的数据不受影响。');
+    await waitFor(() => expect(api.listDataSyncRuns).toHaveBeenLastCalledWith({ limit: 20, offset: 0 }));
+    expect(api.deleteDataSyncRun).toHaveBeenLastCalledWith('20', { expected_revision: 20 });
+    expect(screen.queryByText('下一页')).toBeNull();
+  });
+
   it('expands a sync run to show partition checkpoints', async () => {
     const api = defaultApi();
-    api.listDataSyncRuns.mockResolvedValue({ data: { items: [{ id: 'sync-1', provider: 'baostock', sync_scope: 'daily', status: 'FAILED', pit_mode: null, st_mode: null, mv_mode: null, has_delisted: null, created_at: '2025-08-01T08:00:00Z', checkpoints: { total: 1, done: 0, failed: 1, pending: 0 } }], total: 1, limit: 20, offset: 0 } });
-    api.getDataSyncRun.mockImplementation(async (_id, query) => ({ data: { total: 51, limit: 50, offset: query?.offset ?? 0, id: 'sync-1', provider: 'baostock', sync_scope: 'daily', status: 'FAILED', pit_mode: null, st_mode: null, mv_mode: null, has_delisted: null, created_at: '2025-08-01T08:00:00Z', checkpoints: [{ sync_scope: 'daily_bars', partition_key: query?.offset ? 'page-two' : '2025-07', status: 'FAILED', rows_fetched: 0, retry_count: 2, error_message: '临时网络错误' }] } }));
+    api.listDataSyncRuns.mockResolvedValue({ data: { items: [{ id: 'sync-1', record_revision: 0, provider: 'baostock', sync_scope: 'daily', status: 'FAILED', pit_mode: null, st_mode: null, mv_mode: null, has_delisted: null, created_at: '2025-08-01T08:00:00Z', checkpoints: { total: 1, done: 0, failed: 1, pending: 0 } }], total: 1, limit: 20, offset: 0 } });
+    api.getDataSyncRun.mockImplementation(async (_id, query) => ({ data: { total: 51, limit: 50, offset: query?.offset ?? 0, id: 'sync-1', record_revision: 0, provider: 'baostock', sync_scope: 'daily', status: 'FAILED', pit_mode: null, st_mode: null, mv_mode: null, has_delisted: null, created_at: '2025-08-01T08:00:00Z', checkpoints: [{ sync_scope: 'daily_bars', partition_key: query?.offset ? 'page-two' : '2025-07', status: 'FAILED', rows_fetched: 0, retry_count: 2, error_message: '临时网络错误' }] } }));
     renderPage(api, { activeTab: 'data' });
-    const run = await screen.findByRole('button', { name: /2025-08-01T08:00:00Z/ });
+    const run = (await screen.findByTitle('2025-08-01T08:00:00Z')).closest('button')!;
     fireEvent.click(run);
     expect(await screen.findByText('daily_bars · 2025-07')).toBeTruthy();
     expect(screen.getByText('临时网络错误')).toBeTruthy();
@@ -249,6 +318,7 @@ describe('JournalDataCenter', () => {
         items: [
           {
             id: 'sync-partial',
+            record_revision: 0,
             provider: 'baostock',
             sync_scope: '2026-06-11:2026-12-10:baostock',
             status: 'PARTIAL',
@@ -261,6 +331,7 @@ describe('JournalDataCenter', () => {
           },
           {
             id: 'sync-tushare',
+            record_revision: 0,
             provider: 'tushare_pro',
             sync_scope: '2026-06-11:2026-12-10:tushare_pro',
             status: 'PARTIAL',
@@ -273,6 +344,7 @@ describe('JournalDataCenter', () => {
           },
           {
             id: 'sync-done',
+            record_revision: 0,
             provider: 'baostock',
             sync_scope: '2026-05-01:2026-05-31:baostock',
             status: 'DONE',

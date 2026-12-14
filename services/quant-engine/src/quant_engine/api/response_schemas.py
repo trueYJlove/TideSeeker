@@ -135,7 +135,16 @@ class FinancialCoverage(TableCoverage):
     pit_mode: Literal["EXACT_ANN_DATE", "STATUTORY_FALLBACK"] | None
 
 
+class SyncPublication(ResponseModel):
+    provider: str
+    status: str
+    pit_mode: str | None
+    st_mode: str | None
+    mv_mode: str | None
+
+
 class DataCoverageResponse(ResponseModel):
+    latest_sync: SyncPublication | None = None
     calendar: CalendarCoverage
     daily_bars: DailyBarsCoverage
     index_daily: dict[str, IndexCoverage]
@@ -210,6 +219,13 @@ class ScreeningSnapshotCandidate(ResponseModel):
 
 class ScreeningSnapshotResponse(ScreeningSnapshotSummary):
     candidates: list[ScreeningSnapshotCandidate]
+
+
+class PurgeResponse(ResponseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    deleted: Literal[True]
+    id: str
 
 
 class ArchiveResponse(ResponseModel):
@@ -365,7 +381,14 @@ class SyncCheckpointCounts(StrictResponseModel):
     pending: int
 
 
+class DataSyncRunDeleteResponse(StrictResponseModel):
+    id: str
+    deleted: bool
+    cleanup_pending: bool = False
+
+
 class DataSyncRunItem(StrictResponseModel):
+    record_revision: int
     id: str
     provider: str
     sync_scope: str
@@ -395,6 +418,7 @@ class SyncCheckpointItem(StrictResponseModel):
 
 
 class DataSyncRunDetailResponse(StrictResponseModel):
+    record_revision: int
     id: str
     provider: str
     sync_scope: str

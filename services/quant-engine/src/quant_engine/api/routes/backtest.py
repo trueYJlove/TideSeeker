@@ -1,4 +1,4 @@
-"""Backtest submission and read-only artifact endpoints."""
+"""Backtest submission, history and artifact endpoints."""
 
 import json
 import shutil
@@ -17,6 +17,7 @@ from fastapi import APIRouter, Query, Request
 from quant_engine.api.archive_service import set_backtest_archive
 from quant_engine.api.errors import ApiError, StrictJSONResponse
 from quant_engine.api.jobs import ProgressCallback, ProviderRegistrar
+from quant_engine.api.purge_service import delete_backtest
 from quant_engine.api.response_schemas import (
     API_ERROR_RESPONSES,
     ArchiveResponse,
@@ -26,10 +27,10 @@ from quant_engine.api.response_schemas import (
     BacktestsResponse,
     BacktestTradesResponse,
     JobEnvelopeResponse,
+    PurgeResponse,
 )
-from quant_engine.api.routes.screening import _strategy
 from quant_engine.api.schemas import ArchiveRequest, BacktestRequest
-from quant_engine.api.strategy_service import validate_strategy_id
+from quant_engine.api.strategy_service import load_strategy, validate_strategy_id
 from quant_engine.backtest.portfolio import PortfolioSettings
 from quant_engine.backtest.run import run_backtest
 from quant_engine.data.store import ParquetStore
@@ -341,8 +342,8 @@ async def start_backtest(
     except (TypeError, ValueError) as error:
         raise ApiError(400, "INVALID_ARGUMENT", "Invalid portfolio settings") from error
 
-    registry, strategy, _, _ = await to_thread(
-        _strategy, payload.strategy_id, context.config.root, context.repository
+    loaded = await to_thread(
+        load_strategy, payload.strategy_id, context.config.root, context.repository
     )
 
     def operation(
@@ -352,8 +353,8 @@ async def start_backtest(
     ) -> dict[str, object]:
         outcome = run_backtest(
             context.config,
-            strategy,
-            registry,
+            loaded.config,
+            loaded.registry,
             start,
             end,
             settings=settings,
@@ -376,6 +377,7 @@ async def start_backtest(
                 str(value["run_id"]),
                 Path(str(value["artifact_dir"])),
                 cast(dict[str, object], value["audit"]),
+                strategy_revision=loaded.record_revision,
             )
         except Exception:
             _cleanup(value, context.config.root / "backtest_artifacts")
@@ -390,6 +392,7 @@ async def start_backtest(
         "BACKTEST",
         {
             "strategy_id": payload.strategy_id,
+            "strategy_revision": loaded.record_revision,
             "start": start.isoformat(),
             "end": end.isoformat(),
             "groups": payload.groups,
@@ -421,6 +424,23 @@ async def list_backtests(
     repository: WorkspaceRepository = request.app.state.context.repository
     return await to_thread(
         repository.list_backtest_runs, strategy_id, limit, offset, archived
+    )
+
+
+@router.delete(
+    "/{run_id}",
+    operation_id="deleteBacktest",
+    response_model=PurgeResponse,
+    response_class=StrictJSONResponse,
+    responses=API_ERROR_RESPONSES,
+)
+async def purge_backtest(
+    request: Request,
+    run_id: str,
+    expected_revision: int = Query(ge=0, le=2**53 - 1),
+) -> PurgeResponse:
+    return await to_thread(
+        delete_backtest, request.app.state.context.config, run_id, expected_revision
     )
 
 

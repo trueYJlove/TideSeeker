@@ -1,7 +1,6 @@
 import type { components } from '../../../shared/api-types';
 import type { ApiError } from '../../../shared/ipc-contract';
 import { ApiRequestError } from '../../lib/api-client';
-import type { Page } from '../../lib/navigation';
 
 export type StrategyConfig = components['schemas']['StrategyConfig'];
 export type StrategyMetadata = components['schemas']['StrategyMetadata'];
@@ -15,7 +14,6 @@ export type ValidationIssue = components['schemas']['StrategyValidationError'];
 export type UniverseFilter = components['schemas']['UniverseFilter'];
 export type FilterSchema = components['schemas']['UniverseFilterSchema'];
 export type FilterOperator = UniverseFilter['op'];
-export type NavigationGuard = (target: Page) => boolean;
 export type WorkspaceTab = 'regimes' | 'filters' | 'yaml';
 
 export const EMPTY_STRATEGY_ITEMS: StrategyMetadata[] = [];

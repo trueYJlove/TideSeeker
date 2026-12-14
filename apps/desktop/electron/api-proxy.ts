@@ -67,6 +67,14 @@ function isPositiveInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
 }
 
+function isRunId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
+}
+
+function isRecordRevision(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
 function isStrategyId(value: unknown): value is string {
   return typeof value === 'string' && value !== 'validate' && strategyIdPattern.test(value);
 }
@@ -174,10 +182,27 @@ export function createApiProxy(
       ? apiRequest(engine, fetcher, 'GET', `/api/v1/screening/snapshots/${encodeURIComponent(snapshotId)}`)
       : Promise.resolve(invalidArgument()),
     listStrategies: (query) => apiRequest(engine, fetcher, 'GET', `/api/v1/strategies${queryString(query)}`),
+    deleteBacktest: (id, query) => isRunId(id) && isRecordRevision(query?.expected_revision)
+      ? apiRequest(engine, fetcher, 'DELETE', `/api/v1/backtests/${encodeURIComponent(id)}${queryString({
+        expected_revision: query.expected_revision,
+      })}`, undefined, 60_000)
+      : Promise.resolve(invalidArgument()),
+    deleteStrategy: (id, query) => isStrategyId(id) && isRecordRevision(query?.expected_revision)
+      && typeof query?.expected_content_hash === 'string' && /^[a-f0-9]{64}$/.test(query.expected_content_hash)
+      ? apiRequest(engine, fetcher, 'DELETE', `/api/v1/strategies/${encodeURIComponent(id)}${queryString({
+        expected_revision: query.expected_revision,
+        expected_content_hash: query.expected_content_hash,
+      })}`)
+      : Promise.resolve(invalidArgument()),
+    deleteDataSyncRun: (id, query) => isRunId(id) && isRecordRevision(query?.expected_revision)
+      ? apiRequest(engine, fetcher, 'DELETE', `/api/v1/data/sync-runs/${encodeURIComponent(id)}${queryString({
+        expected_revision: query.expected_revision,
+      })}`)
+      : Promise.resolve(invalidArgument()),
     setStrategyArchive: (id, body) => isStrategyId(id)
       ? apiRequest(engine, fetcher, 'PUT', `/api/v1/strategies/${encodeURIComponent(id)}/archive`, body)
       : Promise.resolve(invalidArgument()),
-    setBacktestArchive: (id, body) => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id)
+    setBacktestArchive: (id, body) => isRunId(id)
       ? apiRequest(engine, fetcher, 'PUT', `/api/v1/backtests/${encodeURIComponent(id)}/archive`, body)
       : Promise.resolve(invalidArgument()),
     startBacktest: (body) => apiRequest(engine, fetcher, 'POST', '/api/v1/backtests', body),

@@ -6,16 +6,18 @@ from hashlib import sha256
 from pathlib import Path
 
 import yaml
-from fastapi import APIRouter, Request, status
+from fastapi import APIRouter, Query, Request, status
 from fastapi import Path as PathParam
 from pydantic import ValidationError
 
-from quant_engine.api.archive_service import set_strategy_archive
+from quant_engine.api.archive_service import set_strategy_archive, stale_record
 from quant_engine.api.errors import ApiError, StrictJSONResponse
+from quant_engine.api.purge_service import delete_strategy
 from quant_engine.api.response_schemas import (
     API_ERROR_RESPONSES,
     ArchiveResponse,
     AvailableFactor,
+    PurgeResponse,
     StrategiesResponse,
     StrategyDetailResponse,
     StrategyMetadata,
@@ -36,7 +38,7 @@ from quant_engine.api.strategy_service import (
     load_strategy,
     validate_strategy_id,
 )
-from quant_engine.db.repositories import WorkspaceRepository
+from quant_engine.db.repositories import WorkspaceRepository, strategy_revision_floor
 from quant_engine.db.sqlite import transaction
 from quant_engine.factors.registry import FactorRegistry
 from quant_engine.strategy.schema import (
@@ -238,10 +240,14 @@ def _write_strategy(
     create_only: bool,
     replace_content: bool = True,
     fallback_active: bool = True,
+    loaded_revision: int = 0,
 ) -> StrategyMetadata:
     """Commit one authoritative strategy record, without writing a YAML mirror."""
     timestamp = _now()
     with transaction(database_path, immediate=True) as db:
+        floor = strategy_revision_floor(db, config.id)
+        if not create_only and loaded_revision < floor:
+            raise stale_record()
         existing = db.execute(
             """SELECT version, content_hash, is_builtin, is_active,
                       archived_at, record_revision
@@ -293,8 +299,8 @@ def _write_strategy(
             db.execute(
                 """INSERT INTO strategies
                 (id, version, yaml_content, content_hash, is_builtin, is_active,
-                 updated_at) VALUES (?, ?, ?, ?, 0, ?, ?)""",
-                (config.id, version, content, digest, active, timestamp),
+                 updated_at, record_revision) VALUES (?, ?, ?, ?, 0, ?, ?, ?)""",
+                (config.id, version, content, digest, active, timestamp, floor),
             )
     return StrategyMetadata(
         id=config.id,
@@ -303,7 +309,7 @@ def _write_strategy(
         is_builtin=False,
         is_active=active,
         updated_at=timestamp,
-        record_revision=existing[5] + 1 if existing else 0,
+        record_revision=existing[5] + 1 if existing else floor,
     )
 
 
@@ -373,6 +379,29 @@ async def create_strategy(
         is_active=payload.is_active,
     )
     return {"metadata": metadata, "yaml_content": content, "parsed_config": config}
+
+
+@router.delete(
+    "/api/v1/strategies/{strategy_id}",
+    operation_id="deleteStrategy",
+    response_model=PurgeResponse,
+    response_class=StrictJSONResponse,
+    responses=API_ERROR_RESPONSES,
+)
+async def purge_strategy(
+    request: Request,
+    strategy_id: str = PathParam(pattern=STRATEGY_ID_PATTERN),
+    expected_revision: int = Query(ge=0, le=2**53 - 1),
+    expected_content_hash: str = Query(pattern=r"^[0-9a-f]{64}$"),
+) -> PurgeResponse:
+    validate_strategy_id(strategy_id)
+    return await to_thread(
+        delete_strategy,
+        request.app.state.context.config,
+        strategy_id,
+        expected_revision,
+        expected_content_hash,
+    )
 
 
 @router.put(
@@ -445,5 +474,6 @@ async def update_strategy(
         create_only=False,
         replace_content=payload.yaml_content is not None,
         fallback_active=loaded.is_active,
+        loaded_revision=loaded.record_revision,
     )
     return {"metadata": metadata}

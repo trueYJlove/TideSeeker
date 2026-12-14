@@ -212,6 +212,15 @@ label:has(> input.sr-only:focus-visible) {
   border-color: rgb(var(--ts-tide-hover));
   background: rgb(var(--ts-tide-hover));
 }
+.button-primary.button-danger {
+  border-color: rgb(var(--ts-rise));
+  background: rgb(var(--ts-rise));
+  color: rgb(var(--ts-tide-on));
+}
+.button-primary.button-danger:hover:not(:disabled) {
+  border-color: rgb(var(--ts-rise));
+  background: color-mix(in srgb, rgb(var(--ts-rise)) 90%, rgb(var(--ts-ink)));
+}
 .button-secondary {
   border: 1px solid var(--ts-line);
   background: rgb(var(--ts-panel));

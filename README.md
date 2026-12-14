@@ -22,7 +22,7 @@
 - `apps/desktop/` 是基于 Electron 的本地桌面工作台（当前 `0.6.0`，提供五页研究工作台；V0.5a 为早期双页垂直切片）。
 - [内置策略](strategies/builtin/a_share_regime_v1.yaml) 和 [Python 因子插件范例](strategies/examples/custom_factor_template.py) 保存在 `strategies/`。
 - 用户工作区默认为 `~/.a-share-quant-workbench`，可通过 `QUANT_WORKSPACE_DIR` 指定。行情、财务、因子与回测产物使用 Parquet 与 DuckDB，业务与复盘数据使用 SQLite WAL。工作区还存放用户策略、插件和日志，应与源码及只读安装目录隔离。
-- [工作区记录管理与升级](docs/record-lifecycle.md)：使用回测回收站和策略归档前，请先完整备份工作区。新版自动迁移到 SQLite v6，旧版不能直接打开。
+- [工作区记录管理与升级](docs/record-lifecycle.md)：使用回测回收站和策略归档前，请先完整备份工作区。新版自动迁移到 SQLite v7，旧版不能直接打开。
 
 ## 快速开始（V0.1 后端开发与验证）
 
@@ -152,10 +152,12 @@ BaoStock 同步提供行情和原始 `peTTM`。如需同时发布 PIT 财报，�
 cd services/quant-engine
 uv sync --locked
 cd ../..
-pnpm install
+pnpm install --frozen-lockfile
 pnpm --filter @tideseeker/desktop run sync:openapi
 pnpm --filter @tideseeker/desktop dev
 ```
+
+已存在的开发目录拉取新代码后，如果 `pnpm-lock.yaml` 有改动，先在仓库根目录重新执行 `pnpm install --frozen-lockfile`，再重启开发进程。
 
 `sync:openapi` 离线调用 `quant-engine export-openapi` 更新 `apps/desktop/src/shared/api-types.ts`。桌面端启动后会自动托管真实引擎；只读 API 与工作区数据均由本地服务提供。
 

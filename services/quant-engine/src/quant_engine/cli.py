@@ -115,7 +115,7 @@ def _strategy(
     args: argparse.Namespace,
     config: WorkspaceConfig,
     repository: WorkspaceRepository,
-) -> tuple[FactorRegistry, StrategyConfig, str, bool]:
+) -> tuple[FactorRegistry, StrategyConfig, str, bool, int]:
     registry = FactorRegistry()
     if len(args.plugin) != len(args.trust_plugin_sha256):
         raise ValueError(
@@ -130,7 +130,13 @@ def _strategy(
             )
         except ApiError as error:
             raise ValueError(error.message) from error
-        return registry, loaded.config, loaded.content, loaded.is_builtin
+        return (
+            registry,
+            loaded.config,
+            loaded.content,
+            loaded.is_builtin,
+            loaded.record_revision,
+        )
     path = Path(args.strategy).expanduser().resolve()
     content = path.read_text(encoding="utf-8-sig")
     strategy = parse_strategy(content, registry, source=path.name)
@@ -140,7 +146,12 @@ def _strategy(
     record = repository.strategy(strategy.id)
     if record and record.get("archived_at"):
         raise ValueError("The strategy is archived")
-    return registry, strategy, content, path == builtin.resolve()
+    revision = (
+        int(str(record["record_revision"]))
+        if record
+        else repository.file_strategy_revision(strategy.id)
+    )
+    return registry, strategy, content, path == builtin.resolve(), revision
 
 
 def _market_bounds(store: ParquetStore) -> tuple[date, date]:
@@ -157,7 +168,9 @@ def _screen(
     config: WorkspaceConfig,
     repository: WorkspaceRepository,
 ) -> tuple[int, dict[str, object]]:
-    registry, strategy, yaml_content, builtin = _strategy(args, config, repository)
+    registry, strategy, yaml_content, builtin, revision = _strategy(
+        args, config, repository
+    )
     store = ParquetStore(config.data_dir)
     with store.read_snapshot() as read:
         if args.date is not None:
@@ -173,7 +186,12 @@ def _screen(
             read, day, manual_override=args.override
         )
     snapshot_id = repository.save_screen(
-        day, strategy, yaml_content, result, is_builtin=builtin
+        day,
+        strategy,
+        yaml_content,
+        result,
+        is_builtin=builtin,
+        strategy_revision=revision,
     )
     decision = result.route
     candidates = result.candidates
@@ -207,7 +225,7 @@ def _backtest(
     config: WorkspaceConfig,
     repository: WorkspaceRepository,
 ) -> tuple[int, dict[str, object]]:
-    registry, strategy, _, _ = _strategy(args, config, repository)
+    registry, strategy, _, _, revision = _strategy(args, config, repository)
     start, end = args.start, args.end
     if start is None or end is None:
         first, last = _market_bounds(ParquetStore(config.data_dir))
@@ -230,7 +248,9 @@ def _backtest(
         (result.artifact_dir / "audit_summary.json").read_text(encoding="utf-8")
     )
     try:
-        repository.save_backtest(result.run_id, result.artifact_dir, audit)
+        repository.save_backtest(
+            result.run_id, result.artifact_dir, audit, strategy_revision=revision
+        )
     except sqlite3.Error as error:
         raise RuntimeError(
             f"Backtest files saved at {result.artifact_dir}. "

@@ -6,7 +6,7 @@ import type { ApiError } from '../../../shared/ipc-contract';
 import { changeTone, formatDateRange, formatNullableNumber, formatPercent, formatRatePercent } from '../../../shared/formatters';
 import { blockedReasonLabel, formatDiagnosticWarningMessage } from '../../../shared/labels';
 import type { EChartsOption } from 'echarts';
-import { ApiRequestError, requireApiData } from '../../lib/api-client';
+import { ApiRequestError, requireApiData, requireDeletion } from '../../lib/api-client';
 import { archiveError } from '../../lib/archive-error';
 import { jobStore, useJobStore } from '../../lib/job-store';
 import { useECharts } from '../../lib/useECharts';
@@ -14,6 +14,7 @@ import { escapeHtml, getChartPalette } from '../../lib/chart-theme';
 import { useTheme } from '../../lib/theme';
 import { DEFAULT_HISTORY_VIEW, type BacktestHistoryView, type StockContext } from '../../lib/navigation';
 import { ErrorBanner } from '../../components/ErrorBanner';
+import { useConfirmation } from '../../components/ConfirmationDialog';
 import { buildNavChartOption, chartHasFiniteNav } from './chart-utils';
 
 type BacktestRequest = components['schemas']['BacktestRequest'];
@@ -340,6 +341,8 @@ export function BacktestLabPage({
   const [localView, setLocalView] = useState(DEFAULT_HISTORY_VIEW);
   const { filter: historyStrategy, offset: historyOffset, archived } = controlledView ?? localView;
   const setHistoryView = onHistoryViewChange ?? setLocalView;
+  const { confirmation, requestConfirmation } = useConfirmation();
+  const [checked, setChecked] = useState<RunSummary[]>([]);
   const [moving, setMoving] = useState(false);
   const [moveError, setMoveError] = useState<ApiError | null>(null);
   const [moveStatus, setMoveStatus] = useState('');
@@ -392,8 +395,14 @@ export function BacktestLabPage({
   });
   const runs = history.data?.items ?? EMPTY_RUNS;
   const selectedSummary = runs.find((item) => item.run_id === selectedRunId);
+  // Previewing a run never implies consent to remove it, even on an auto-selected page.
+  const checkable = runs.filter((run) => archived && run.archived_at);
+  const checkedRuns = checkable.filter((run) => checked.some((item) =>
+    item.run_id === run.run_id && item.record_revision === run.record_revision));
+  const allChecked = checkable.length > 0 && checkedRuns.length === checkable.length;
 
   const changeHistory = (offset: number, strategy: string, showArchived: boolean) => {
+    setChecked([]);
     setHistoryView({ filter: strategy, offset, archived: showArchived });
     setSelectedRunId(null);
     setMoveStatus('');
@@ -405,6 +414,7 @@ export function BacktestLabPage({
     // A removal or a different window can eliminate the last page.
     const last = Math.max(0, Math.ceil(history.data.total / PAGE_SIZE) - 1) * PAGE_SIZE;
     if (historyOffset > last) {
+      setChecked([]);
       setHistoryView({ filter: historyStrategy, offset: last, archived });
       setSelectedRunId(null);
     } else if (!selectedSummary && (selectedRunId || runs[0])) {
@@ -412,12 +422,8 @@ export function BacktestLabPage({
     }
   }, [history.data, history.isFetching, history.isError, historyOffset, moving, runs, selectedRunId, selectedSummary, setSelectedRunId, setHistoryView, historyStrategy, archived]);
 
-  const moveRun = async () => {
-    if (moving || !ready || !selectedSummary || history.isFetching) return;
-    const run = selectedSummary;
-    if (!archived && !window.confirm(
-      `将回测「${runStrategyLabel(run)} · ${displayDateTime(run.created_at)} · ${run.run_id}」移入回收站？本地文件将保留，可随时恢复。`,
-    )) return;
+  const moveRun = async (run: RunSummary) => {
+    if (moving || !ready || history.isFetching) return;
     setMoving(true);
     setMoveError(null);
     setMoveStatus('');
@@ -425,6 +431,7 @@ export function BacktestLabPage({
       await requireApiData(window.tideseeker.api.setBacktestArchive(run.run_id, {
         archived: !archived, expected_revision: run.record_revision ?? 0,
       }));
+      setChecked([]);
       setSelectedRunId(null);
       setArtifactMissingRunId(null);
       setMoveStatus(archived ? '已恢复到历史运行。' : '已移入回收站，回测文件仍保留。');
@@ -436,10 +443,70 @@ export function BacktestLabPage({
     }
   };
 
+  const requestMove = (run: RunSummary) => {
+    if (archived) return void moveRun(run);
+    requestConfirmation({
+      title: '将回测移入回收站？',
+      subject: <RunSubject run={run} />,
+      description: '本地回测文件将保留，可从回收站恢复。',
+      confirmLabel: '移入回收站',
+      onConfirm: () => moveRun(run),
+    });
+  };
+
+  const purgeRuns = async (targets: RunSummary[]) => {
+    if (!ready || moving || !archived || !targets.length) return;
+    setMoving(true);
+    setMoveError(null);
+    setMoveStatus('');
+    let removed = 0;
+    try {
+      // At most one visible page. Stop on the first conflict or unconfirmed response.
+      for (const run of targets) {
+        await requireDeletion(run.run_id, window.tideseeker.api.deleteBacktest(run.run_id, {
+          expected_revision: run.record_revision ?? 0,
+        }));
+        removed++;
+        queryClient.removeQueries({ queryKey: ['backtest', run.run_id] });
+        if (run.run_id === selectedRunId) {
+          setSelectedRunId(null);
+          setArtifactMissingRunId(null);
+        }
+      }
+      setMoveStatus(`已永久删除 ${removed} 条回测记录。`);
+    } catch (error) {
+      const problem = archiveError(error);
+      const failed = targets[removed];
+      if (failed) void queryClient.invalidateQueries({ queryKey: ['backtest', failed.run_id] });
+      const progress = targets.length > 1 ? `确认已删除 ${removed}/${targets.length} 条，已停止批处理。` : '';
+      const label = failed ? `${runStrategyLabel(failed)} · ${failed.run_id.slice(0, 8)}：` : '';
+      setMoveError({ ...problem, message: progress + label + problem.message });
+    } finally {
+      setChecked([]);
+      await queryClient.invalidateQueries({ queryKey: ['backtests'] });
+      setMoving(false);
+    }
+  };
+
+  const requestPurge = () => {
+    if (!checkedRuns.length) return;
+    requestConfirmation({
+      title: `永久删除 ${checkedRuns.length} 条回测记录？`,
+      subject: <ul className="max-h-[40vh] divide-y divide-line overflow-y-auto" tabIndex={checkedRuns.length > 1 ? 0 : undefined} aria-label="将要永久删除的回测">
+        {checkedRuns.map((run) => <li className="py-1" key={run.run_id}><RunSubject run={run} /></li>)}
+      </ul>,
+      description: '将一并删除这些回测的本地净值、分层统计、模拟成交和审计摘要，无法恢复。策略、行情及人工交易记录不受影响。',
+      destructive: true,
+      confirmLabel: '永久删除',
+      onConfirm: () => purgeRuns(checkedRuns),
+    });
+  };
+
   useEffect(() => {
     if (!activeJob || activeJob.status !== 'SUCCEEDED') return;
     const runId = runIdFromResult(activeJob.result);
     if (runId) {
+      setChecked([]);
       setHistoryView(DEFAULT_HISTORY_VIEW);
       setSelectedRunId(runId);
       setTrackedBacktestJobId(null);
@@ -525,6 +592,7 @@ export function BacktestLabPage({
 
   return (
     <div>
+      {confirmation}
       <div className="mb-5 flex flex-wrap items-baseline gap-x-4 gap-y-2">
         <h1 className="page-title">风格回测实验室</h1>
         <p className="text-sm text-muted">比较策略与基准，再检查交易成本、分层表现和成交明细。</p>
@@ -565,10 +633,10 @@ export function BacktestLabPage({
                 <button className={`segmented-btn ${!archived ? 'segmented-btn-active' : ''}`} type="button" aria-pressed={!archived} disabled={moving} onClick={() => changeHistory(0, historyStrategy, false)}>历史</button>
                 <button className={`segmented-btn ${archived ? 'segmented-btn-active' : ''}`} type="button" aria-pressed={archived} disabled={moving} onClick={() => changeHistory(0, historyStrategy, true)}>回收站</button>
               </div>
-              {selectedSummary && (
-                <button className="button-secondary button-sm" type="button" onClick={() => void moveRun()}
-                  disabled={!ready || moving || history.isFetching}>
-                  {archived ? '恢复所选' : '移入回收站'}
+              {selectedSummary && !checkedRuns.length && (
+                <button className="button-secondary button-sm" type="button" onClick={() => requestMove(selectedSummary)}
+                  disabled={!ready || moving || history.isFetching || history.isError}>
+                  {archived ? '恢复当前' : '移入回收站'}
                 </button>
               )}
             </div>
@@ -583,7 +651,32 @@ export function BacktestLabPage({
             </label>
             {history.isLoading ? <div className="py-8 text-center text-xs text-muted">读取历史运行…</div> : history.error ? <div className="mt-3"><ErrorBanner error={historyError} /></div> : runs.length === 0 ? <div className="mt-4 rounded-xl bg-surface px-3 py-8 text-center text-xs leading-5 text-muted">{archived ? '回收站中没有符合条件的记录。' : <>还没有符合条件的回测记录<br />提交一次回测后会显示在这里</>}</div> : (
               <fieldset disabled={moving} className="mt-3 min-w-0 space-y-2">
-                {runs.map((run) => <RunListItem key={run.run_id} run={run} selected={selectedRunId === run.run_id} onClick={() => setSelectedRunId(run.run_id)} />)}
+                {archived && (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="flex min-h-8 cursor-pointer items-center gap-2 text-xs text-secondary">
+                      <input type="checkbox" className="size-4 accent-tide" checked={allChecked}
+                        disabled={history.isFetching || !checkable.length}
+                        onChange={() => setChecked(allChecked ? [] : checkable)} />
+                      全选本页
+                    </label>
+                    <button type="button" className="button-secondary button-sm !text-rise"
+                      disabled={!ready || history.isFetching || !checkedRuns.length} onClick={requestPurge}>
+                      永久删除（{checkedRuns.length}）
+                    </button>
+                  </div>
+                )}
+                {runs.map((run) => (
+                  <div className="flex min-w-0 items-center gap-2" key={run.run_id}>
+                    {archived && (
+                      <input type="checkbox" className="size-4 shrink-0 cursor-pointer accent-tide"
+                        aria-label={`勾选回测 ${runStrategyLabel(run)} · ${displayDateTime(run.created_at)} · ${run.run_id.slice(0, 8)}`}
+                        checked={checkedRuns.includes(run)} disabled={!run.archived_at || history.isFetching}
+                        onChange={(event) => setChecked(event.target.checked
+                          ? [...checkedRuns, run] : checkedRuns.filter((item) => item !== run))} />
+                    )}
+                    <RunListItem run={run} selected={selectedRunId === run.run_id} onClick={() => setSelectedRunId(run.run_id)} />
+                  </div>
+                ))}
                 <Pagination total={history.data?.total ?? 0} offset={historyOffset} onChange={(offset) => changeHistory(offset, historyStrategy, archived)} />
               </fieldset>
             )}
@@ -699,8 +792,17 @@ export function BacktestLabPage({
   );
 }
 
+function RunSubject({ run }: { run: RunSummary }) {
+  return (
+    <div>
+      <div className="font-semibold">{runStrategyLabel(run)} · {displayDateTime(run.created_at)}</div>
+      <div className="text-muted">{formatDateRange({ start: run.start_date, end: run.end_date })} · {run.run_id.slice(0, 8)}</div>
+    </div>
+  );
+}
+
 function RunListItem({ run, selected, onClick }: { run: RunSummary; selected: boolean; onClick: () => void }) {
-  return <button className={`w-full rounded-xl border p-3 text-left transition-colors ${selected ? 'border-tide/40 bg-tide-soft/60' : 'border-line hover:border-line-strong hover:bg-surface'}`} type="button" onClick={onClick} aria-pressed={selected}><div className="flex items-start justify-between gap-2"><span className="truncate text-xs font-semibold text-ink">{runStrategyLabel(run)}</span><span className={`shrink-0 text-xs font-semibold ${changeTone(run.total_return)}`}>{formatPercent(run.total_return)}</span></div><div className="mt-1.5 flex justify-between gap-2 text-xs text-muted"><span className="truncate">{formatDateRange({ start: run.start_date, end: run.end_date })}</span><span>换手 {formatRatePercent(run.total_turnover)}</span></div><div className="mt-1.5 flex justify-between text-xs text-muted"><span>{formatNullableNumber(run.trade_count, 0)} 笔成交</span><span>{displayDateTime(run.created_at ?? null)}</span></div></button>;
+  return <button className={`min-w-0 w-full rounded-xl border p-3 text-left transition-colors ${selected ? 'border-tide/40 bg-tide-soft/60' : 'border-line hover:border-line-strong hover:bg-surface'}`} type="button" onClick={onClick} aria-pressed={selected}><div className="flex items-start justify-between gap-2"><span className="truncate text-xs font-semibold text-ink">{runStrategyLabel(run)}</span><span className={`shrink-0 text-xs font-semibold ${changeTone(run.total_return)}`}>{formatPercent(run.total_return)}</span></div><div className="mt-1.5 flex justify-between gap-2 text-xs text-muted"><span className="truncate">{formatDateRange({ start: run.start_date, end: run.end_date })}</span><span>换手 {formatRatePercent(run.total_turnover)}</span></div><div className="mt-1.5 flex justify-between text-xs text-muted"><span>{formatNullableNumber(run.trade_count, 0)} 笔成交</span><span>{displayDateTime(run.created_at ?? null)}</span></div></button>;
 }
 
 function ArtifactMissingCard({ runId, onBack }: { runId: string | null; onBack: () => void }) {

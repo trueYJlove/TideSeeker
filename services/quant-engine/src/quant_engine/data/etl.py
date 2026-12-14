@@ -6,7 +6,7 @@ import sqlite3
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from hashlib import sha256
@@ -43,6 +43,7 @@ from quant_engine.data.providers.baostock import BaoStockProvider
 from quant_engine.data.store import ParquetStore, replace_staged_file
 from quant_engine.data.sync_errors import sync_failure
 from quant_engine.db.sqlite import initialize_database, transaction
+from quant_engine.db.sync_history import check_sync_run_id
 from quant_engine.regime.classifier import build_market_regime
 
 _SYNC_LOCK = Lock()
@@ -168,6 +169,7 @@ class IncrementalETL:
                 run_id = str(row[0]) if row is not None else str(uuid4())
             else:
                 run_id = str(UUID(run_id))
+            check_sync_run_id(db, run_id)
             row = db.execute(
                 "SELECT provider, sync_scope, status FROM data_sync_runs WHERE id=?",
                 (run_id,),
@@ -710,7 +712,7 @@ class IncrementalETL:
             )
         if done:
             if directory.is_dir():
-                shutil.rmtree(directory)
+                self._remove_finished_staging(directory)
             return SyncResult(run_id, "DONE")
         directory.mkdir(parents=True, exist_ok=True)
         with self._bridge_cancel(source, cancel_event):
@@ -803,8 +805,14 @@ class IncrementalETL:
                 pit_mode=?, st_mode=?, mv_mode=? WHERE id=?""",
                 (modes.has_delisted, modes.pit, modes.st, modes.valuation, run_id),
             )
-        shutil.rmtree(directory)
+        self._remove_finished_staging(directory)
         return SyncResult(run_id, "DONE")
+
+    @staticmethod
+    def _remove_finished_staging(directory: Path) -> None:
+        # A separate CLI can finish just as the UI retires this DONE run.
+        with suppress(FileNotFoundError):
+            shutil.rmtree(directory)
 
     def _partial(
         self, run_id: str, failures: tuple[tuple[Partition, str], ...]

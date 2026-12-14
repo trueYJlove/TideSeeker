@@ -20,18 +20,9 @@ from quant_engine.api.schemas import ScreeningCandidatePatchRequest, ScreeningRu
 from quant_engine.api.strategy_service import load_strategy, validate_strategy_id
 from quant_engine.data.store import ParquetStore
 from quant_engine.db.repositories import ArchivedStrategyError, WorkspaceRepository
-from quant_engine.factors.registry import FactorRegistry
 from quant_engine.strategy.router import StrategyRouter
-from quant_engine.strategy.schema import StrategyConfig
 
 router = APIRouter(prefix="/api/v1/screening", tags=["screening"])
-
-
-def _strategy(
-    strategy_id: str, config_root: Path, repository: WorkspaceRepository
-) -> tuple[FactorRegistry, StrategyConfig, str, bool]:
-    loaded = load_strategy(strategy_id, config_root, repository)
-    return loaded.registry, loaded.config, loaded.content, loaded.is_builtin
 
 
 def _screen(
@@ -40,9 +31,8 @@ def _screen(
     config_root: Path,
     request: ScreeningRunRequest,
 ) -> dict[str, object]:
-    registry, strategy, content, builtin = _strategy(
-        request.strategy_id, config_root, repository
-    )
+    loaded = load_strategy(request.strategy_id, config_root, repository)
+    strategy, registry = loaded.config, loaded.registry
     with store.read_snapshot() as read:
         day = (
             request.trade_date
@@ -67,7 +57,12 @@ def _screen(
         status = "cash_only" if decision.sub_strategy.top_k == 0 else "ok"
         try:
             snapshot_id = repository.save_screen(
-                day, strategy, content, result, is_builtin=builtin
+                day,
+                strategy,
+                loaded.content,
+                result,
+                is_builtin=loaded.is_builtin,
+                strategy_revision=loaded.record_revision,
             )
         except ArchivedStrategyError as error:
             raise ApiError(

@@ -10,7 +10,7 @@ import { TodayDashboardPage } from './pages/TodayDashboard';
 import { StockDetailPage } from './pages/StockDetail';
 import { StrategyStudioPage } from './pages/StrategyStudio';
 import { JournalDataCenterPage } from './pages/JournalDataCenter';
-import { DEFAULT_HISTORY_VIEW, type JournalDraft, type JournalTab, type Page, type StockContext } from './lib/navigation';
+import { DEFAULT_HISTORY_VIEW, type JournalDraft, type JournalTab, type NavigationGuard, type Page, type StockContext } from './lib/navigation';
 
 const enabledNavigation: Array<{ id: Page; label: string; shortLabel: string; icon: typeof BarChart3 }> = [
   { id: 'backtest', label: '风格回测实验室', shortLabel: '回测实验室', icon: ChartNoAxesCombined },
@@ -29,43 +29,32 @@ export function App() {
   const [historyView, setHistoryView] = useState(DEFAULT_HISTORY_VIEW);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [backtestPreset, setBacktestPreset] = useState<{ strategyId: string } | null>(null);
-  const navigationGuardRef = useRef<((target: Page) => boolean) | null>(null);
+  const navigationGuardRef = useRef<NavigationGuard | null>(null);
   const mainScrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (mainScrollRef.current) mainScrollRef.current.scrollTop = 0;
   }, [activePage]);
-  const registerNavigationGuard = useCallback((guard: ((target: Page) => boolean) | null) => {
+  const registerNavigationGuard = useCallback((guard: NavigationGuard | null) => {
     navigationGuardRef.current = guard;
   }, []);
 
-  const mayNavigate = (target: Page) => navigationGuardRef.current?.(target) ?? true;
-  const navigate = (target: Page) => {
-    if (target === activePage) return;
-    if (!mayNavigate(target)) return;
-    setActivePage(target);
+  const navigate = (target: Page, prepare?: () => void) => {
+    if (target === activePage && !prepare) return;
+    const proceed = () => {
+      prepare?.();
+      setActivePage(target);
+    };
+    if (navigationGuardRef.current) navigationGuardRef.current(proceed);
+    else proceed();
   };
-  const openStock = (context: StockContext) => {
-    if (!mayNavigate('stock')) return;
-    setStockContext(context);
-    setActivePage('stock');
-  };
-  const openJournalDraft = (draft: JournalDraft) => {
-    if (!mayNavigate('journal')) return;
+  const openStock = (context: StockContext) => navigate('stock', () => setStockContext(context));
+  const openJournalDraft = (draft: JournalDraft) => navigate('journal', () => {
     setJournalTab('trades');
     setJournalDraft(draft);
-    setActivePage('journal');
-  };
-  const openDataCenter = () => {
-    if (!mayNavigate('journal')) return;
-    setJournalTab('data');
-    setActivePage('journal');
-  };
-  const openBacktestWithStrategy = (strategyId: string) => {
-    if (!mayNavigate('backtest')) return;
-    setBacktestPreset({ strategyId });
-    setActivePage('backtest');
-  };
+  });
+  const openDataCenter = () => navigate('journal', () => setJournalTab('data'));
+  const openBacktestWithStrategy = (strategyId: string) => navigate('backtest', () => setBacktestPreset({ strategyId }));
   const consumeBacktestPreset = useCallback(() => setBacktestPreset(null), []);
 
   const { resolved } = useTheme();

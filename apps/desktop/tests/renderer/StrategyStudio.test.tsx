@@ -1,3 +1,4 @@
+import './dialog-test-dom';
 import type { ApiMethods } from '../../src/shared/ipc-contract';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -152,13 +153,14 @@ describe('StrategyStudio', () => {
         return { data: { archived_at: archived ? '2026-01-01' : null, record_revision: archived ? 1 : 2 } };
       }),
     };
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     renderPage(api);
     await screen.findByRole('heading', { name: metadata.id });
     expect(screen.queryByRole('button', { name: '归档策略' })).toBeNull();
     fireEvent.click(await screen.findByRole('button', { name: /custom_inactive/ }));
     await screen.findByRole('heading', { name: 'custom_inactive' });
     fireEvent.click(screen.getByRole('button', { name: '归档策略' }));
+    expect(api.setStrategyArchive).not.toHaveBeenCalled();
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '确认归档' }));
     await screen.findByText(/已归档 custom_inactive/);
     expect(api.setStrategyArchive).toHaveBeenCalledWith('custom_inactive', {
       archived: true, expected_revision: 0, expected_content_hash: metadata.content_hash,
@@ -174,6 +176,58 @@ describe('StrategyStudio', () => {
     expect(api.updateStrategy).not.toHaveBeenCalled();
     fireEvent.change(screen.getByLabelText('top_k bull_large'), { target: { value: '7' } });
     expect(screen.getByRole('button', { name: '归档策略' })).toHaveProperty('disabled', true);
+  });
+
+  it('keeps drafts on cancel and discards only on explicit confirmation', async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /custom_alpha/ }));
+    await screen.findByRole('heading', { name: 'custom_alpha' });
+    fireEvent.change(screen.getByLabelText('top_k bull_large'), { target: { value: '7' } });
+    const other = screen.getByRole('button', { name: /custom_inactive/ });
+    fireEvent.click(other);
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByText('取消'));
+    expect(screen.getByLabelText('top_k bull_large')).toHaveProperty('value', '7');
+    fireEvent.click(other);
+    fireEvent.click(screen.getByRole('button', { name: '放弃并继续' }));
+    await screen.findByRole('heading', { name: 'custom_inactive' });
+  });
+
+  it('deletes only archived custom versions, explains blocked references, and sends the original hash', async () => {
+    const base = makeApi();
+    const builtin = { ...metadata, archived_at: '2026-01-01', record_revision: 1 };
+    const custom = { ...builtin, id: 'custom_archived', is_builtin: false, record_revision: 9 };
+    let deleted = false;
+    const api = {
+      ...base,
+      listStrategies: vi.fn(async (filter?: { archived?: boolean }) => {
+        if (!filter?.archived) return base.listStrategies();
+        const items = deleted ? [builtin] : [builtin, custom];
+        return { data: { items, total: items.length } };
+      }),
+      deleteStrategy: vi.fn<ApiMethods['deleteStrategy']>(async (id) => {
+        deleted = true;
+        return { data: { deleted: true, id } };
+      }).mockResolvedValueOnce({ error: { code: 'CONFLICT', message: 'blocked', details: { reason: 'STRATEGY_IN_USE' } } }),
+    };
+    renderPage(api);
+    await screen.findByRole('heading', { name: metadata.id });
+    expect(screen.queryByRole('button', { name: /永久删除/ })).toBeNull();
+    fireEvent.click(screen.getByText('查看已归档'));
+    const remove = await screen.findByRole('button', { name: '永久删除策略 custom_archived' });
+    expect(screen.queryByRole('button', { name: '永久删除策略 ' + metadata.id })).toBeNull();
+    fireEvent.click(remove);
+    const modal = within(screen.getByRole('alertdialog'));
+    fireEvent.click(modal.getByText('取消'));
+    expect(api.deleteStrategy).not.toHaveBeenCalled();
+    fireEvent.click(remove);
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByText('永久删除'));
+    await screen.findByText(/仍被历史记录引用/);
+    expect(api.deleteStrategy).toHaveBeenCalledWith(custom.id, { expected_revision: 9, expected_content_hash: metadata.content_hash });
+    await waitFor(() => expect(remove).toHaveProperty('disabled', false));
+    fireEvent.click(remove);
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByText('永久删除'));
+    await screen.findByText(/已永久删除策略 custom_archived/);
+    await waitFor(() => expect(screen.queryByRole('button', { name: '永久删除策略 custom_archived' })).toBeNull());
   });
 
   it('shows friendly engine gating and does not query while the engine is unavailable', async () => {

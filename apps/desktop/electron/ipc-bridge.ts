@@ -6,7 +6,7 @@ import { EngineManager } from './engine-manager';
 const API_METHODS: ReadonlyArray<keyof ApiMethods> = [
   'getSystemHealth', 'getSystemStatus', 'getJob', 'cancelJob', 'getDataCoverage',
   'startDataSync', 'getLatestRegime', 'runScreening', 'listScreeningSnapshots',
-  'setStrategyArchive', 'setBacktestArchive',
+  'setStrategyArchive', 'setBacktestArchive', 'deleteStrategy', 'deleteBacktest', 'deleteDataSyncRun',
   'getScreeningSnapshot', 'listStrategies', 'startBacktest', 'listBacktests',
   'getBacktestDetail', 'getBacktestNav', 'getBacktestQuantiles', 'listBacktestTrades',
     'listDataSyncRuns', 'getDataSyncRun', 'listJournalTrades', 'createJournalTrade',

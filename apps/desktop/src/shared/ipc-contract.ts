@@ -6,6 +6,9 @@ type JsonResponse<Op, Code extends number> = Op extends { responses: infer Respo
     ? Responses[Code] extends { content: { 'application/json': infer Body } } ? Body : never
     : never
   : never;
+type DeleteBacktest = Operation<'/api/v1/backtests/{run_id}', 'delete'>;
+type DeleteStrategy = Operation<'/api/v1/strategies/{strategy_id}', 'delete'>;
+type DeleteDataSyncRun = Operation<'/api/v1/data/sync-runs/{run_id}', 'delete'>;
 type SuccessResponse<Op> = JsonResponse<Op, 200> | JsonResponse<Op, 201> | JsonResponse<Op, 202>;
 type QueryParams<Op> = Op extends { parameters: { query?: infer Query } }
   ? NonNullable<Query>
@@ -40,6 +43,9 @@ export interface ApiMethods {
   runScreening(body: JsonRequest<Operation<'/api/v1/screening/run', 'post'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/screening/run', 'post'>>>>;
   listScreeningSnapshots(query?: QueryParams<Operation<'/api/v1/screening/snapshots', 'get'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/screening/snapshots', 'get'>>>>;
   getScreeningSnapshot(snapshotId: PathParams<Operation<'/api/v1/screening/snapshots/{snapshot_id}', 'get'>>['snapshot_id']): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/screening/snapshots/{snapshot_id}', 'get'>>>>;
+  deleteBacktest(runId: string, query: QueryParams<DeleteBacktest>): Promise<ApiResult<SuccessResponse<DeleteBacktest>>>;
+  deleteStrategy(strategyId: string, query: QueryParams<DeleteStrategy>): Promise<ApiResult<SuccessResponse<DeleteStrategy>>>;
+  deleteDataSyncRun(runId: string, query: QueryParams<DeleteDataSyncRun>): Promise<ApiResult<SuccessResponse<DeleteDataSyncRun>>>;
   setBacktestArchive(
     runId: string, body: JsonRequest<Operation<'/api/v1/backtests/{run_id}/archive', 'put'>>,
   ): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/backtests/{run_id}/archive', 'put'>>>>;

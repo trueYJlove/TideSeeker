@@ -4,9 +4,10 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, ChevronRight, Copy, Play, Plus, RefreshCw, Save, Search, ShieldAlert, ShieldCheck, X } from 'lucide-react';
 import type { ApiError } from '../../../shared/ipc-contract';
 import { ErrorBanner } from '../../components/ErrorBanner';
-import { requireApiData } from '../../lib/api-client';
+import { requireApiData, requireDeletion } from '../../lib/api-client';
 import { useJobStore } from '../../lib/job-store';
-import type { Page } from '../../lib/navigation';
+import type { NavigationGuard } from '../../lib/navigation';
+import { useConfirmation } from '../../components/ConfirmationDialog';
 import { FocusedRegimeEditor } from './FocusedRegimeEditor';
 import { UniverseFilterTable } from './UniverseFilterTable';
 import {
@@ -15,7 +16,6 @@ import {
   cloneConfig,
   displayApiError,
   validationPath,
-  type NavigationGuard,
   type RegimeKey,
   type StrategyConfig,
   type StrategyMetadata,
@@ -99,6 +99,7 @@ export function StrategyStudioPage({
   onGoToBacktest?: (strategyId: string) => void;
 }) {
   const { engine } = useJobStore();
+  const { confirmation, requestConfirmation } = useConfirmation();
   const ready = engine.status === 'READY';
   const queryClient = useQueryClient();
   const loadedDetailKeyRef = useRef<string | null>(null);
@@ -178,11 +179,16 @@ export function StrategyStudioPage({
     return [...new Map(allowed.map((item) => [item.id, item])).values()];
   }, [selectedId, strategyItems]);
 
-  const navigationGuard = useCallback((target: Page) => {
-    if (target === 'strategies' && !hasDraft) return true;
-    if (!hasDraft) return true;
-    return window.confirm('策略配置有未保存的草稿。离开后将丢失这些修改，仍要继续吗？');
-  }, [hasDraft]);
+  const navigationGuard = useCallback<NavigationGuard>((proceed) => {
+    if (!hasDraft) return proceed();
+    requestConfirmation({
+      title: '放弃未保存的草稿？',
+      description: '继续后，尚未保存的策略修改将丢失。',
+      destructive: true,
+      confirmLabel: '放弃并继续',
+      onConfirm: proceed,
+    });
+  }, [hasDraft, requestConfirmation]);
 
   useEffect(() => {
     onRegisterNavigationGuard?.(navigationGuard);
@@ -339,24 +345,28 @@ export function StrategyStudioPage({
     }
   };
 
-  const moveStrategy = async (item: StrategyMetadata, archived: boolean) => {
+  const changeStrategy = async (item: StrategyMetadata, action: 'archive' | 'restore' | 'purge') => {
     if (!ready || item.is_builtin || busy || hasDraft) return;
-    if (archived && !window.confirm(
-      `归档策略「${item.id}」？它将从运行列表移除，历史回测与候选快照会保留。恢复时保留原启停状态。`,
-    )) return;
+    if (action === 'purge' && !item.archived_at) return;
     setBusy('archiving');
     setArchiveStatus('');
     setArchiveIssue(null);
     try {
-      await requireApiData(window.tideseeker.api.setStrategyArchive(item.id, {
-        archived, expected_revision: item.record_revision ?? 0, expected_content_hash: item.content_hash,
-      }));
+      const version = { expected_revision: item.record_revision ?? 0, expected_content_hash: item.content_hash };
+      if (action === 'purge') {
+        await requireDeletion(item.id, window.tideseeker.api.deleteStrategy(item.id, version));
+        setArchiveStatus(`已永久删除策略 ${item.id}。`);
+      } else {
+        await requireApiData(window.tideseeker.api.setStrategyArchive(item.id, { archived: action === 'archive', ...version }));
+      }
       await queryClient.invalidateQueries({ queryKey: ['strategies'] });
       queryClient.removeQueries({ queryKey: ['strategy-detail', item.id], type: 'inactive' });
-      loadedDetailKeyRef.current = null;
-      setSelectedId(archived ? null : item.id);
-      setSearch('');
-      setArchiveStatus(archived ? `已归档 ${item.id}，可从“已归档”恢复。` : `已恢复 ${item.id}，保留原启停状态。`);
+      if (action !== 'purge') {
+        loadedDetailKeyRef.current = null;
+        setSelectedId(action === 'archive' ? null : item.id);
+        setSearch('');
+        setArchiveStatus(action === 'archive' ? `已归档 ${item.id}，可从“已归档”恢复。` : `已恢复 ${item.id}，保留原启停状态。`);
+      }
     } catch (error) {
       setArchiveIssue(archiveError(error));
       await Promise.all([
@@ -368,8 +378,21 @@ export function StrategyStudioPage({
     }
   };
 
-  const openCreateDialog = (copy: boolean) => {
-    if ((configDirty || yamlDirty) && !navigationGuard('strategies')) return;
+  const confirmStrategy = (item: StrategyMetadata, action: 'archive' | 'purge') => {
+    const purge = action === 'purge';
+    requestConfirmation({
+      title: purge ? '永久删除此策略？' : '归档此策略？',
+      subject: `${item.id} · v${item.version}`,
+      description: purge
+        ? '将永久删除本地保存的策略配置，无法恢复。仍被历史回测或候选快照引用的策略会保留在归档中。'
+        : '此策略将从运行列表移除，历史回测与候选快照不受影响。恢复时保留原启停状态。',
+      destructive: purge,
+      confirmLabel: purge ? '永久删除' : '确认归档',
+      onConfirm: () => changeStrategy(item, action),
+    });
+  };
+
+  const openCreateDialog = (copy: boolean) => navigationGuard(() => {
     const nextTemplateId = selectedId && strategyItems.some((item) => item.id === selectedId)
       ? selectedId
       : strategyItems.find((item) => item.is_builtin)?.id ?? '';
@@ -381,7 +404,7 @@ export function StrategyStudioPage({
     setCreateInvalid(false);
     setCreateOpen(true);
     setOperationError(null);
-  };
+  });
 
   const closeCreateDialog = () => {
     setCreateOpen(false);
@@ -442,12 +465,13 @@ export function StrategyStudioPage({
 
   const selectStrategy = (id: string) => {
     if (id === selectedId || busy) return;
-    if (hasDraft && !navigationGuard('strategies')) return;
-    setSelectedId(id);
-    setValidationIssues([]);
-    setValidationInvalid(false);
-    setOperationError(null);
-    setStatusMessage(null);
+    navigationGuard(() => {
+      setSelectedId(id);
+      setValidationIssues([]);
+      setValidationInvalid(false);
+      setOperationError(null);
+      setStatusMessage(null);
+    });
   };
 
   const goToBacktest = () => {
@@ -522,10 +546,16 @@ export function StrategyStudioPage({
             <section aria-label="已归档策略" className="mt-2 max-h-64 space-y-2 overflow-y-auto rounded-xl bg-surface p-2 text-xs">
               {archive.isLoading ? '正在读取…' : archive.error ? <ErrorBanner error={displayApiError(archive.error)} />
                 : !archive.data?.items.length ? '暂无已归档策略。' : archive.data.items.map((item) => (
-                  <div key={item.id} className="flex items-center justify-between gap-1.5">
-                    <span className="min-w-0 break-all">{item.id} · v{item.version}</span>
-                    <button className="button-secondary button-sm shrink-0" type="button" aria-label={`恢复策略 ${item.id}`}
-                      onClick={() => void moveStrategy(item, false)} disabled={!ready || Boolean(busy) || hasDraft}>恢复</button>
+                  <div key={item.id} className="space-y-1.5 border-b border-line pb-2 last:border-0 last:pb-0">
+                    <p className="break-all">{item.id} · v{item.version}</p>
+                    {item.archived_at && !item.is_builtin && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button className="button-secondary button-sm" type="button" aria-label={`恢复策略 ${item.id}`}
+                          onClick={() => void changeStrategy(item, 'restore')} disabled={!ready || Boolean(busy) || hasDraft}>恢复</button>
+                        <button className="button-secondary button-sm !text-rise" type="button" aria-label={`永久删除策略 ${item.id}`}
+                          onClick={() => confirmStrategy(item, 'purge')} disabled={!ready || Boolean(busy) || hasDraft || archive.isFetching}>永久删除</button>
+                      </div>
+                    )}
                   </div>
                 ))}
             </section>
@@ -673,7 +703,7 @@ export function StrategyStudioPage({
                     </button>
                     {!isBuiltin && (
                       <button className="button-secondary button-sm" type="button"
-                        onClick={() => void moveStrategy(metadata, true)}
+                        onClick={() => confirmStrategy(metadata, 'archive')}
                         disabled={!ready || hasDraft || Boolean(busy) || Boolean(metadata.archived_at)}>
                         归档策略
                       </button>
@@ -822,6 +852,7 @@ export function StrategyStudioPage({
         </section>
       </div>
 
+      {confirmation}
       {createOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/45 p-6" role="presentation">
           <section

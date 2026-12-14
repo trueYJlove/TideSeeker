@@ -1,3 +1,4 @@
+import './dialog-test-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -248,36 +249,120 @@ describe('BacktestLab workflow', () => {
         return { data: { record_revision: removed ? 1 : 2, archived_at: removed ? '2026-01-01' : null } };
       }),
     };
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
+    const native = vi.spyOn(window, 'confirm');
     renderPage(api);
     const history = within(await screen.findByRole('region', { name: '历史运行' }));
     fireEvent.click(await history.findByRole('button', { name: '下一页' }));
     const remove = await history.findByRole('button', { name: '移入回收站' });
+    remove.focus();
     fireEvent.click(remove);
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('last'));
+    const dialog = screen.getByRole('alertdialog', { name: '将回测移入回收站？' });
+    expect(dialog.textContent).toContain('last');
+    expect(native).not.toHaveBeenCalled();
+    const cancel = within(dialog).getByRole('button', { name: '取消' });
+    const accept = within(dialog).getByRole('button', { name: '移入回收站' });
+    expect(document.activeElement).toBe(cancel);
+    fireEvent.keyDown(cancel, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(accept);
+    fireEvent.keyDown(accept, { key: 'Tab' });
+    expect(document.activeElement).toBe(cancel);
+    fireEvent(dialog, new Event('cancel', { cancelable: true }));
+    expect(document.activeElement).toBe(remove);
     expect(api.setBacktestArchive).not.toHaveBeenCalled();
     fireEvent.click(remove);
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByText('移入回收站'));
     await history.findByText('1–10 / 10');
     expect(api.setBacktestArchive).toHaveBeenCalledWith('last', { archived: true, expected_revision: 0 });
     await waitFor(() => expect(api.getBacktestDetail).toHaveBeenLastCalledWith('regular-0'));
     fireEvent.click(history.getByRole('button', { name: '回收站' }));
-    fireEvent.click(await history.findByRole('button', { name: '恢复所选' }));
+    fireEvent.click(await history.findByRole('button', { name: '恢复当前' }));
     await history.findByText('回收站中没有符合条件的记录。');
     expect(api.setBacktestArchive).toHaveBeenLastCalledWith('last', { archived: false, expected_revision: 1 });
     expect(screen.getByText('选择一条回测运行')).toBeTruthy();
-    confirm.mockRestore();
   });
 
   it('keeps the selected record and explains an in-flight rejection', async () => {
     const api = { ...defaultApi(), setBacktestArchive: vi.fn(async () => ({ error: {
       code: 'CONFLICT', message: 'Wait', details: { reason: 'BACKTEST_IN_PROGRESS' },
     } })) };
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     renderPage(api);
     fireEvent.click(await screen.findByRole('button', { name: '移入回收站' }));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByText('移入回收站'));
     expect(await screen.findByText(/该策略的回测正在运行或排队/)).toBeTruthy();
     expect(screen.getByRole('button', { name: /a_share_regime_v1 · 1/ }).getAttribute('aria-pressed')).toBe('true');
-    confirm.mockRestore();
+  });
+
+  it('never deletes an automatic preview and stops a page batch at the first conflicting revision', async () => {
+    const base = defaultApi();
+    const sample = (await base.listBacktests()).data.items[0]!;
+    let rows = ['first', 'second', 'third'].map((run_id, i) => ({
+      ...sample, run_id, archived_at: '2026-02-01', record_revision: i + 3,
+    }));
+    const api = {
+      ...base,
+      listBacktests: vi.fn(async ({ archived = false }: { archived?: boolean } = {}) => {
+        const items = archived ? rows : [];
+        return { data: { items, total: items.length, limit: 10, offset: 0 } };
+      }),
+      deleteBacktest: vi.fn(async (id: string) => {
+        if (id === 'second') return { error: { code: 'CONFLICT', message: 'conflict', details: { reason: 'STALE_RECORD' } } };
+        rows = rows.filter((run) => run.run_id !== id);
+        return { data: { id, deleted: true } };
+      }),
+    };
+    renderPage(api);
+    expect(screen.queryByText(/永久删除/)).toBeNull();
+    fireEvent.click(await screen.findByText('回收站'));
+    const all = await screen.findByLabelText('全选本页');
+    expect(screen.getByText('永久删除（0）')).toHaveProperty('disabled', true);
+    fireEvent.click(screen.getByLabelText(/勾选回测 .*third/));
+    fireEvent.click(screen.getByText('永久删除（1）'));
+    const dialog = screen.getByRole('alertdialog');
+    expect(dialog.textContent).toContain('third');
+    expect(dialog.textContent).not.toContain('first');
+    expect(dialog.textContent).toContain('无法恢复');
+    fireEvent.click(within(dialog).getByText('取消'));
+    expect(api.deleteBacktest).not.toHaveBeenCalled();
+    fireEvent.click(all);
+    fireEvent.click(screen.getByText('永久删除（3）'));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByText('永久删除'));
+    await screen.findByText(/确认已删除 1\/3 条.*记录已变更/);
+    expect(api.deleteBacktest.mock.calls).toEqual([['first', { expected_revision: 3 }], ['second', { expected_revision: 4 }]]);
+    await waitFor(() => expect(screen.queryByLabelText(/勾选回测 .*first/)).toBeNull());
+    expect(screen.getByText('永久删除（0）')).toHaveProperty('disabled', true);
+    fireEvent.click(screen.getByLabelText(/勾选回测 .*third/));
+    fireEvent.click(screen.getByText('永久删除（1）'));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByText('永久删除'));
+    await screen.findByText('已永久删除 1 条回测记录。');
+    expect(api.deleteBacktest).toHaveBeenLastCalledWith('third', { expected_revision: 5 });
+  });
+
+  it('does not reuse an older selection or advance after a mismatched deletion response', async () => {
+    const base = defaultApi();
+    const sample = (await base.listBacktests()).data.items[0]!;
+    let revision = 1;
+    const api = {
+      ...base,
+      listBacktests: vi.fn(async ({ archived = false }: { archived?: boolean } = {}) => {
+        const items = archived ? ['first', 'second'].map((id) => ({
+          ...sample, run_id: id, archived_at: '2026-01-01', record_revision: revision,
+        })) : [];
+        return { data: { items, total: items.length, limit: 10, offset: 0 } };
+      }),
+      deleteBacktest: vi.fn(async () => ({ data: { id: 'other', deleted: true } })),
+    };
+    renderPage(api);
+    fireEvent.click(await screen.findByText('回收站'));
+    const all = await screen.findByLabelText('全选本页');
+    fireEvent.click(all);
+    revision++;
+    fireEvent.click(screen.getByLabelText('刷新历史回测'));
+    await screen.findByText('永久删除（0）');
+    fireEvent.click(all);
+    fireEvent.click(screen.getByText('永久删除（2）'));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByText('永久删除'));
+    await screen.findByText(/确认已删除 0\/2 条.*未能确认删除结果/);
+    expect(api.deleteBacktest.mock.calls).toEqual([['first', { expected_revision: 2 }]]);
   });
 
   it('shows the normal empty state when there are no saved runs', async () => {

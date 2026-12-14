@@ -2,10 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { components } from '../../src/shared/api-types';
-import type { Page, StockContext } from '../../src/renderer/lib/navigation';
+import type { NavigationGuard, StockContext } from '../../src/renderer/lib/navigation';
 import { App } from '../../src/renderer/App';
 import { TodayDashboardPage } from '../../src/renderer/pages/TodayDashboard';
 
+const confirmNavigation = vi.hoisted(() => vi.fn<() => boolean>());
 const jobMocks = vi.hoisted(() => ({
   store: { trackJob: vi.fn(), cancelJob: vi.fn(), pollInterval: vi.fn((value: number) => value), dismissNotice: vi.fn(), reportSyncConflict: vi.fn() },
 }));
@@ -49,12 +50,12 @@ vi.mock('../../src/renderer/pages/StrategyStudio', async () => {
   const React = await import('react');
   return {
     StrategyStudioPage: ({ onRegisterNavigationGuard, onGoToBacktest }: {
-      onRegisterNavigationGuard?: (guard: ((target: Page) => boolean) | null) => void;
+      onRegisterNavigationGuard?: (guard: NavigationGuard | null) => void;
       onGoToBacktest?: (strategyId: string) => void;
     }) => {
       const [dirty, setDirty] = React.useState(false);
       React.useEffect(() => {
-        onRegisterNavigationGuard?.((target) => !dirty || window.confirm('离开策略草稿前往 ' + target + '？'));
+        onRegisterNavigationGuard?.((proceed) => { if (!dirty || confirmNavigation()) proceed(); });
         return () => onRegisterNavigationGuard?.(null);
       }, [dirty, onRegisterNavigationGuard]);
       return React.createElement('section', { 'aria-label': 'Mock strategy studio' },
@@ -173,7 +174,7 @@ describe('App navigation', () => {
   });
 
   it('guards sidebar and top-bar navigation while a strategy draft is dirty', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const confirm = confirmNavigation.mockReturnValue(false);
     renderApp();
     fireEvent.click(screen.getByRole('button', { name: '策略工坊' }));
     fireEvent.click(await screen.findByRole('button', { name: '标记草稿' }));

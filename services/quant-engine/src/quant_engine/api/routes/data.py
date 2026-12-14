@@ -1,5 +1,6 @@
 """Data coverage and asynchronous provider synchronization."""
 
+import sqlite3
 from asyncio import to_thread
 from collections.abc import Mapping
 from datetime import date
@@ -16,32 +17,40 @@ from quant_engine.api.jobs import ProgressCallback, ProviderRegistrar
 from quant_engine.api.response_schemas import (
     API_ERROR_RESPONSES,
     DataCoverageResponse,
+    DataSyncRunDeleteResponse,
     DataSyncRunDetailResponse,
     DataSyncRunsResponse,
     JobEnvelopeResponse,
 )
 from quant_engine.api.schemas import DataSyncRequest
+from quant_engine.api.sync_history import delete_sync_run
 from quant_engine.data.base import BaseDataProvider, DateRange
 from quant_engine.data.store import ParquetStore, SnapshotReader
 from quant_engine.db.repositories import WorkspaceRepository
 from quant_engine.db.sqlite import transaction
+from quant_engine.db.sync_history import RetiredSyncRunError
 
 router = APIRouter(prefix="/api/v1/data", tags=["data"])
 
 
 def _coverage(store: ParquetStore, database_path: Path) -> dict[str, object]:
     with transaction(database_path) as db:
-        sync_row = db.execute(
-            """SELECT provider, pit_mode FROM data_sync_runs
-            WHERE pit_mode IS NOT NULL
-              AND status IN ('DONE', 'SUCCEEDED', 'PARTIAL')
-            ORDER BY created_at DESC, rowid DESC LIMIT 1"""
-        ).fetchone()
-    pit_mode = sync_row[1] if sync_row is not None else None
+        db.row_factory = sqlite3.Row
+        source = dict(
+            db.execute(
+                """SELECT provider, status, pit_mode, st_mode, mv_mode,
+                       financial_pit_mode
+                FROM sync_provenance WHERE singleton=1"""
+            ).fetchone()
+        )
+    pit_mode = source.pop("financial_pit_mode")
     with store.read_snapshot() as read:
-        if read.immutable:
-            return _published_coverage(read.directory, pit_mode)
-        return _coverage_tables(read, pit_mode)
+        coverage = (
+            _published_coverage(read.directory, pit_mode)
+            if read.immutable
+            else _coverage_tables(read, pit_mode)
+        )
+    return {**coverage, "latest_sync": source if source["provider"] else None}
 
 
 @lru_cache(maxsize=8)
@@ -239,17 +248,20 @@ async def start_data_sync(
             ],
         }
 
-    job = await to_thread(
-        context.jobs.submit,
-        "SYNC",
-        {
-            "provider": payload.provider,
-            "start": payload.start.isoformat(),
-            "end": payload.end.isoformat(),
-            "run_id": payload.run_id,
-        },
-        operation,
-    )
+    try:
+        job = await to_thread(
+            context.jobs.submit,
+            "SYNC",
+            {
+                "provider": payload.provider,
+                "start": payload.start.isoformat(),
+                "end": payload.end.isoformat(),
+                "run_id": payload.run_id,
+            },
+            operation,
+        )
+    except RetiredSyncRunError as error:
+        raise ApiError(404, "RESOURCE_NOT_FOUND", "Data sync run not found") from error
     return {"job": job}
 
 
@@ -288,3 +300,20 @@ async def get_data_sync_run(
     if run is None:
         raise ApiError(404, "RESOURCE_NOT_FOUND", "Data sync run not found")
     return run
+
+
+@router.delete(
+    "/sync-runs/{run_id}",
+    operation_id="deleteDataSyncRun",
+    response_model=DataSyncRunDeleteResponse,
+    response_class=StrictJSONResponse,
+    responses=API_ERROR_RESPONSES,
+)
+async def delete_data_sync_run(
+    request: Request,
+    run_id: str = PathParam(min_length=1, max_length=64),
+    expected_revision: int = Query(ge=0),
+) -> DataSyncRunDeleteResponse:
+    return await to_thread(
+        delete_sync_run, request.app.state.context.config, run_id, expected_revision
+    )

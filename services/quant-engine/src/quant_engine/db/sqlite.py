@@ -9,6 +9,22 @@ from time import monotonic, sleep
 
 _BUSY_TIMEOUT_SECONDS = 5.0
 
+
+# Persist only the source metadata needed by the coverage view. A non-financial
+# publication must not erase the most recently known financial disclosure mode.
+def _provenance_trigger(event: str) -> str:
+    action = "UPDATE OF status" if event == "UPDATE" else "INSERT"
+    return f"""CREATE TRIGGER sync_provenance_{event.lower()}
+        AFTER {action} ON data_sync_runs
+        WHEN NEW.status IN ('DONE', 'SUCCEEDED')
+        BEGIN
+          UPDATE sync_provenance SET
+            provider=NEW.provider, status=NEW.status, pit_mode=NEW.pit_mode,
+            st_mode=NEW.st_mode, mv_mode=NEW.mv_mode,
+            financial_pit_mode=COALESCE(NEW.pit_mode, financial_pit_mode);
+        END"""
+
+
 _MIGRATIONS = (
     (
         """CREATE TABLE data_sync_runs (
@@ -159,6 +175,43 @@ _MIGRATIONS = (
         "NOT NULL DEFAULT 0",
         "CREATE INDEX idx_backtest_archive_created "
         "ON backtest_runs ((archived_at IS NOT NULL), created_at DESC)",
+    ),
+    (
+        """CREATE TABLE purged_strategies (
+            id TEXT PRIMARY KEY NOT NULL,
+            last_revision INTEGER NOT NULL
+        )""",
+        """CREATE TABLE pending_backtest_purges (
+            run_id TEXT PRIMARY KEY NOT NULL,
+            staging_name TEXT NOT NULL
+        )""",
+        "ALTER TABLE data_sync_runs ADD COLUMN record_revision INTEGER "
+        "NOT NULL DEFAULT 0",
+        """CREATE TRIGGER sync_run_status_revision AFTER UPDATE OF status
+        ON data_sync_runs WHEN NEW.status <> OLD.status
+        BEGIN
+            UPDATE data_sync_runs SET record_revision=OLD.record_revision+1
+            WHERE id=NEW.id;
+        END""",
+        """CREATE TABLE retired_sync_runs (
+            id TEXT PRIMARY KEY NOT NULL,
+            cleanup_pending INTEGER NOT NULL CHECK (cleanup_pending IN (0, 1))
+        ) WITHOUT ROWID""",
+        """CREATE TABLE sync_provenance (
+            singleton INTEGER PRIMARY KEY CHECK (singleton=1),
+            provider TEXT, status TEXT, pit_mode TEXT, st_mode TEXT,
+            mv_mode TEXT, financial_pit_mode TEXT
+        )""",
+        """INSERT INTO sync_provenance (singleton, financial_pit_mode)
+        VALUES (1, (SELECT pit_mode FROM data_sync_runs
+            WHERE pit_mode IS NOT NULL AND status IN ('DONE', 'SUCCEEDED', 'PARTIAL')
+            ORDER BY created_at DESC, rowid DESC LIMIT 1))""",
+        """UPDATE sync_provenance SET (provider, status, pit_mode, st_mode, mv_mode) =
+            (SELECT provider, status, pit_mode, st_mode, mv_mode
+             FROM data_sync_runs WHERE status IN ('DONE', 'SUCCEEDED')
+             ORDER BY created_at DESC, rowid DESC LIMIT 1)""",
+        _provenance_trigger("INSERT"),
+        _provenance_trigger("UPDATE"),
     ),
 )
 

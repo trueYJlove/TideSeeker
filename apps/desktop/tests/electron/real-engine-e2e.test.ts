@@ -218,6 +218,17 @@ describe('real quant_engine.main desktop IPC E2E', () => {
       expect(status.workspace_dir).toBe('<workspace>');
       const coverage = unwrap<components['schemas']['DataCoverageResponse']>(await invokeApi('getDataCoverage'));
       expect(coverage.calendar.trading_sessions).toBeGreaterThan(100);
+      const history = unwrap<components['schemas']['DataSyncRunsResponse']>(await invokeApi('listDataSyncRuns'));
+      const failedSync = history.items.find((row) => row.id === 'smoke-sync-failed');
+      if (!failedSync) throw new Error('Synthetic sync history was not seeded');
+      expect(failedSync.checkpoints.failed).toBe(1);
+      expect(unwrap(await invokeApi('deleteDataSyncRun', failedSync.id, {
+        expected_revision: failedSync.record_revision ?? 0,
+      }))).toMatchObject({ deleted: true, id: failedSync.id });
+      expect(unwrap<components['schemas']['DataSyncRunsResponse']>(
+        await invokeApi('listDataSyncRuns'),
+      ).items.some((row) => row.id === failedSync.id)).toBe(false);
+      expect(unwrap<components['schemas']['DataCoverageResponse']>(await invokeApi('getDataCoverage'))).toEqual(coverage);
       const directory = unwrap<components['schemas']['StockDirectoryResponse']>(await invokeApi('listStockDirectory'));
       expect(directory.items.map((stock) => stock.ts_code)).toEqual(['000001.SZ', '000002.SZ', '600000.SH']);
       expect(directory.items[2]?.name).toBe('合成样本丙');
@@ -272,7 +283,9 @@ describe('real quant_engine.main desktop IPC E2E', () => {
       const trash = unwrap<components['schemas']['BacktestsResponse']>(await invokeApi('listBacktests', { archived: true }));
       expect(trash.items[0]?.run_id).toBe(runId);
       expect(unwrap<BacktestDetail>(await invokeApi('getBacktestDetail', runId)).kpis).toEqual(detail.kpis);
-      unwrap(await invokeApi('setBacktestArchive', runId, { archived: false, expected_revision: moved.record_revision }));
+      const restoredBacktest = unwrap<components['schemas']['ArchiveResponse']>(await invokeApi(
+        'setBacktestArchive', runId, { archived: false, expected_revision: moved.record_revision },
+      ));
       expect(unwrap<components['schemas']['BacktestsResponse']>(await invokeApi('listBacktests')).total).toBe(1);
 
       const source = unwrap<components['schemas']['StrategyDetailResponse']>(
@@ -291,16 +304,34 @@ describe('real quant_engine.main desktop IPC E2E', () => {
       ).items.find((row) => row.id === customId);
       expect(await strategies(false)).toBeUndefined();
       expect((await strategies(true))?.archived_at).toBeTruthy();
-      unwrap(await invokeApi('setStrategyArchive', customId, {
+      const restored = unwrap<components['schemas']['ArchiveResponse']>(await invokeApi('setStrategyArchive', customId, {
         ...digest, archived: false, expected_revision: archived.record_revision,
       }));
       expect((await strategies(false))?.is_active).toBe(false);
+      const archivedAgain = unwrap<components['schemas']['ArchiveResponse']>(await invokeApi('setStrategyArchive', customId, {
+        ...digest, archived: true, expected_revision: restored.record_revision,
+      }));
+      expect(unwrap(await invokeApi('deleteStrategy', customId, {
+        ...digest, expected_revision: archivedAgain.record_revision,
+      }))).toEqual({ deleted: true, id: customId });
+      expect(await strategies(true)).toBeUndefined();
 
       const artifactDir = resolve(workspace, 'backtest_artifacts', runId);
       const movedArtifact = `${artifactDir}.temporarily-missing`;
       await rename(artifactDir, movedArtifact);
       const missingArtifact = await invokeApi('getBacktestDetail', runId) as { error?: { code?: string } };
       expect(missingArtifact.error?.code).toBe('ARTIFACT_MISSING');
+      await rename(movedArtifact, artifactDir);
+      const backInTrash = unwrap<components['schemas']['ArchiveResponse']>(await invokeApi(
+        'setBacktestArchive', runId, { archived: true, expected_revision: restoredBacktest.record_revision },
+      ));
+      expect(unwrap(await invokeApi('deleteBacktest', runId, {
+        expected_revision: backInTrash.record_revision,
+      }))).toEqual({ deleted: true, id: runId });
+      expect(existsSync(artifactDir)).toBe(false);
+      expect(unwrap<components['schemas']['BacktestsResponse']>(await invokeApi(
+        'listBacktests', { archived: true },
+      )).total).toBe(0);
 
       const noRegime = unwrap<ScreeningRun>(await invokeApi('runScreening', {
         strategy_id: 'a_share_regime_v1', trade_date: firstDate,

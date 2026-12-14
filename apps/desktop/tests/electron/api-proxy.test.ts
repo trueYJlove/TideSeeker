@@ -39,6 +39,28 @@ describe('Local API main-process proxy', () => {
     expect(JSON.parse(String(requests[1]?.init?.body))).toEqual(command);
   });
 
+  it('forwards explicit revisions for record removal and rejects invalid targets', async () => {
+    const { proxy, requests } = setup();
+    const revision = { expected_revision: 0 };
+    const hash = 'a'.repeat(64);
+    await proxy.deleteBacktest('run-1', revision);
+    await proxy.deleteStrategy('custom_v1', { ...revision, expected_content_hash: hash });
+    await proxy.deleteDataSyncRun('sync-1', { expected_revision: 2 });
+
+    const invalid = { error: expect.objectContaining({ code: 'INVALID_ARGUMENT' }) };
+    expect(await proxy.deleteBacktest('..', revision)).toEqual(invalid);
+    expect(await proxy.deleteBacktest('run-1', { expected_revision: -1 })).toEqual(invalid);
+    expect(await proxy.deleteStrategy('validate', { ...revision, expected_content_hash: hash })).toEqual(invalid);
+    expect(await proxy.deleteStrategy('custom_v1', { ...revision, expected_content_hash: 'short' })).toEqual(invalid);
+    expect(await proxy.deleteDataSyncRun('sync-1', undefined as never)).toEqual(invalid);
+    expect(requests.map(({ url, init }) => [init?.method, new URL(url).pathname + new URL(url).search])).toEqual([
+      ['DELETE', '/api/v1/backtests/run-1?expected_revision=0'],
+      ['DELETE', `/api/v1/strategies/custom_v1?expected_revision=0&expected_content_hash=${hash}`],
+      ['DELETE', '/api/v1/data/sync-runs/sync-1?expected_revision=2'],
+    ]);
+    expect(requests.every(({ init }) => init?.body === undefined)).toBe(true);
+  });
+
   it('supports 201 and all write verbs', async () => {
     const { proxy, requests } = setup();
     const created = await proxy.createStrategy({ id: 'custom_v1', yaml_content: 'id: custom_v1' } as never);

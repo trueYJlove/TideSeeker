@@ -1,5 +1,7 @@
 export type Page = 'backtest' | 'today' | 'stock' | 'strategies' | 'journal';
 
+export type NavigationGuard = (proceed: () => void) => void;
+
 export interface StockContext {
   tsCode: string;
   snapshotId?: number;

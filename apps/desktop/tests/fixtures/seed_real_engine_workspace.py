@@ -9,7 +9,7 @@ import polars as pl
 
 from quant_engine.config import initialize_workspace
 from quant_engine.data.store import ParquetStore
-from quant_engine.db.sqlite import initialize_database
+from quant_engine.db.sqlite import initialize_database, transaction
 
 
 def sessions(start: date, count: int) -> list[date]:
@@ -25,6 +25,16 @@ def sessions(start: date, count: int) -> list[date]:
 def main() -> None:
     config = initialize_workspace()
     initialize_database(config.database_path)
+    with transaction(config.database_path) as db:
+        db.execute(
+            """INSERT INTO data_sync_runs (id, provider, sync_scope, status, created_at)
+            VALUES ('smoke-sync-failed', 'local_parquet', 'smoke', 'FAILED',
+                    '2025-09-10T00:00:00Z')"""
+        )
+        db.execute(
+            """INSERT INTO sync_checkpoints (run_id, sync_scope, partition_key, status)
+            VALUES ('smoke-sync-failed', 'smoke', '2025', 'FAILED')"""
+        )
     store = ParquetStore(config.data_dir)
     days = sessions(date(2025, 1, 2), 180)
     codes = ("000001.SZ", "000002.SZ", "600000.SH")

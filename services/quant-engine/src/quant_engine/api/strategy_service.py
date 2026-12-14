@@ -115,5 +115,7 @@ def load_strategy(
         updated_at,
         digest,
         archived_at,
-        int(str(stored.get("record_revision", 0))),
+        int(str(stored["record_revision"]))
+        if stored
+        else (0 if builtin else repository.file_strategy_revision(strategy_id)),
     )
