@@ -40,7 +40,13 @@ export interface ApiMethods {
   runScreening(body: JsonRequest<Operation<'/api/v1/screening/run', 'post'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/screening/run', 'post'>>>>;
   listScreeningSnapshots(query?: QueryParams<Operation<'/api/v1/screening/snapshots', 'get'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/screening/snapshots', 'get'>>>>;
   getScreeningSnapshot(snapshotId: PathParams<Operation<'/api/v1/screening/snapshots/{snapshot_id}', 'get'>>['snapshot_id']): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/screening/snapshots/{snapshot_id}', 'get'>>>>;
-  listStrategies(): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/strategies', 'get'>>>>;
+  setBacktestArchive(
+    runId: string, body: JsonRequest<Operation<'/api/v1/backtests/{run_id}/archive', 'put'>>,
+  ): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/backtests/{run_id}/archive', 'put'>>>>;
+  setStrategyArchive(
+    strategyId: string, body: JsonRequest<Operation<'/api/v1/strategies/{strategy_id}/archive', 'put'>>,
+  ): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/strategies/{strategy_id}/archive', 'put'>>>>;
+  listStrategies(query?: QueryParams<Operation<'/api/v1/strategies', 'get'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/strategies', 'get'>>>>;
   startBacktest(body: JsonRequest<Operation<'/api/v1/backtests', 'post'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/backtests', 'post'>>>>;
   listBacktests(query?: QueryParams<Operation<'/api/v1/backtests', 'get'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/backtests', 'get'>>>>;
   getBacktestDetail(runId: PathParams<Operation<'/api/v1/backtests/{run_id}', 'get'>>['run_id']): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/backtests/{run_id}', 'get'>>>>;

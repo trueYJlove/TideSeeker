@@ -14,10 +14,12 @@ from typing import Literal, cast
 import polars as pl
 from fastapi import APIRouter, Query, Request
 
+from quant_engine.api.archive_service import set_backtest_archive
 from quant_engine.api.errors import ApiError, StrictJSONResponse
 from quant_engine.api.jobs import ProgressCallback, ProviderRegistrar
 from quant_engine.api.response_schemas import (
     API_ERROR_RESPONSES,
+    ArchiveResponse,
     BacktestDetailResponse,
     BacktestNavResponse,
     BacktestQuantilesResponse,
@@ -26,7 +28,7 @@ from quant_engine.api.response_schemas import (
     JobEnvelopeResponse,
 )
 from quant_engine.api.routes.screening import _strategy
-from quant_engine.api.schemas import BacktestRequest
+from quant_engine.api.schemas import ArchiveRequest, BacktestRequest
 from quant_engine.api.strategy_service import validate_strategy_id
 from quant_engine.backtest.portfolio import PortfolioSettings
 from quant_engine.backtest.run import run_backtest
@@ -410,13 +412,34 @@ async def start_backtest(
 async def list_backtests(
     request: Request,
     strategy_id: str | None = None,
+    archived: bool = False,
     limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
 ) -> dict[str, object]:
     if strategy_id is not None:
         validate_strategy_id(strategy_id)
     repository: WorkspaceRepository = request.app.state.context.repository
-    return await to_thread(repository.list_backtest_runs, strategy_id, limit, offset)
+    return await to_thread(
+        repository.list_backtest_runs, strategy_id, limit, offset, archived
+    )
+
+
+@router.put(
+    "/{run_id}/archive",
+    operation_id="setBacktestArchive",
+    response_model=ArchiveResponse,
+    response_class=StrictJSONResponse,
+    responses=API_ERROR_RESPONSES,
+)
+async def archive_backtest(
+    request: Request, run_id: str, payload: ArchiveRequest
+) -> ArchiveResponse:
+    return await to_thread(
+        set_backtest_archive,
+        request.app.state.context.config.database_path,
+        run_id,
+        payload,
+    )
 
 
 @router.get(

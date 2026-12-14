@@ -38,6 +38,7 @@ function assertConcreteResponses(document) {
   const expectedOperations = [
     'getSystemHealth', 'getSystemStatus', 'getJob', 'cancelJob', 'getDataCoverage',
     'startDataSync', 'getLatestRegime', 'runScreening', 'listScreeningSnapshots',
+    'setStrategyArchive', 'setBacktestArchive',
     'getScreeningSnapshot', 'listStrategies', 'startBacktest', 'listBacktests',
     'getBacktestDetail', 'getBacktestNav', 'getBacktestQuantiles', 'listBacktestTrades',
     'listDataSyncRuns', 'getDataSyncRun', 'listJournalTrades', 'createJournalTrade',
@@ -46,6 +47,7 @@ function assertConcreteResponses(document) {
     'createStrategy', 'updateStrategy',
   ];
   const closedOperations = new Set([
+    'setStrategyArchive', 'setBacktestArchive',
     'listDataSyncRuns', 'getDataSyncRun', 'listJournalTrades', 'createJournalTrade',
     'updateJournalTrade', 'deleteJournalTrade', 'updateScreeningCandidate',
     'listStockDirectory', 'getStockBars', 'getStockAttribution', 'getStrategyDetail', 'validateStrategy',

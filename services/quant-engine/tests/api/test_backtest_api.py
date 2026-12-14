@@ -336,6 +336,18 @@ def test_backtest_list_preserves_run_version_after_strategy_edits(
             == "1"
         )
         assert versions["legacy"] is None
+        # Visibility changes must not invalidate historical detail or files.
+        before = {file.name: file.read_bytes() for file in directory.iterdir()}
+        action = "/api/v1/backtests/v1/archive"
+        for revision, archived in enumerate((True, False)):
+            result = client.put(
+                action, json={"archived": archived, "expected_revision": revision}
+            )
+            assert result.status_code == 200, result.text
+            assert client.get("/api/v1/backtests/v1").json()["strategy_version"] == "1"
+            assert before == {
+                file.name: file.read_bytes() for file in directory.iterdir()
+            }
 
 
 def test_invalid_financial_dates_block_only_visible_reports_and_explain_failure(

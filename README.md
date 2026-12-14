@@ -22,6 +22,7 @@
 - `apps/desktop/` 是基于 Electron 的本地桌面工作台（当前 `0.6.0`，提供五页研究工作台；V0.5a 为早期双页垂直切片）。
 - [内置策略](strategies/builtin/a_share_regime_v1.yaml) 和 [Python 因子插件范例](strategies/examples/custom_factor_template.py) 保存在 `strategies/`。
 - 用户工作区默认为 `~/.a-share-quant-workbench`，可通过 `QUANT_WORKSPACE_DIR` 指定。行情、财务、因子与回测产物使用 Parquet 与 DuckDB，业务与复盘数据使用 SQLite WAL。工作区还存放用户策略、插件和日志，应与源码及只读安装目录隔离。
+- [工作区记录管理与升级](docs/record-lifecycle.md)：使用回测回收站和策略归档前，请先完整备份工作区。新版自动迁移到 SQLite v6，旧版不能直接打开。
 
 ## 快速开始（V0.1 后端开发与验证）
 

@@ -137,6 +137,9 @@ def _strategy(
     builtin = BUILTIN_STRATEGIES / f"{strategy.id}.yaml"
     if builtin.is_file() and path != builtin.resolve():
         raise ValueError("Custom strategy file uses a built-in ID")
+    record = repository.strategy(strategy.id)
+    if record and record.get("archived_at"):
+        raise ValueError("The strategy is archived")
     return registry, strategy, content, path == builtin.resolve()
 
 

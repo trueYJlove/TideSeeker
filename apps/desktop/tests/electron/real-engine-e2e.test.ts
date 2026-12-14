@@ -263,6 +263,39 @@ describe('real quant_engine.main desktop IPC E2E', () => {
       const trades = unwrap<BacktestTrades>(await invokeApi('listBacktestTrades', runId, { limit: 10, offset: 0 }));
       expect(trades.total).toBeGreaterThanOrEqual(0);
 
+      // Exercise the event bridge, query serialization, Python engine and backing DB together.
+      const moved = unwrap<components['schemas']['ArchiveResponse']>(await invokeApi(
+        'setBacktestArchive', runId, { archived: true, expected_revision: 0 },
+      ));
+      expect(moved.archived_at).toBeTruthy();
+      expect(unwrap<components['schemas']['BacktestsResponse']>(await invokeApi('listBacktests')).total).toBe(0);
+      const trash = unwrap<components['schemas']['BacktestsResponse']>(await invokeApi('listBacktests', { archived: true }));
+      expect(trash.items[0]?.run_id).toBe(runId);
+      expect(unwrap<BacktestDetail>(await invokeApi('getBacktestDetail', runId)).kpis).toEqual(detail.kpis);
+      unwrap(await invokeApi('setBacktestArchive', runId, { archived: false, expected_revision: moved.record_revision }));
+      expect(unwrap<components['schemas']['BacktestsResponse']>(await invokeApi('listBacktests')).total).toBe(1);
+
+      const source = unwrap<components['schemas']['StrategyDetailResponse']>(
+        await invokeApi('getStrategyDetail', 'a_share_regime_v1'),
+      );
+      const customId = 'archive_probe';
+      const custom = unwrap<components['schemas']['StrategyMutationResponse']>(await invokeApi('createStrategy', {
+        id: customId, yaml_content: source.yaml_content.replace('a_share_regime_v1', customId), is_active: false,
+      }));
+      const digest = { expected_content_hash: custom.metadata.content_hash };
+      const archived = unwrap<components['schemas']['ArchiveResponse']>(await invokeApi(
+        'setStrategyArchive', customId, { ...digest, archived: true, expected_revision: 0 },
+      ));
+      const strategies = async (archived: boolean) => unwrap<components['schemas']['StrategiesResponse']>(
+        await invokeApi('listStrategies', { archived }),
+      ).items.find((row) => row.id === customId);
+      expect(await strategies(false)).toBeUndefined();
+      expect((await strategies(true))?.archived_at).toBeTruthy();
+      unwrap(await invokeApi('setStrategyArchive', customId, {
+        ...digest, archived: false, expected_revision: archived.record_revision,
+      }));
+      expect((await strategies(false))?.is_active).toBe(false);
+
       const artifactDir = resolve(workspace, 'backtest_artifacts', runId);
       const movedArtifact = `${artifactDir}.temporarily-missing`;
       await rename(artifactDir, movedArtifact);

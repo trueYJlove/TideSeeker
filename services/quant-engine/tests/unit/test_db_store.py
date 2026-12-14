@@ -63,7 +63,7 @@ def test_database_migration_creates_v3_tables(workspace: Path) -> None:
     path = workspace / "workspace.db"
     initialize_database(path)
     with transaction(path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (5,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (6,)
         names = connection.execute("SELECT name FROM sqlite_schema WHERE type='table'")
         assert {name for (name,) in names} == {
             "data_sync_runs",
@@ -149,7 +149,7 @@ def test_concurrent_workspace_and_database_initialization(workspace: Path) -> No
             task.result(timeout=15)
 
     with transaction(path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (5,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (6,)
 
 
 def test_writer_waits_for_all_readers() -> None:

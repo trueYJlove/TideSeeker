@@ -7,11 +7,12 @@ import { changeTone, formatDateRange, formatNullableNumber, formatPercent, forma
 import { blockedReasonLabel, formatDiagnosticWarningMessage } from '../../../shared/labels';
 import type { EChartsOption } from 'echarts';
 import { ApiRequestError, requireApiData } from '../../lib/api-client';
+import { archiveError } from '../../lib/archive-error';
 import { jobStore, useJobStore } from '../../lib/job-store';
 import { useECharts } from '../../lib/useECharts';
 import { escapeHtml, getChartPalette } from '../../lib/chart-theme';
 import { useTheme } from '../../lib/theme';
-import type { StockContext } from '../../lib/navigation';
+import { DEFAULT_HISTORY_VIEW, type BacktestHistoryView, type StockContext } from '../../lib/navigation';
 import { ErrorBanner } from '../../components/ErrorBanner';
 import { buildNavChartOption, chartHasFiniteNav } from './chart-utils';
 
@@ -304,12 +305,16 @@ function Pagination({ total, offset, onChange }: { total: number; offset: number
 }
 
 export function BacktestLabPage({
+  historyView: controlledView,
+  onHistoryViewChange,
   selectedRunId: controlledSelectedRunId,
   onSelectedRunIdChange,
   onOpenStock,
   backtestPreset,
   onConsumeBacktestPreset,
 }: {
+  historyView?: BacktestHistoryView;
+  onHistoryViewChange?: (view: BacktestHistoryView) => void;
   selectedRunId?: string | null;
   onSelectedRunIdChange?: (runId: string | null) => void;
   onOpenStock?: (context: StockContext) => void;
@@ -332,8 +337,12 @@ export function BacktestLabPage({
     stamp_duty_rate: '', minimum_commission: '', delist_haircut: '',
   });
   const [booleans, setBooleans] = useState<Record<BooleanSetting, '' | 'true' | 'false'>>({ rebalance_on_regime_change: '', lot_size_100: '' });
-  const [historyStrategy, setHistoryStrategy] = useState('');
-  const [historyOffset, setHistoryOffset] = useState(0);
+  const [localView, setLocalView] = useState(DEFAULT_HISTORY_VIEW);
+  const { filter: historyStrategy, offset: historyOffset, archived } = controlledView ?? localView;
+  const setHistoryView = onHistoryViewChange ?? setLocalView;
+  const [moving, setMoving] = useState(false);
+  const [moveError, setMoveError] = useState<ApiError | null>(null);
+  const [moveStatus, setMoveStatus] = useState('');
   const [localSelectedRunId, setLocalSelectedRunId] = useState<string | null>(null);
   const selectedRunId = controlledSelectedRunId === undefined ? localSelectedRunId : controlledSelectedRunId;
   const setSelectedRunId = useCallback((runId: string | null) => {
@@ -352,6 +361,14 @@ export function BacktestLabPage({
   const system = useQuery({ queryKey: ['system-status'], queryFn: () => requireApiData(window.tideseeker.api.getSystemStatus()), enabled: ready, retry: false });
   const strategies = useQuery({ queryKey: ['strategies'], queryFn: () => requireApiData(window.tideseeker.api.listStrategies()), enabled: ready, retry: false });
   const strategyItems = strategies.data?.items ?? [];
+  const archivedStrategies = useQuery({
+    queryKey: ['strategies', 'archived'],
+    queryFn: () => requireApiData(window.tideseeker.api.listStrategies({ archived: true })),
+    enabled: ready,
+    retry: false,
+  });
+  const historyStrategies = [...strategyItems, ...(archivedStrategies.data?.items ?? []).filter((item) => item.archived_at)];
+  const canRun = strategyItems.some((item) => item.id === strategyId && item.is_active);
   const presetStrategyId = backtestPreset?.strategyId ?? null;
 
   useEffect(() => {
@@ -368,27 +385,67 @@ export function BacktestLabPage({
   }, [system.data?.market_date_bounds]);
 
   const history = useQuery({
-    queryKey: ['backtests', historyStrategy, historyOffset],
-    queryFn: () => requireApiData(window.tideseeker.api.listBacktests({ limit: PAGE_SIZE, offset: historyOffset, ...(historyStrategy ? { strategy_id: historyStrategy } : {}) })),
+    queryKey: ['backtests', historyStrategy, historyOffset, archived],
+    queryFn: () => requireApiData(window.tideseeker.api.listBacktests({ limit: PAGE_SIZE, offset: historyOffset, ...(archived ? { archived: true } : {}), ...(historyStrategy ? { strategy_id: historyStrategy } : {}) })),
     enabled: ready,
     retry: false,
   });
   const runs = history.data?.items ?? EMPTY_RUNS;
   const selectedSummary = runs.find((item) => item.run_id === selectedRunId);
 
+  const changeHistory = (offset: number, strategy: string, showArchived: boolean) => {
+    setHistoryView({ filter: strategy, offset, archived: showArchived });
+    setSelectedRunId(null);
+    setMoveStatus('');
+    setMoveError(null);
+  };
+
   useEffect(() => {
-    if (!selectedRunId && runs[0]) setSelectedRunId(runs[0].run_id);
-  }, [runs, selectedRunId, setSelectedRunId]);
+    if (!history.data || history.isFetching || history.isError || moving) return;
+    // A removal or a different window can eliminate the last page.
+    const last = Math.max(0, Math.ceil(history.data.total / PAGE_SIZE) - 1) * PAGE_SIZE;
+    if (historyOffset > last) {
+      setHistoryView({ filter: historyStrategy, offset: last, archived });
+      setSelectedRunId(null);
+    } else if (!selectedSummary && (selectedRunId || runs[0])) {
+      setSelectedRunId(runs[0]?.run_id ?? null);
+    }
+  }, [history.data, history.isFetching, history.isError, historyOffset, moving, runs, selectedRunId, selectedSummary, setSelectedRunId, setHistoryView, historyStrategy, archived]);
+
+  const moveRun = async () => {
+    if (moving || !ready || !selectedSummary || history.isFetching) return;
+    const run = selectedSummary;
+    if (!archived && !window.confirm(
+      `将回测「${runStrategyLabel(run)} · ${displayDateTime(run.created_at)} · ${run.run_id}」移入回收站？本地文件将保留，可随时恢复。`,
+    )) return;
+    setMoving(true);
+    setMoveError(null);
+    setMoveStatus('');
+    try {
+      await requireApiData(window.tideseeker.api.setBacktestArchive(run.run_id, {
+        archived: !archived, expected_revision: run.record_revision ?? 0,
+      }));
+      setSelectedRunId(null);
+      setArtifactMissingRunId(null);
+      setMoveStatus(archived ? '已恢复到历史运行。' : '已移入回收站，回测文件仍保留。');
+    } catch (error) {
+      setMoveError(archiveError(error));
+    } finally {
+      await queryClient.invalidateQueries({ queryKey: ['backtests'] });
+      setMoving(false);
+    }
+  };
 
   useEffect(() => {
     if (!activeJob || activeJob.status !== 'SUCCEEDED') return;
     const runId = runIdFromResult(activeJob.result);
     if (runId) {
+      setHistoryView(DEFAULT_HISTORY_VIEW);
       setSelectedRunId(runId);
       setTrackedBacktestJobId(null);
       void queryClient.invalidateQueries({ queryKey: ['backtests'] });
     }
-  }, [activeJob, queryClient, setSelectedRunId]);
+  }, [activeJob, queryClient, setSelectedRunId, setHistoryView]);
 
   const detail = useQuery({
     queryKey: ['backtest', selectedRunId, 'detail'],
@@ -429,7 +486,7 @@ export function BacktestLabPage({
 
   const submitBacktest = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (submitting || !ready) return;
+    if (submitting || !ready || !canRun) return;
     setSubmitting(true);
     setFormError(null);
     try {
@@ -480,9 +537,9 @@ export function BacktestLabPage({
             <form className="mt-4 space-y-3.5" onSubmit={(event) => void submitBacktest(event)}>
               <label className="field-label">策略
                 <select className="field-input" value={strategyId} onChange={(event) => setStrategyId(event.target.value)} disabled={!ready || strategyItems.length === 0}>
-                  {strategyItems.length === 0 && <option value="a_share_regime_v1">读取策略列表…</option>}
-                  {!strategyItems.some((item) => item.id === strategyId) && <option value={strategyId}>{strategyId}</option>}
-                  {strategyItems.map((item) => <option value={item.id} key={item.id}>{item.id}{item.is_builtin ? ' · 内置' : ''} · {item.version}</option>)}
+                  {strategyItems.length === 0 && <option value={strategyId}>读取策略列表…</option>}
+                  {strategyItems.length > 0 && !strategyItems.some((item) => item.id === strategyId) && <option value={strategyId} disabled>请选择可用策略</option>}
+                  {strategyItems.map((item) => <option value={item.id} key={item.id} disabled={!item.is_active}>{item.id}{item.is_builtin ? ' · 内置' : ''} · {item.version}{item.is_active ? '' : ' · 已停用'}</option>)}
                 </select>
               </label>
               <div className="grid grid-cols-2 gap-3">
@@ -496,21 +553,39 @@ export function BacktestLabPage({
               {settingsOpen && <SettingsFields numbers={numbers} booleans={booleans} setNumber={(key, value) => setNumbers((current) => ({ ...current, [key]: value }))} setBoolean={(key, value) => setBooleans((current) => ({ ...current, [key]: value }))} />}
               {formError && <ErrorBanner error={formError} onDismiss={() => setFormError(null)} />}
               {strategyError && <ErrorBanner error={strategyError} />}
-              <button className="button-primary w-full" type="submit" disabled={!ready || submitting || !strategyId || Boolean(activeJob && !['SUCCEEDED', 'FAILED', 'CANCELLED'].includes(activeJob.status))}><Play size={15} fill="currentColor" aria-hidden="true" />{submitting ? '正在提交…' : activeJob && !['SUCCEEDED', 'FAILED', 'CANCELLED'].includes(activeJob.status) ? '回测任务运行中' : '开始回测'}</button>
+              <button className="button-primary w-full" type="submit" disabled={!ready || submitting || !canRun || Boolean(activeJob && !['SUCCEEDED', 'FAILED', 'CANCELLED'].includes(activeJob.status))}><Play size={15} fill="currentColor" aria-hidden="true" />{submitting ? '正在提交…' : activeJob && !['SUCCEEDED', 'FAILED', 'CANCELLED'].includes(activeJob.status) ? '回测任务运行中' : '开始回测'}</button>
             </form>
             {activeJob && !['SUCCEEDED', 'FAILED', 'CANCELLED'].includes(activeJob.status) && <div className="mt-4 rounded-xl bg-tide-soft p-3"><div className="flex items-center justify-between gap-2 text-xs font-semibold text-ink"><span>{activeJob.stage ?? '后台回测'}</span><span>{formatNullableNumber(activeJob.progressPct, 0)}%</span></div><p className="mt-1 text-xs text-muted">{activeJob.message ?? '回测计算中…'}</p><progress className="job-progress mt-3" max={100} value={activeJob.progressPct ?? 0} /><button className="mt-2 text-xs font-semibold text-rise hover:underline" type="button" disabled={activeJob.cancelling} onClick={() => void jobStore.cancelJob(activeJob.jobId)}>{activeJob.cancelling ? '正在取消…' : '取消回测'}</button></div>}
           </section>
 
           <section className="rounded-2xl border border-line bg-panel p-5" aria-labelledby="history-title">
             <div className="flex items-center justify-between gap-3"><div><div className="flex items-center gap-2"><RotateCw size={16} strokeWidth={1.5} className="text-muted" aria-hidden="true" /><h2 className="text-sm font-semibold" id="history-title">历史运行</h2></div><p className="mt-1 text-xs text-muted">{formatNullableNumber(history.data?.total, 0)} 条本地记录</p></div><button className="icon-button" type="button" aria-label="刷新历史回测" onClick={() => void history.refetch()}><RefreshCw size={15} /></button></div>
-            <label className="field-label mt-4">策略筛选
-              <select className="field-input !min-h-9" value={historyStrategy} onChange={(event) => { setHistoryOffset(0); setHistoryStrategy(event.target.value); }}><option value="">全部策略</option>{strategyItems.map((item) => <option value={item.id} key={item.id}>{item.id}</option>)}</select>
-            </label>
-            {history.isLoading ? <div className="py-8 text-center text-xs text-muted">读取历史运行…</div> : history.error ? <div className="mt-3"><ErrorBanner error={historyError} /></div> : runs.length === 0 ? <div className="mt-4 rounded-xl bg-surface px-3 py-8 text-center text-xs leading-5 text-muted">还没有符合条件的回测记录<br />提交一次回测后会显示在这里</div> : (
-              <div className="mt-3 space-y-2">
-                {runs.map((run) => <RunListItem key={run.run_id} run={run} selected={selectedRunId === run.run_id} onClick={() => setSelectedRunId(run.run_id)} />)}
-                <Pagination total={history.data?.total ?? 0} offset={historyOffset} onChange={setHistoryOffset} />
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="segmented" role="group" aria-label="回测记录范围">
+                <button className={`segmented-btn ${!archived ? 'segmented-btn-active' : ''}`} type="button" aria-pressed={!archived} disabled={moving} onClick={() => changeHistory(0, historyStrategy, false)}>历史</button>
+                <button className={`segmented-btn ${archived ? 'segmented-btn-active' : ''}`} type="button" aria-pressed={archived} disabled={moving} onClick={() => changeHistory(0, historyStrategy, true)}>回收站</button>
               </div>
+              {selectedSummary && (
+                <button className="button-secondary button-sm" type="button" onClick={() => void moveRun()}
+                  disabled={!ready || moving || history.isFetching}>
+                  {archived ? '恢复所选' : '移入回收站'}
+                </button>
+              )}
+            </div>
+            {moveStatus && <p className="mt-2 text-xs leading-5 text-tide-ink" role="status">{moveStatus}</p>}
+            {moveError && <ErrorBanner error={moveError} onDismiss={() => setMoveError(null)} />}
+            <label className="field-label mt-3">策略筛选
+              <select className="field-input !min-h-9" disabled={moving} value={historyStrategy}
+                onChange={(event) => changeHistory(0, event.target.value, archived)}>
+                <option value="">全部策略</option>
+                {historyStrategies.map((item) => <option value={item.id} key={item.id}>{item.id}{item.archived_at ? ' · 已归档' : ''}</option>)}
+              </select>
+            </label>
+            {history.isLoading ? <div className="py-8 text-center text-xs text-muted">读取历史运行…</div> : history.error ? <div className="mt-3"><ErrorBanner error={historyError} /></div> : runs.length === 0 ? <div className="mt-4 rounded-xl bg-surface px-3 py-8 text-center text-xs leading-5 text-muted">{archived ? '回收站中没有符合条件的记录。' : <>还没有符合条件的回测记录<br />提交一次回测后会显示在这里</>}</div> : (
+              <fieldset disabled={moving} className="mt-3 min-w-0 space-y-2">
+                {runs.map((run) => <RunListItem key={run.run_id} run={run} selected={selectedRunId === run.run_id} onClick={() => setSelectedRunId(run.run_id)} />)}
+                <Pagination total={history.data?.total ?? 0} offset={historyOffset} onChange={(offset) => changeHistory(offset, historyStrategy, archived)} />
+              </fieldset>
             )}
           </section>
         </aside>

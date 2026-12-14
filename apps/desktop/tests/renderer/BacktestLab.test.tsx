@@ -230,6 +230,56 @@ describe('BacktestLab chart diagnostics', () => {
 });
 
 describe('BacktestLab workflow', () => {
+
+  it('moves the selected run only after confirmation, repairs the last page, and restores it', async () => {
+    const base = defaultApi();
+    const sample = (await base.listBacktests()).data.items[0]!;
+    let removed = false;
+    const api = {
+      ...base,
+      listBacktests: vi.fn(async ({ offset = 0, archived = false }: { offset?: number; archived?: boolean } = {}) => {
+        const last = { ...sample, run_id: 'last', record_revision: removed ? 1 : 0 };
+        const runs = Array.from({ length: 10 }, (_, i) => ({ ...sample, run_id: `regular-${i}` }));
+        const source = archived ? (removed ? [last] : []) : (removed ? runs : [...runs, last]);
+        return { data: { items: source.slice(offset, offset + 10), total: source.length, limit: 10, offset } };
+      }),
+      setBacktestArchive: vi.fn(async (_id: string, body: { archived: boolean }) => {
+        removed = body.archived;
+        return { data: { record_revision: removed ? 1 : 2, archived_at: removed ? '2026-01-01' : null } };
+      }),
+    };
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
+    renderPage(api);
+    const history = within(await screen.findByRole('region', { name: '历史运行' }));
+    fireEvent.click(await history.findByRole('button', { name: '下一页' }));
+    const remove = await history.findByRole('button', { name: '移入回收站' });
+    fireEvent.click(remove);
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('last'));
+    expect(api.setBacktestArchive).not.toHaveBeenCalled();
+    fireEvent.click(remove);
+    await history.findByText('1–10 / 10');
+    expect(api.setBacktestArchive).toHaveBeenCalledWith('last', { archived: true, expected_revision: 0 });
+    await waitFor(() => expect(api.getBacktestDetail).toHaveBeenLastCalledWith('regular-0'));
+    fireEvent.click(history.getByRole('button', { name: '回收站' }));
+    fireEvent.click(await history.findByRole('button', { name: '恢复所选' }));
+    await history.findByText('回收站中没有符合条件的记录。');
+    expect(api.setBacktestArchive).toHaveBeenLastCalledWith('last', { archived: false, expected_revision: 1 });
+    expect(screen.getByText('选择一条回测运行')).toBeTruthy();
+    confirm.mockRestore();
+  });
+
+  it('keeps the selected record and explains an in-flight rejection', async () => {
+    const api = { ...defaultApi(), setBacktestArchive: vi.fn(async () => ({ error: {
+      code: 'CONFLICT', message: 'Wait', details: { reason: 'BACKTEST_IN_PROGRESS' },
+    } })) };
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    renderPage(api);
+    fireEvent.click(await screen.findByRole('button', { name: '移入回收站' }));
+    expect(await screen.findByText(/该策略的回测正在运行或排队/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: /a_share_regime_v1 · 1/ }).getAttribute('aria-pressed')).toBe('true');
+    confirm.mockRestore();
+  });
+
   it('shows the normal empty state when there are no saved runs', async () => {
     const api = defaultApi();
     api.listBacktests.mockResolvedValue({ data: { items: [], total: 0, limit: 10, offset: 0 } });

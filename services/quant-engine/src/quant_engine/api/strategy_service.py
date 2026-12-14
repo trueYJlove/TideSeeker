@@ -30,6 +30,8 @@ class LoadedStrategy:
     is_active: bool
     updated_at: str | None
     content_hash: str
+    archived_at: str | None = None
+    record_revision: int = 0
 
 
 def validate_strategy_id(strategy_id: str) -> None:
@@ -74,7 +76,16 @@ def load_strategy(
         )
     if not content:
         raise ApiError(404, "RESOURCE_NOT_FOUND", "Strategy not found")
-    active = bundled or record is None or bool(record.get("is_active", True))
+    stored = record if record and not bundled else {}
+    archived_at = str(stored["archived_at"]) if stored.get("archived_at") else None
+    active = archived_at is None and bool(stored.get("is_active", True))
+    if reject_inactive and archived_at is not None:
+        raise ApiError(
+            409,
+            "CONFLICT",
+            "The strategy is archived",
+            {"reason": "STRATEGY_ARCHIVED"},
+        )
     if reject_inactive and not active:
         raise ApiError(
             409,
@@ -103,4 +114,6 @@ def load_strategy(
         active,
         updated_at,
         digest,
+        archived_at,
+        int(str(stored.get("record_revision", 0))),
     )

@@ -12,7 +12,12 @@ from quant_engine.api.errors import ApiError
 from quant_engine.config import WorkspaceConfig
 from quant_engine.data.store import ParquetStore
 from quant_engine.data.sync_errors import DisclosureTimelineError
-from quant_engine.db.repositories import JobStatus, JobType, WorkspaceRepository
+from quant_engine.db.repositories import (
+    ArchivedStrategyError,
+    JobStatus,
+    JobType,
+    WorkspaceRepository,
+)
 
 ProgressCallback = Callable[[float, str, str], None]
 ProviderRegistrar = Callable[[object], None]
@@ -76,7 +81,15 @@ class JobManager:
             if job_type == "SYNC" and self._repository.has_active_job("SYNC"):
                 raise ApiError(409, "CONFLICT", "A data sync job is already active")
             job_id = str(uuid4())
-            self._repository.create_job(job_id, job_type, params)
+            try:
+                self._repository.create_job(job_id, job_type, params)
+            except ArchivedStrategyError as error:
+                raise ApiError(
+                    409,
+                    "CONFLICT",
+                    "The strategy was archived",
+                    {"reason": "STRATEGY_ARCHIVED"},
+                ) from error
             control = _Control(
                 job_id,
                 job_type,

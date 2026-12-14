@@ -10,9 +10,11 @@ from fastapi import APIRouter, Request, status
 from fastapi import Path as PathParam
 from pydantic import ValidationError
 
+from quant_engine.api.archive_service import set_strategy_archive
 from quant_engine.api.errors import ApiError, StrictJSONResponse
 from quant_engine.api.response_schemas import (
     API_ERROR_RESPONSES,
+    ArchiveResponse,
     AvailableFactor,
     StrategiesResponse,
     StrategyDetailResponse,
@@ -23,6 +25,7 @@ from quant_engine.api.response_schemas import (
     UniverseFilterSchema,
 )
 from quant_engine.api.schemas import (
+    StrategyArchiveRequest,
     StrategyConfigInput,
     StrategyCreateRequest,
     StrategyUpdateRequest,
@@ -100,9 +103,11 @@ def _validation_error(error: Exception) -> list[dict[str, object]]:
     response_class=StrictJSONResponse,
     responses=API_ERROR_RESPONSES,
 )
-async def list_strategies(request: Request) -> dict[str, object]:
+async def list_strategies(
+    request: Request, archived: bool = False
+) -> dict[str, object]:
     repository: WorkspaceRepository = request.app.state.context.repository
-    items = await to_thread(repository.list_strategies)
+    items = await to_thread(repository.list_strategies, archived)
     return {"items": items, "total": len(items)}
 
 
@@ -133,6 +138,8 @@ async def get_strategy_detail(
         is_builtin=loaded.is_builtin,
         is_active=loaded.is_active,
         updated_at=loaded.updated_at,
+        archived_at=loaded.archived_at,
+        record_revision=loaded.record_revision,
     )
     names = {
         "rps_20d": ("20 日相对强度", "momentum"),
@@ -236,7 +243,8 @@ def _write_strategy(
     timestamp = _now()
     with transaction(database_path, immediate=True) as db:
         existing = db.execute(
-            """SELECT version, content_hash, is_builtin, is_active
+            """SELECT version, content_hash, is_builtin, is_active,
+                      archived_at, record_revision
             FROM strategies WHERE id=?""",
             (config.id,),
         ).fetchone()
@@ -255,19 +263,28 @@ def _write_strategy(
                     "Built-in strategies are immutable",
                     {"reason": "BUILTIN_STRATEGY_IMMUTABLE"},
                 )
+            if existing[4] is not None:
+                raise ApiError(
+                    409,
+                    "CONFLICT",
+                    "Restore the strategy before editing",
+                    {"reason": "STRATEGY_ARCHIVED"},
+                )
             # An activation-only save must not restore an older, pre-lock YAML.
             active = bool(existing[3]) if is_active is None else is_active
             if replace_content:
                 version = config.version
                 db.execute(
                     """UPDATE strategies SET version=?, yaml_content=?, content_hash=?,
-                    is_active=?, updated_at=? WHERE id=?""",
+                    is_active=?, updated_at=?, record_revision=record_revision+1
+                    WHERE id=?""",
                     (version, content, digest, active, timestamp, config.id),
                 )
             else:
                 version, digest = existing[:2]
                 db.execute(
-                    "UPDATE strategies SET is_active=?, updated_at=? WHERE id=?",
+                    "UPDATE strategies SET is_active=?, updated_at=?, "
+                    "record_revision=record_revision+1 WHERE id=?",
                     (active, timestamp, config.id),
                 )
         else:
@@ -286,6 +303,7 @@ def _write_strategy(
         is_builtin=False,
         is_active=active,
         updated_at=timestamp,
+        record_revision=existing[5] + 1 if existing else 0,
     )
 
 
@@ -355,6 +373,25 @@ async def create_strategy(
         is_active=payload.is_active,
     )
     return {"metadata": metadata, "yaml_content": content, "parsed_config": config}
+
+
+@router.put(
+    "/api/v1/strategies/{strategy_id}/archive",
+    operation_id="setStrategyArchive",
+    response_model=ArchiveResponse,
+    response_class=StrictJSONResponse,
+    responses=API_ERROR_RESPONSES,
+)
+async def archive_strategy(
+    request: Request,
+    payload: StrategyArchiveRequest,
+    strategy_id: str = PathParam(pattern=STRATEGY_ID_PATTERN),
+) -> ArchiveResponse:
+    validate_strategy_id(strategy_id)
+    context = request.app.state.context
+    return await to_thread(
+        set_strategy_archive, context.config, context.repository, strategy_id, payload
+    )
 
 
 @router.put(
