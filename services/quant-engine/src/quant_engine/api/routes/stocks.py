@@ -16,9 +16,11 @@ from quant_engine.api.response_schemas import (
     API_ERROR_RESPONSES,
     StockAttributionResponse,
     StockBarsResponse,
+    StockDirectoryResponse,
 )
 from quant_engine.api.routes.journal import _trade_fields
 from quant_engine.api.strategy_service import STRATEGY_ID_PATTERN, validate_strategy_id
+from quant_engine.data.ashare_rules import is_a_share_code
 from quant_engine.data.store import ParquetStore, SnapshotReader
 from quant_engine.db.repositories import WorkspaceRepository
 
@@ -29,6 +31,34 @@ _TS_CODE = re.compile(r"^[0-9]{6}\.(SH|SZ|BJ)$")
 def _validate_code(ts_code: str) -> None:
     if not _TS_CODE.fullmatch(ts_code):
         raise ApiError(400, "INVALID_ARGUMENT", "Invalid ts_code")
+
+
+def _stock_directory(store: ParquetStore) -> list[dict[str, object]]:
+    # Read only the local master. Delisted shares remain useful for historical trades.
+    with store.read_snapshot() as read:
+        frame = (
+            read.scan("stock_basic")
+            .select("ts_code", "name", "is_delisted")
+            .sort("ts_code")
+            .collect()
+        )
+    return [
+        {"ts_code": code, "name": name or "", "is_delisted": bool(delisted)}
+        for code, name, delisted in frame.iter_rows()
+        if code and _TS_CODE.fullmatch(code) and is_a_share_code(code)
+    ]
+
+
+@router.get(
+    "/directory",
+    operation_id="listStockDirectory",
+    response_model=StockDirectoryResponse,
+    response_class=StrictJSONResponse,
+    responses=API_ERROR_RESPONSES,
+)
+async def list_stock_directory(request: Request) -> dict[str, object]:
+    items = await to_thread(_stock_directory, request.app.state.context.store)
+    return {"items": items}
 
 
 def _bars(

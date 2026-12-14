@@ -20,6 +20,10 @@ JobType = Literal["SYNC", "BACKTEST"]
 JobStatus = Literal["QUEUED", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED"]
 
 
+class ArchivedStrategyError(ValueError):
+    """A concurrent archive superseded a strategy accepted before submission."""
+
+
 def _utc_now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
@@ -160,7 +164,7 @@ class WorkspaceRepository:
     def strategy(self, strategy_id: str) -> dict[str, object] | None:
         return self._record("SELECT * FROM strategies WHERE id=?", strategy_id)
 
-    def list_strategies(self) -> list[dict[str, object]]:
+    def list_strategies(self, archived: bool = False) -> list[dict[str, object]]:
         """Merge database records with builtin and workspace YAML metadata."""
         strategies: dict[str, dict[str, object]] = {}
         builtin_dir = Path(__file__).resolve().parents[5] / "strategies" / "builtin"
@@ -168,7 +172,9 @@ class WorkspaceRepository:
             (builtin_dir, True),
             (self._path.parent / "strategies", False),
         ):
-            if not directory.is_dir():
+            # Archiving a file-only strategy pins it in SQLite, so the archive
+            # need only check bundled names for precedence, not local YAML.
+            if (archived and not is_builtin) or not directory.is_dir():
                 continue
             for path in sorted((*directory.glob("*.yaml"), *directory.glob("*.yml"))):
                 try:
@@ -190,11 +196,14 @@ class WorkspaceRepository:
                     "is_active": True,
                     "content_hash": sha256(content.encode("utf-8")).hexdigest(),
                     "updated_at": None,
+                    "archived_at": None,
+                    "record_revision": 0,
                 }
         with transaction(self._path) as db:
             db.row_factory = sqlite3.Row
             for row in db.execute(
-                """SELECT id, version, content_hash, is_builtin, is_active, updated_at
+                """SELECT id, version, content_hash, is_builtin, is_active, updated_at,
+                       archived_at, record_revision
                 FROM strategies"""
             ):
                 stored = dict(row)
@@ -204,9 +213,18 @@ class WorkspaceRepository:
                 strategies[str(stored["id"])] = {
                     **stored,
                     "is_builtin": bool(stored["is_builtin"]),
-                    "is_active": bool(stored["is_active"]),
+                    "is_active": bool(stored["is_active"])
+                    and stored["archived_at"] is None,
                 }
-        return sorted(strategies.values(), key=lambda item: str(item["id"]))
+        # Filter after merging: an archived local override must also mask its YAML.
+        return sorted(
+            (
+                item
+                for item in strategies.values()
+                if (item["archived_at"] is not None) == archived
+            ),
+            key=lambda item: str(item["id"]),
+        )
 
     def list_screening_snapshots(
         self,
@@ -409,10 +427,17 @@ class WorkspaceRepository:
             ]
 
     def list_backtest_runs(
-        self, strategy_id: str | None, limit: int, offset: int
+        self,
+        strategy_id: str | None,
+        limit: int,
+        offset: int,
+        archived: bool = False,
     ) -> dict[str, object]:
-        where = " WHERE strategy_id=?" if strategy_id is not None else ""
-        parameters: list[object] = [strategy_id] if strategy_id is not None else []
+        where = " WHERE (archived_at IS NOT NULL)=?"
+        parameters: list[object] = [archived]
+        if strategy_id is not None:
+            where += " AND strategy_id=?"
+            parameters.append(strategy_id)
         with transaction(self._path) as db:
             db.row_factory = sqlite3.Row
             total = int(
@@ -422,7 +447,8 @@ class WorkspaceRepository:
             )
             rows = db.execute(
                 f"""SELECT id AS run_id, strategy_id, start_date, end_date,
-                summary_metrics_json, pit_mode, has_delisted_data, created_at
+                summary_metrics_json, pit_mode, has_delisted_data, created_at,
+                archived_at, record_revision
                 FROM backtest_runs{where}
                 ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?""",
                 [*parameters, limit, offset],
@@ -438,6 +464,8 @@ class WorkspaceRepository:
                 items.append(
                     {
                         "run_id": row["run_id"],
+                        "archived_at": row["archived_at"],
+                        "record_revision": row["record_revision"],
                         "strategy_id": row["strategy_id"],
                         # Never infer a historical version from the live strategy.
                         "strategy_version": metrics.get("strategy_version"),
@@ -465,6 +493,15 @@ class WorkspaceRepository:
         created_at = _utc_now()
         encoded = json.dumps(dict(params), allow_nan=False, separators=(",", ":"))
         with transaction(self._path, immediate=True) as db:
+            # Serialize queue entry against archive, including another HTTP worker.
+            if (
+                job_type == "BACKTEST"
+                and db.execute(
+                    "SELECT 1 FROM strategies WHERE id=? AND archived_at IS NOT NULL",
+                    (params.get("strategy_id"),),
+                ).fetchone()
+            ):
+                raise ArchivedStrategyError
             db.execute(
                 """INSERT INTO background_jobs
                 (id, job_type, status, params_json, created_at)
@@ -622,8 +659,11 @@ class WorkspaceRepository:
             # Register newly used YAML, but a historical run must not save its
             # input over a more recent strategy configuration.
             registered = db.execute(
-                "SELECT is_builtin FROM strategies WHERE id=?", (strategy.id,)
+                "SELECT is_builtin, archived_at FROM strategies WHERE id=?",
+                (strategy.id,),
             ).fetchone()
+            if registered and registered[1] is not None:
+                raise ArchivedStrategyError("Strategy archived during screening")
             if registered and registered[0] and not is_builtin:
                 raise ValueError("Cannot overwrite a built-in strategy")
             db.execute(
@@ -746,7 +786,8 @@ class WorkspaceRepository:
                 summary_metrics_json=excluded.summary_metrics_json,
                 artifact_dir=excluded.artifact_dir,
                 strategy_id=excluded.strategy_id, start_date=excluded.start_date,
-                end_date=excluded.end_date, created_at=excluded.created_at""",
+                end_date=excluded.end_date, created_at=excluded.created_at,
+                record_revision=backtest_runs.record_revision+1""",
                 (
                     run_id,
                     audit["strategy_hash"],

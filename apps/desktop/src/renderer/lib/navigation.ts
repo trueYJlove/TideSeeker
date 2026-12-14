@@ -16,3 +16,6 @@ export interface JournalDraft {
 }
 
 export type JournalTab = 'trades' | 'data';
+
+export type BacktestHistoryView = { filter: string; offset: number; archived: boolean };
+export const DEFAULT_HISTORY_VIEW: BacktestHistoryView = { filter: '', offset: 0, archived: false };

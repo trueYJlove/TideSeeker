@@ -19,7 +19,7 @@ from quant_engine.api.response_schemas import (
 from quant_engine.api.schemas import ScreeningCandidatePatchRequest, ScreeningRunRequest
 from quant_engine.api.strategy_service import load_strategy, validate_strategy_id
 from quant_engine.data.store import ParquetStore
-from quant_engine.db.repositories import WorkspaceRepository
+from quant_engine.db.repositories import ArchivedStrategyError, WorkspaceRepository
 from quant_engine.factors.registry import FactorRegistry
 from quant_engine.strategy.router import StrategyRouter
 from quant_engine.strategy.schema import StrategyConfig
@@ -65,9 +65,17 @@ def _screen(
     else:
         # Custom strategies may map any regime to an active or cash branch.
         status = "cash_only" if decision.sub_strategy.top_k == 0 else "ok"
-        snapshot_id = repository.save_screen(
-            day, strategy, content, result, is_builtin=builtin
-        )
+        try:
+            snapshot_id = repository.save_screen(
+                day, strategy, content, result, is_builtin=builtin
+            )
+        except ArchivedStrategyError as error:
+            raise ApiError(
+                409,
+                "CONFLICT",
+                "The strategy was archived",
+                {"reason": "STRATEGY_ARCHIVED"},
+            ) from error
     attribution = [
         name
         for name in result.candidates.columns

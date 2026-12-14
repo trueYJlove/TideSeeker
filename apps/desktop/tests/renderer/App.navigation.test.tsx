@@ -111,7 +111,7 @@ function defaultApi() {
     listJournalTrades: vi.fn(async () => ({ data: { items: [] as Trade[], total: 0, limit: 100, offset: 0, summary: { total_trades: 0, open_trades: 0, closed_trades: 0, win_rate: null, avg_realized_return_pct: null, avg_excess_return_pct: null } } })),
     listDataSyncRuns: vi.fn(async () => ({ data: { items: [], total: 0, limit: 20, offset: 0 } })),
     getDataSyncRun: vi.fn(), createJournalTrade: vi.fn(async () => ({ data: { trade } })), updateJournalTrade: vi.fn(), deleteJournalTrade: vi.fn(), startDataSync: vi.fn(),
-    getJob: vi.fn(), cancelJob: vi.fn(), getStockBars: vi.fn(), getStockAttribution: vi.fn(),
+    getJob: vi.fn(), cancelJob: vi.fn(), listStockDirectory: vi.fn(), getStockBars: vi.fn(), getStockAttribution: vi.fn(),
     listBacktests: vi.fn(), getBacktestDetail: vi.fn(), getBacktestNav: vi.fn(), getBacktestQuantiles: vi.fn(), listBacktestTrades: vi.fn(), startBacktest: vi.fn(),
   };
 }

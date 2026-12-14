@@ -53,6 +53,11 @@ function defaultApi(options: { bars?: StockBar[]; attribution?: Attribution | nu
   const bars = options.bars ?? [bar({ trade_date: '2025-06-27', is_suspended: true, open: null, high: null, low: null, close: null, volume: null }), bar()];
   const attr = options.attribution === undefined ? attribution() : options.attribution;
   const api = {
+    listStockDirectory: vi.fn(async () => ({ data: { items: [
+      { ts_code: '000001.SZ', name: '平安银行', is_delisted: false },
+      { ts_code: '600000.SH', name: '浦发银行', is_delisted: false },
+      { ts_code: '600001.SH', name: '样本科技', is_delisted: true },
+    ] } })),
     getStockBars: vi.fn(async (_tsCode: string, query?: { adjust?: 'qfq' | 'hfq' | 'none'; limit?: number }) => ({ data: { ts_code: '600001.SH', adjust_mode: query?.adjust ?? 'qfq', items: query?.adjust === 'none' && options.noneBars ? options.noneBars : bars } })),
     getStockAttribution: vi.fn(async () => ({ data: attr ?? attribution({ snapshot_attribution: null }) })),
     updateScreeningCandidate: vi.fn(async () => ({ data: { snapshot_id: 42, ts_code: '600001.SH', rank_no: 2, total_score: 0.72, factor_breakdown: {}, risk_tags: [], user_action: 'BOUGHT', user_note: '新备注' } })),
@@ -69,7 +74,8 @@ function renderPage(api = defaultApi(), context: StockContext | null = { tsCode:
     value: { api, engine: { getLifecycleState: vi.fn(), restart: vi.fn(), onLifecycleChange: vi.fn(() => () => undefined) } },
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0, staleTime: 0 } } });
-  return { ...render(<QueryClientProvider client={client}><StockDetailPage context={context} onContextChange={vi.fn()} onReturn={vi.fn()} onCreateJournalDraft={vi.fn()} onOpenStock={vi.fn()} /></QueryClientProvider>), api, client };
+  const onContextChange = vi.fn();
+  return { onContextChange, ...render(<QueryClientProvider client={client}><StockDetailPage context={context} onContextChange={onContextChange} onReturn={vi.fn()} onCreateJournalDraft={vi.fn()} onOpenStock={vi.fn()} /></QueryClientProvider>), api, client };
 }
 
 function chartOptions(): EChartsOption[] {
@@ -87,10 +93,97 @@ beforeEach(() => vi.clearAllMocks());
 afterEach(() => cleanup());
 
 describe('StockDetail', () => {
+  it.each(['600000', '浦发', 'pFyH', ' pu fa yin hang '])('resolves %s explicitly, including a fast Enter on a cold cache', async (query) => {
+    const { api, onContextChange } = renderPage(defaultApi(), null);
+    const input = screen.getByRole('combobox', { name: '搜索个股' });
+    fireEvent.change(input, { target: { value: query } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(onContextChange).toHaveBeenCalledWith({ tsCode: '600000.SH', source: 'manual' }));
+    expect(api.getStockBars).toHaveBeenCalledWith('600000.SH', { adjust: 'qfq', limit: 120 });
+    expect(api.listStockDirectory).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('listbox')).toBeNull();
+  });
+
+  it('keeps historical context on a matching re-selection and supports direct codes with no directory', async () => {
+    const { api, onContextChange } = renderPage();
+    const input = screen.getByRole('combobox', { name: '搜索个股' });
+    fireEvent.change(input, { target: { value: ' 600001.sh ' } });
+    fireEvent.click(screen.getByRole('button', { name: '查询个股' }));
+    expect(api.listStockDirectory).not.toHaveBeenCalled();
+    expect(onContextChange).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: 'sz000001' } });
+    fireEvent.click(screen.getByRole('button', { name: '查询个股' }));
+    expect(onContextChange).toHaveBeenCalledWith({ tsCode: '000001.SZ', source: 'manual' });
+  });
+
+  it('handles IME, multiple results, Escape, keyboard navigation and cache reuse', async () => {
+    const { api, onContextChange } = renderPage(defaultApi(), null);
+    const input = screen.getByRole('combobox', { name: '搜索个股' });
+    fireEvent.compositionStart(input);
+    fireEvent.change(input, { target: { value: '银行' } });
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    expect(api.listStockDirectory).not.toHaveBeenCalled();
+    fireEvent.compositionEnd(input);
+    await screen.findByRole('listbox');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onContextChange).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.queryByRole('listbox')).toBeNull();
+    fireEvent.change(input, { target: { value: '600' } });
+    await screen.findByText('已退市');
+    fireEvent.keyDown(input, { key: 'ArrowUp' });
+    expect(input.getAttribute('aria-activedescendant')).toBe(screen.getByRole('option', { selected: true }).id);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onContextChange).toHaveBeenCalledWith({ tsCode: '600001.SH', source: 'manual' });
+    expect(api.listStockDirectory).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not commit a stale lookup when input changes during loading', async () => {
+    const api = defaultApi();
+    let finish!: (value: Awaited<ReturnType<typeof api.listStockDirectory>>) => void;
+    api.listStockDirectory.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const { onContextChange } = renderPage(api, null);
+    const input = screen.getByRole('combobox', { name: '搜索个股' });
+    fireEvent.change(input, { target: { value: '600000' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.change(input, { target: { value: '不存在' } });
+    finish({ data: { items: [{ ts_code: '600000.SH', name: '浦发银行', is_delisted: false }] } });
+    await screen.findByText(/本地目录未找到/);
+    expect(onContextChange).not.toHaveBeenCalled();
+    expect(api.getStockBars).not.toHaveBeenCalled();
+  });
+
+  it('allows a retry after a failed directory read and does not select on ambiguous input', async () => {
+    const api = defaultApi();
+    api.listStockDirectory.mockRejectedValueOnce(new Error('read failed'));
+    const { onContextChange } = renderPage(api, null);
+    const input = screen.getByRole('combobox', { name: '搜索个股' });
+    fireEvent.change(input, { target: { value: '银行' } });
+    await screen.findByText(/目录读取失败/);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await screen.findByRole('listbox');
+    expect(onContextChange).not.toHaveBeenCalled();
+    expect(api.listStockDirectory).toHaveBeenCalledTimes(2);
+  });
+
+  it('distinguishes an empty local master and never synthesizes a suffix', async () => {
+    const api = defaultApi();
+    api.listStockDirectory.mockResolvedValueOnce({ data: { items: [] } });
+    renderPage(api, null);
+    const input = screen.getByRole('combobox', { name: '搜索个股' });
+    fireEvent.change(input, { target: { value: '600000' } });
+    fireEvent.click(screen.getByRole('button', { name: '查询个股' }));
+    await screen.findByText(/暂无证券目录/);
+    expect(api.getStockBars).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: '600000.SH' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(api.getStockBars).toHaveBeenCalledWith('600000.SH', { adjust: 'qfq', limit: 120 });
+  });
+
   it('shows an input guide and does not query with an empty code', () => {
     const api = defaultApi();
     renderPage(api, null);
-    expect(screen.getByText('输入证券代码开始查看')).toBeTruthy();
+    expect(screen.getByText('搜索个股开始查看')).toBeTruthy();
     expect(api.getStockBars).not.toHaveBeenCalled();
     expect(api.getStockAttribution).not.toHaveBeenCalled();
     expect(screen.queryByRole('alert')).toBeNull();

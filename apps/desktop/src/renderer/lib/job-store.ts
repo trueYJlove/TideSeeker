@@ -294,6 +294,9 @@ export class GlobalJobStore {
           queryClient.invalidateQueries({ queryKey: ['system-status'] }),
           queryClient.invalidateQueries({ queryKey: ['data-coverage'] }),
           queryClient.invalidateQueries({ queryKey: ['latest-regime'] }),
+          // The first directory read may still be building its old pinyin index.
+          queryClient.cancelQueries({ queryKey: ['stock-directory'] })
+            .then(() => queryClient.invalidateQueries({ queryKey: ['stock-directory'] })),
           queryClient.invalidateQueries({ queryKey: ['stock-bars'] }),
           queryClient.invalidateQueries({ queryKey: ['stock-attribution'] }),
         );

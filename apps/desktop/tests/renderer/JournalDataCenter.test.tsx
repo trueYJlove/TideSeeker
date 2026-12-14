@@ -45,6 +45,10 @@ function systemStatus(): components['schemas']['SystemStatusResponse'] {
 function defaultApi(initialTrades: Trade[] = []) {
   let trades = [...initialTrades];
   const api = {
+    listStockDirectory: vi.fn(async () => ({ data: { items: [
+      { ts_code: '000001.SZ', name: '平安银行', is_delisted: false },
+      { ts_code: '600000.SH', name: '浦发银行', is_delisted: false },
+    ] } })),
     getSystemStatus: vi.fn(async () => ({ data: systemStatus() })),
     getDataCoverage: vi.fn(async () => ({ data: coverage() })),
     listJournalTrades: vi.fn(async () => ({ data: { items: trades, total: trades.length, limit: 100, offset: 0, summary: { ...tradeSummary, total_trades: trades.length, open_trades: trades.filter((item) => item.exit_date === null).length, closed_trades: trades.filter((item) => item.exit_date !== null).length } } })),
@@ -88,6 +92,48 @@ beforeEach(() => { vi.clearAllMocks(); jobState.status = 'READY'; });
 afterEach(() => cleanup());
 
 describe('JournalDataCenter', () => {
+  it('never sends partial codes to the trade API and clears only the security filter', async () => {
+    const { api } = renderPage();
+    await screen.findByText('还没有符合条件的交易记录');
+    const input = screen.getByRole('combobox', { name: '证券代码' });
+    fireEvent.change(screen.getByLabelText('持仓状态'), { target: { value: 'OPEN' } });
+    await waitFor(() => expect(api.listJournalTrades).toHaveBeenLastCalledWith({ limit: 100, offset: 0, status: 'OPEN' }));
+    const before = api.listJournalTrades.mock.calls.length;
+    fireEvent.change(input, { target: { value: '000' } });
+    await screen.findByRole('listbox');
+    expect(api.listJournalTrades.mock.calls.length).toBe(before);
+    fireEvent.click(screen.getByRole('option', { name: /平安银行/ }));
+    await waitFor(() => expect(api.listJournalTrades).toHaveBeenLastCalledWith({ limit: 100, offset: 0, status: 'OPEN', ts_code: '000001.SZ' }));
+    fireEvent.change(input, { target: { value: '' } });
+    await waitFor(() => expect(api.listJournalTrades).toHaveBeenLastCalledWith({ limit: 100, offset: 0, status: 'OPEN' }));
+    expect(screen.queryByText(/当前显示：/)).toBeNull();
+    expect(screen.queryByRole('listbox')).toBeNull();
+  });
+
+  it('preserves the source snapshot when entering the same stock again', async () => {
+    const { api } = renderPage(defaultApi(), { draft: { tsCode: '600000.SH', snapshotId: 42, signalDate: '2025-06-30' } });
+    const dialog = within(await screen.findByRole('dialog'));
+    const input = dialog.getByLabelText('证券代码');
+    fireEvent.change(input, { target: { value: '600000' } });
+    fireEvent.click(await dialog.findByRole('option', { name: /浦发银行/ }));
+    fireEvent.change(dialog.getByLabelText('入场价格'), { target: { value: '10' } });
+    fireEvent.change(dialog.getByLabelText('入场股数'), { target: { value: '100' } });
+    fireEvent.click(dialog.getByRole('button', { name: '保存交易' }));
+    await waitFor(() => expect(api.createJournalTrade).toHaveBeenCalledWith(expect.objectContaining({ ts_code: '600000.SH', snapshot_id: 42 })));
+  });
+
+  it('resolves a different stock for a new trade without reusing the signal snapshot', async () => {
+    const { api } = renderPage(defaultApi(), { draft: { tsCode: '600001.SH', snapshotId: 42, signalDate: '2025-06-30' } });
+    const dialog = within(await screen.findByRole('dialog'));
+    const input = dialog.getByLabelText('证券代码');
+    fireEvent.change(input, { target: { value: 'pfyh' } });
+    fireEvent.click(await dialog.findByRole('option', { name: /浦发银行/ }));
+    fireEvent.change(dialog.getByLabelText('入场价格'), { target: { value: '10' } });
+    fireEvent.change(dialog.getByLabelText('入场股数'), { target: { value: '100' } });
+    fireEvent.click(dialog.getByRole('button', { name: '保存交易' }));
+    await waitFor(() => expect(api.createJournalTrade).toHaveBeenCalledWith({ ts_code: '600000.SH', entry_date: '2025-06-30', entry_price: 10, entry_shares: 100, note: null }));
+  });
+
   it('shows friendly trade and local data empty states in a blank workspace', async () => {
     const api = defaultApi();
     const view = renderPage(api);

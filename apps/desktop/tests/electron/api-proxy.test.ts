@@ -20,6 +20,25 @@ function setup() {
 }
 
 describe('Local API main-process proxy', () => {
+  it('scopes archive writes to one validated record and forwards list filters', async () => {
+    const { proxy, requests } = setup();
+    const command = { archived: true, expected_revision: 0 };
+    const strategy = { ...command, expected_content_hash: '0'.repeat(64) };
+    await proxy.setStrategyArchive('custom_v1', strategy);
+    await proxy.setBacktestArchive('run-abc', command);
+    await proxy.listStrategies({ archived: true });
+    await proxy.listBacktests({ archived: true, limit: 10 });
+    await proxy.setStrategyArchive('..', strategy);
+    await proxy.setBacktestArchive('..', command);
+    expect(requests.map(({ url, init }) => [init?.method, new URL(url).pathname + new URL(url).search])).toEqual([
+      ['PUT', '/api/v1/strategies/custom_v1/archive'],
+      ['PUT', '/api/v1/backtests/run-abc/archive'],
+      ['GET', '/api/v1/strategies?archived=true'],
+      ['GET', '/api/v1/backtests?archived=true&limit=10'],
+    ]);
+    expect(JSON.parse(String(requests[1]?.init?.body))).toEqual(command);
+  });
+
   it('supports 201 and all write verbs', async () => {
     const { proxy, requests } = setup();
     const created = await proxy.createStrategy({ id: 'custom_v1', yaml_content: 'id: custom_v1' } as never);

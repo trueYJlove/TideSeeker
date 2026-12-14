@@ -151,6 +151,15 @@ _MIGRATIONS = (
         NOT NULL DEFAULT 'UNKNOWN' CHECK (benchmark_source IN
             ('UNKNOWN', 'AUTO', 'MANUAL'))""",
     ),
+    (
+        "ALTER TABLE strategies ADD COLUMN archived_at TEXT",
+        "ALTER TABLE strategies ADD COLUMN record_revision INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE backtest_runs ADD COLUMN archived_at TEXT",
+        "ALTER TABLE backtest_runs ADD COLUMN record_revision INTEGER "
+        "NOT NULL DEFAULT 0",
+        "CREATE INDEX idx_backtest_archive_created "
+        "ON backtest_runs ((archived_at IS NOT NULL), created_at DESC)",
+    ),
 )
 
 

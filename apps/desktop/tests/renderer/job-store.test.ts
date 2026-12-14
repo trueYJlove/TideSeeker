@@ -75,6 +75,7 @@ describe('GlobalJobStore transient request handling', () => {
 
       await vi.waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['data-sync-runs'] }));
       if (status === 'SUCCEEDED') {
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['stock-directory'] });
         expect(invalidate).toHaveBeenCalledWith({ queryKey: ['stock-bars'] });
         expect(invalidate).toHaveBeenCalledWith({ queryKey: ['stock-attribution'] });
       } else {

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { archiveError } from '../../lib/archive-error';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, ChevronRight, Copy, Play, Plus, RefreshCw, Save, Search, ShieldAlert, ShieldCheck, X } from 'lucide-react';
 import type { ApiError } from '../../../shared/ipc-contract';
@@ -115,7 +116,10 @@ export function StrategyStudioPage({
   const [operationError, setOperationError] = useState<ApiError | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [yamlOverwriteNotice, setYamlOverwriteNotice] = useState(false);
-  const [busy, setBusy] = useState<'validating' | 'saving' | 'toggling' | 'creating' | null>(null);
+  const [busy, setBusy] = useState<'validating' | 'saving' | 'toggling' | 'creating' | 'archiving' | null>(null);
+  const [showArchive, setShowArchive] = useState(false);
+  const [archiveIssue, setArchiveIssue] = useState<ApiError | null>(null);
+  const [archiveStatus, setArchiveStatus] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
   const [createMode, setCreateMode] = useState<'new' | 'copy'>('new');
   const [newId, setNewId] = useState('');
@@ -131,6 +135,12 @@ export function StrategyStudioPage({
     retry: false,
   });
   const strategyItems = strategies.data?.items ?? EMPTY_STRATEGY_ITEMS;
+  const archive = useQuery({
+    queryKey: ['strategies', 'archived'],
+    queryFn: () => requireApiData(window.tideseeker.api.listStrategies({ archived: true })),
+    enabled: ready && showArchive,
+    retry: false,
+  });
   const selectedFromList = strategyItems.find((item) => item.id === selectedId);
 
   useEffect(() => {
@@ -329,6 +339,35 @@ export function StrategyStudioPage({
     }
   };
 
+  const moveStrategy = async (item: StrategyMetadata, archived: boolean) => {
+    if (!ready || item.is_builtin || busy || hasDraft) return;
+    if (archived && !window.confirm(
+      `归档策略「${item.id}」？它将从运行列表移除，历史回测与候选快照会保留。恢复时保留原启停状态。`,
+    )) return;
+    setBusy('archiving');
+    setArchiveStatus('');
+    setArchiveIssue(null);
+    try {
+      await requireApiData(window.tideseeker.api.setStrategyArchive(item.id, {
+        archived, expected_revision: item.record_revision ?? 0, expected_content_hash: item.content_hash,
+      }));
+      await queryClient.invalidateQueries({ queryKey: ['strategies'] });
+      queryClient.removeQueries({ queryKey: ['strategy-detail', item.id], type: 'inactive' });
+      loadedDetailKeyRef.current = null;
+      setSelectedId(archived ? null : item.id);
+      setSearch('');
+      setArchiveStatus(archived ? `已归档 ${item.id}，可从“已归档”恢复。` : `已恢复 ${item.id}，保留原启停状态。`);
+    } catch (error) {
+      setArchiveIssue(archiveError(error));
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['strategies'] }),
+        queryClient.invalidateQueries({ queryKey: ['strategy-detail', item.id] }),
+      ]);
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const openCreateDialog = (copy: boolean) => {
     if ((configDirty || yamlDirty) && !navigationGuard('strategies')) return;
     const nextTemplateId = selectedId && strategyItems.some((item) => item.id === selectedId)
@@ -402,7 +441,7 @@ export function StrategyStudioPage({
   };
 
   const selectStrategy = (id: string) => {
-    if (id === selectedId) return;
+    if (id === selectedId || busy) return;
     if (hasDraft && !navigationGuard('strategies')) return;
     setSelectedId(id);
     setValidationIssues([]);
@@ -452,7 +491,7 @@ export function StrategyStudioPage({
 
       {listError && <ErrorBanner error={listError} />}
 
-      <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[232px_minmax(0,1fr)]">
+      <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[clamp(232px,15vw,20rem)_minmax(0,1fr)]">
         <aside
           className="min-w-0 rounded-2xl border border-line bg-panel p-3 shadow-card xl:sticky xl:top-4"
           aria-labelledby="strategy-list-title"
@@ -474,6 +513,25 @@ export function StrategyStudioPage({
               新建策略
             </button>
           </div>
+
+          <button className="mt-2 text-xs font-medium text-tide-ink hover:underline" type="button"
+            disabled={!ready || Boolean(busy)} aria-expanded={showArchive} onClick={() => setShowArchive((open) => !open)}>
+            {showArchive ? '收起已归档' : '查看已归档'}
+          </button>
+          {showArchive && (
+            <section aria-label="已归档策略" className="mt-2 max-h-64 space-y-2 overflow-y-auto rounded-xl bg-surface p-2 text-xs">
+              {archive.isLoading ? '正在读取…' : archive.error ? <ErrorBanner error={displayApiError(archive.error)} />
+                : !archive.data?.items.length ? '暂无已归档策略。' : archive.data.items.map((item) => (
+                  <div key={item.id} className="flex items-center justify-between gap-1.5">
+                    <span className="min-w-0 break-all">{item.id} · v{item.version}</span>
+                    <button className="button-secondary button-sm shrink-0" type="button" aria-label={`恢复策略 ${item.id}`}
+                      onClick={() => void moveStrategy(item, false)} disabled={!ready || Boolean(busy) || hasDraft}>恢复</button>
+                  </div>
+                ))}
+            </section>
+          )}
+          {archiveStatus && <p className="mt-2 break-all text-xs leading-5 text-tide-ink" role="status">{archiveStatus}</p>}
+          {archiveIssue && <ErrorBanner error={archiveIssue} onDismiss={() => setArchiveIssue(null)} />}
 
           <label className="relative mt-2.5 block">
             <span className="sr-only">搜索策略</span>
@@ -600,7 +658,7 @@ export function StrategyStudioPage({
                       className="button-primary button-sm"
                       type="button"
                       onClick={() => void saveStrategy()}
-                      disabled={!ready || isBuiltin || !hasDraft || Boolean(busy)}
+                      disabled={!ready || isBuiltin || Boolean(metadata.archived_at) || !hasDraft || Boolean(busy)}
                     >
                       <Save size={13} aria-hidden="true" />
                       保存变更
@@ -609,10 +667,17 @@ export function StrategyStudioPage({
                       className="button-secondary button-sm"
                       type="button"
                       onClick={() => void toggleStrategy()}
-                      disabled={!ready || isBuiltin || hasDraft || Boolean(busy)}
+                      disabled={!ready || isBuiltin || Boolean(metadata.archived_at) || hasDraft || Boolean(busy)}
                     >
                       {metadata.is_active ? '停用策略' : '启用策略'}
                     </button>
+                    {!isBuiltin && (
+                      <button className="button-secondary button-sm" type="button"
+                        onClick={() => void moveStrategy(metadata, true)}
+                        disabled={!ready || hasDraft || Boolean(busy) || Boolean(metadata.archived_at)}>
+                        归档策略
+                      </button>
+                    )}
                     <button
                       className="button-secondary button-sm"
                       type="button"
@@ -695,7 +760,7 @@ export function StrategyStudioPage({
                   config={configDraft}
                   factors={currentDetail.available_factors}
                   focusedRegime={focusedRegime}
-                  readOnly={isBuiltin}
+                  readOnly={isBuiltin || Boolean(metadata.archived_at) || busy === 'archiving'}
                   busy={Boolean(busy)}
                   onSelectRegime={setFocusedRegime}
                   onOpenFilters={() => void switchTab('filters')}
@@ -705,7 +770,7 @@ export function StrategyStudioPage({
                 <UniverseFilterTable
                   config={configDraft}
                   schema={currentDetail.universe_filter_schema}
-                  readOnly={isBuiltin}
+                  readOnly={isBuiltin || Boolean(metadata.archived_at) || busy === 'archiving'}
                   busy={Boolean(busy)}
                   onConfigChange={updateConfig}
                 />
@@ -738,7 +803,7 @@ export function StrategyStudioPage({
                       setOperationError(null);
                       setStatusMessage(null);
                     }}
-                    readOnly={isBuiltin}
+                    readOnly={isBuiltin || Boolean(metadata.archived_at) || busy === 'archiving'}
                     disabled={!ready || Boolean(busy)}
                   />
                 </section>

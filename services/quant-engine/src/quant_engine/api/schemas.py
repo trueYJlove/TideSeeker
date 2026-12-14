@@ -12,6 +12,15 @@ class _StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class ArchiveRequest(_StrictModel):
+    archived: bool = Field(strict=True)
+    expected_revision: int = Field(strict=True, ge=0, le=2**53 - 1)
+
+
+class StrategyArchiveRequest(ArchiveRequest):
+    expected_content_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class DataSyncRequest(_StrictModel):
     provider: Literal["baostock", "tushare_pro", "akshare"]
     start: date

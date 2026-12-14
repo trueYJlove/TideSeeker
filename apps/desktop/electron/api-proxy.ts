@@ -173,7 +173,13 @@ export function createApiProxy(
     getScreeningSnapshot: (snapshotId) => isPositiveInteger(snapshotId)
       ? apiRequest(engine, fetcher, 'GET', `/api/v1/screening/snapshots/${encodeURIComponent(snapshotId)}`)
       : Promise.resolve(invalidArgument()),
-    listStrategies: () => apiRequest(engine, fetcher, 'GET', '/api/v1/strategies'),
+    listStrategies: (query) => apiRequest(engine, fetcher, 'GET', `/api/v1/strategies${queryString(query)}`),
+    setStrategyArchive: (id, body) => isStrategyId(id)
+      ? apiRequest(engine, fetcher, 'PUT', `/api/v1/strategies/${encodeURIComponent(id)}/archive`, body)
+      : Promise.resolve(invalidArgument()),
+    setBacktestArchive: (id, body) => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id)
+      ? apiRequest(engine, fetcher, 'PUT', `/api/v1/backtests/${encodeURIComponent(id)}/archive`, body)
+      : Promise.resolve(invalidArgument()),
     startBacktest: (body) => apiRequest(engine, fetcher, 'POST', '/api/v1/backtests', body),
     listBacktests: (query) => apiRequest(engine, fetcher, 'GET', `/api/v1/backtests${queryString(query)}`),
     getBacktestDetail: (runId) => apiRequest(engine, fetcher, 'GET', `/api/v1/backtests/${encodeURIComponent(runId)}`, undefined, 60_000),
@@ -193,6 +199,7 @@ export function createApiProxy(
     updateScreeningCandidate: (snapshotId, tsCode, body) => isPositiveInteger(snapshotId) && isTsCode(tsCode)
       ? apiRequest(engine, fetcher, 'PATCH', `/api/v1/screening/snapshots/${snapshotId}/candidates/${encodeURIComponent(tsCode)}`, body)
       : Promise.resolve(invalidArgument()),
+    listStockDirectory: () => apiRequest(engine, fetcher, 'GET', '/api/v1/stocks/directory'),
     getStockBars: (tsCode, query) => isTsCode(tsCode)
       ? apiRequest(engine, fetcher, 'GET', `/api/v1/stocks/${encodeURIComponent(tsCode)}/bars${queryString(query)}`, undefined, 60_000)
       : Promise.resolve(invalidArgument()),

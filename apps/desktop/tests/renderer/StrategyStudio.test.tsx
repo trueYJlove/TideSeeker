@@ -133,6 +133,49 @@ beforeEach(() => { vi.clearAllMocks(); engineState.status = 'READY'; });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('StrategyStudio', () => {
+
+  it('keeps archive separate from activation and protects unsaved drafts and built-ins', async () => {
+    const base = makeApi();
+    const strategies = (await base.listStrategies()).data.items;
+    const disabled = strategies.find((item) => item.id === 'custom_inactive')!;
+    let archived = false;
+    const api = {
+      ...base,
+      listStrategies: vi.fn(async (filter?: { archived?: boolean }) => {
+        const items = filter?.archived
+          ? (archived ? [{ ...disabled, record_revision: 1, archived_at: '2026-01-01' }] : [])
+          : strategies.filter((item) => !archived || item.id !== disabled.id);
+        return { data: { items, total: items.length } };
+      }),
+      setStrategyArchive: vi.fn(async (_id: string, body: { archived: boolean }) => {
+        archived = body.archived;
+        return { data: { archived_at: archived ? '2026-01-01' : null, record_revision: archived ? 1 : 2 } };
+      }),
+    };
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    renderPage(api);
+    await screen.findByRole('heading', { name: metadata.id });
+    expect(screen.queryByRole('button', { name: '归档策略' })).toBeNull();
+    fireEvent.click(await screen.findByRole('button', { name: /custom_inactive/ }));
+    await screen.findByRole('heading', { name: 'custom_inactive' });
+    fireEvent.click(screen.getByRole('button', { name: '归档策略' }));
+    await screen.findByText(/已归档 custom_inactive/);
+    expect(api.setStrategyArchive).toHaveBeenCalledWith('custom_inactive', {
+      archived: true, expected_revision: 0, expected_content_hash: metadata.content_hash,
+    });
+    fireEvent.click(screen.getByRole('button', { name: '查看已归档' }));
+    fireEvent.click(await screen.findByRole('button', { name: '恢复策略 custom_inactive' }));
+    await screen.findByText(/已恢复 custom_inactive/);
+    expect(api.setStrategyArchive).toHaveBeenLastCalledWith('custom_inactive', {
+      archived: false, expected_revision: 1, expected_content_hash: metadata.content_hash,
+    });
+    await screen.findByRole('heading', { name: 'custom_inactive' });
+    expect(screen.getByRole('button', { name: '启用策略' })).toBeTruthy();
+    expect(api.updateStrategy).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('top_k bull_large'), { target: { value: '7' } });
+    expect(screen.getByRole('button', { name: '归档策略' })).toHaveProperty('disabled', true);
+  });
+
   it('shows friendly engine gating and does not query while the engine is unavailable', async () => {
     const api = makeApi();
     renderPage(api, 'STARTING');

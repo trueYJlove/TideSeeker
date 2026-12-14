@@ -6,6 +6,8 @@ import type { components } from '../../../shared/api-types';
 import type { ApiError } from '../../../shared/ipc-contract';
 import { changeTone, formatNullableNumber, formatPercent } from '../../../shared/formatters';
 import { boardLabel, regimeLabel } from '../../../shared/labels';
+import { StockPicker } from '../../components/StockPicker';
+import { STOCK_CODE, stockQuery } from '../../lib/stock-search';
 import { ErrorBanner } from '../../components/ErrorBanner';
 import { FactorContributionChart } from '../../components/FactorContributionChart';
 import { ApiRequestError, requireApiData } from '../../lib/api-client';
@@ -23,7 +25,6 @@ type AdjustMode = components['schemas']['StockBarsResponse']['adjust_mode'];
 type Period = 60 | 120 | 250;
 
 const volumeTicks = new Intl.NumberFormat('zh-CN', { notation: 'compact', maximumSignificantDigits: 3 });
-const STOCK_CODE = /^\d{6}\.(SH|SZ|BJ)$/;
 const ACTION_LABEL: Record<CandidateAction, string> = { WATCH: '关注', BOUGHT: '已买入', SKIPPED: '跳过' };
 const WEIGHT_SOURCE_LABEL: Record<string, string> = {
   SNAPSHOT: '快照权重',
@@ -145,7 +146,6 @@ export function StockDetailPage({ context, onContextChange, onReturn, onCreateJo
   const queryClient = useQueryClient();
   const [codeInput, setCodeInput] = useState(context?.tsCode ?? '');
   const [selectedCode, setSelectedCode] = useState(context?.tsCode ?? '');
-  const [codeError, setCodeError] = useState<string | null>(null);
   const [adjust, setAdjust] = useState<AdjustMode>('qfq');
   const [period, setPeriod] = useState<Period>(120);
   const [userAction, setUserAction] = useState<CandidateAction | ''>('');
@@ -157,7 +157,6 @@ export function StockDetailPage({ context, onContextChange, onReturn, onCreateJo
     if (!context?.tsCode) return;
     setCodeInput(context.tsCode);
     setSelectedCode(context.tsCode);
-    setCodeError(null);
   }, [context?.tsCode]);
 
   const validCode = STOCK_CODE.test(selectedCode);
@@ -192,16 +191,11 @@ export function StockDetailPage({ context, onContextChange, onReturn, onCreateJo
     setActionError(null);
   }, [snapshot?.snapshot_id, snapshot?.user_action, snapshot?.user_note]);
 
-  const submitSearch = (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const normalized = codeInput.trim().toUpperCase();
-    if (!STOCK_CODE.test(normalized)) {
-      setCodeError('请输入 6 位证券代码与交易所后缀，例如 600000.SH。');
-      return;
-    }
-    setCodeError(null);
-    setSelectedCode(normalized);
-    onContextChange({ tsCode: normalized, source: 'manual' });
+  const selectStock = (code: string) => {
+    setCodeInput(code);
+    if (code === selectedCode) return; // Keep the originating snapshot and date.
+    setSelectedCode(code);
+    onContextChange({ tsCode: code, source: 'manual' });
   };
 
   const chooseAppearance = (item: Appearance) => {
@@ -234,29 +228,27 @@ export function StockDetailPage({ context, onContextChange, onReturn, onCreateJo
     }
   };
 
-  const canCreateFromContext = validCode;
+  const canCreateFromContext = validCode && stockQuery(codeInput) === selectedCode;
   const markDate = context?.tradeDate ?? snapshot?.trade_date;
   const sourceLabel = context?.source === 'backtest' ? '回测成交' : context?.source === 'today' ? '今日候选' : context?.source === 'journal' ? '交易台账' : '手动查询';
 
   return (
-    <div className="mx-auto max-w-[1680px]">
+    <div>
       <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
         <div><h1 className="page-title">个股归因详情</h1><p className="mt-2 text-sm leading-6 text-muted">查看本地日线、市场状态、风险审计与可追溯的策略因子贡献。</p></div>
         {context?.returnTo && <button className="button-secondary" type="button" onClick={onReturn}><ArrowLeft size={15} aria-hidden="true" />返回来源页</button>}
       </div>
 
       <section className="mb-5 rounded-2xl border border-line bg-panel p-4 shadow-card">
-        <form className="flex flex-wrap items-end gap-3" onSubmit={submitSearch}>
-          <label className="field-label min-w-[220px] flex-1">证券代码<input className="field-input font-mono" aria-label="证券代码" value={codeInput} onChange={(event) => setCodeInput(event.target.value)} placeholder="例如 600000.SH" /></label>
-          <button className="button-primary" type="submit" disabled={!ready}><Search size={15} aria-hidden="true" />查询个股</button>
+        <div className="flex flex-wrap items-end gap-3">
+          <StockPicker mode="detail" value={codeInput} onChange={setCodeInput} onSelect={selectStock} disabled={!ready} />
           <button className="button-secondary" type="button" onClick={() => { if (canCreateFromContext) onCreateJournalDraft({ tsCode: selectedCode, ...(context?.snapshotId !== undefined ? { snapshotId: context.snapshotId } : {}), ...(markDate ? { signalDate: markDate } : {}) }); }} disabled={!ready || !canCreateFromContext}><Plus size={15} aria-hidden="true" />记一笔交易</button>
-        </form>
-        {codeError && <p className="mt-2 text-xs text-rise" role="alert">{codeError}</p>}
+        </div>
         {context && selectedCode && <p className="mt-2 text-xs text-muted">来源：{sourceLabel}{markDate ? ` · 信号日 ${markDate}` : ''}</p>}
       </section>
 
       {displayError && <div className="mb-5"><ErrorBanner error={displayError instanceof ApiRequestError ? displayError.apiError : null} /></div>}
-      {!selectedCode && <div className="mb-5 flex min-h-48 flex-col items-center justify-center rounded-2xl border border-dashed border-line bg-panel px-6 text-center" role="status"><div className="flex size-12 items-center justify-center rounded-2xl bg-tide-soft text-tide"><Search size={21} aria-hidden="true" /></div><h2 className="mt-3 text-sm font-semibold">输入证券代码开始查看</h2><p className="mt-1 max-w-md text-xs leading-5 text-muted">请输入沪深京 A 股代码。行情与归因数据只从本地工作区读取。</p></div>}
+      {!selectedCode && <div className="mb-5 flex min-h-48 flex-col items-center justify-center rounded-2xl border border-dashed border-line bg-panel px-6 text-center" role="status"><div className="flex size-12 items-center justify-center rounded-2xl bg-tide-soft text-tide"><Search size={21} aria-hidden="true" /></div><h2 className="mt-3 text-sm font-semibold">搜索个股开始查看</h2><p className="mt-1 max-w-md text-xs leading-5 text-muted">输入代码、名称或拼音，例如 600000、浦发、pfyh。仅查询本地沪深京 A 股。</p></div>}
 
       {selectedCode && (
         <>
@@ -282,8 +274,8 @@ export function StockDetailPage({ context, onContextChange, onReturn, onCreateJo
             </div>
             <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-xs text-muted"><span className="flex items-center gap-1.5"><i className="size-2 rounded-full bg-rose-600" aria-hidden="true" />上涨</span><span className="flex items-center gap-1.5"><i className="size-2 rounded-full bg-emerald-700" aria-hidden="true" />下跌</span><span className="flex items-center gap-1.5"><i className="size-2 rounded-full bg-muted" aria-hidden="true" />停牌日</span><span className="flex items-center gap-1.5"><i className="h-2 w-5 rounded-sm bg-amber-200" aria-hidden="true" />五态背景</span></div>
             {barsQuery.isLoading && ready && <div className="mt-3 text-xs text-muted" role="status">读取日线行情…</div>}
-            <div className="relative mt-2 min-h-[360px]">
-              <div className={`h-[360px] w-full ${bars.length === 0 ? 'invisible' : ''}`} ref={chart.chartRef} role="img" aria-label={`${selectedCode} 日线 K 线、成交量与五态图`} />
+            <div className="relative mt-2">
+              <div className={`workspace-chart w-full ${bars.length === 0 ? 'invisible' : ''}`} ref={chart.chartRef} role="img" aria-label={`${selectedCode} 日线 K 线、成交量与五态图`} />
               {!barsQuery.isLoading && bars.length === 0 && <div className="absolute inset-0 flex flex-col items-center justify-center rounded-xl border border-dashed border-line bg-surface px-5 text-center" role="status"><CalendarDays size={20} className="text-muted" aria-hidden="true" /><h3 className="mt-2 text-sm font-semibold">暂无本地行情</h3><p className="mt-1 text-xs text-muted">可在数据中心发起增量同步后返回查看。</p></div>}
             </div>
             {adjust === 'none' && <p className="mt-1 text-xs text-muted">不复权模式会叠加本地成交记录价格与最新涨跌停参考线。</p>}

@@ -212,9 +212,18 @@ class ScreeningSnapshotResponse(ScreeningSnapshotSummary):
     candidates: list[ScreeningSnapshotCandidate]
 
 
+class ArchiveResponse(ResponseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    archived_at: str | None
+    record_revision: int
+
+
 class StrategyMetadata(ResponseModel):
     model_config = ConfigDict(extra="forbid")
 
+    archived_at: str | None = None
+    record_revision: int | None = None
     id: str
     version: str
     is_builtin: bool
@@ -229,6 +238,8 @@ class StrategiesResponse(ResponseModel):
 
 
 class BacktestRunSummary(ResponseModel):
+    archived_at: str | None = None
+    record_revision: int | None = None
     run_id: str
     strategy_id: str | None
     strategy_version: str | None
@@ -456,6 +467,16 @@ class CandidateUpdateResponse(StrictResponseModel):
     risk_tags: list[str]
     user_action: Literal["WATCH", "BOUGHT", "SKIPPED"] | None
     user_note: str | None
+
+
+class StockDirectoryItem(StrictResponseModel):
+    ts_code: str
+    name: str
+    is_delisted: bool
+
+
+class StockDirectoryResponse(StrictResponseModel):
+    items: list[StockDirectoryItem]
 
 
 class StockBarItem(StrictResponseModel):
