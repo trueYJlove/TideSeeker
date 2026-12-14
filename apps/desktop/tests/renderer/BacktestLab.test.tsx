@@ -191,6 +191,18 @@ describe('BacktestLab chart diagnostics', () => {
     expect((singleChart.yAxis?.[0]?.max ?? 0) > (singleChart.yAxis?.[0]?.min ?? 0)).toBe(true);
   });
 
+  it('keeps small drawdowns distinct from zero and skips padded endpoints', () => {
+    const option = buildNavChartOption([
+      navItem('2025-02-03', 'BULL_SMALL', 1, null),
+      { ...navItem('2025-02-04', 'BULL_SMALL', 0.99985, null), drawdown: -0.00015 },
+    ]);
+    const { yAxis } = option as { yAxis: Array<{ axisLabel: { formatter: (v: number) => string } }> };
+    expect(yAxis[0]?.axisLabel).toMatchObject({ showMinLabel: false, showMaxLabel: false });
+    expect(yAxis[0]?.axisLabel.formatter(0.99985)).toBe('0.99985');
+    expect(yAxis[1]?.axisLabel.formatter(-0.00015)).toBe('-0.015%');
+    expect(yAxis[1]?.axisLabel.formatter(0)).toBe('0%');
+  });
+
   it('escapes dynamic chart tooltip text', () => {
     const option = buildNavChartOption([
       { ...navItem('<img src=x>', '<script>alert(1)</script>', 1, 1), signal_date: '<b>signal</b>' },
@@ -265,7 +277,12 @@ describe('BacktestLab workflow', () => {
         && option.series?.[0]?.data?.[1] === 1.01)).toBe(true);
     });
 
-    fireEvent.click(screen.getByRole('button', { name: '中证全指' }));
+    const nav = screen.getByRole('region', { name: '策略净值、基准与市场状态' });
+    const costs = screen.getByRole('region', { name: '交易摩擦与约束' });
+    expect(nav.compareDocumentPosition(costs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(nav).getByRole('button', { name: '沪深 300', pressed: true })).toBeTruthy();
+    fireEvent.click(within(nav).getByRole('button', { name: '中证全指', pressed: false }));
+    expect(within(nav).getByRole('button', { name: '中证全指', pressed: true })).toBeTruthy();
     await waitFor(() => expect(api.getBacktestNav).toHaveBeenCalledWith('run-001', {
       benchmark: '000985.CSI', downsample: 1000,
     }));
@@ -302,6 +319,34 @@ describe('BacktestLab workflow', () => {
     renderPage(api);
     expect(await screen.findByText('本地回测产物目录已缺失')).toBeTruthy();
     expect(screen.getByRole('button', { name: '返回历史运行' })).toBeTruthy();
+  });
+
+  it('uses the run version even after the strategy is edited', async () => {
+    const api = defaultApi();
+    api.listStrategies.mockResolvedValue({ data: { items: [
+      { id: 'a_share_regime_v1', version: '2', is_builtin: true, is_active: true, content_hash: 'new' },
+    ], total: 1 } });
+    renderPage(api);
+    expect(await screen.findByRole('heading', { name: 'a_share_regime_v1 · 1' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /a_share_regime_v1 · 1/ })).toBeTruthy();
+  });
+
+  it('does not merge identically numbered quantiles or take the first IC across segments', async () => {
+    const api = defaultApi();
+    api.getBacktestQuantiles.mockImplementation(async () => ({ data: { total: 2, items: [
+      { ...quantile('YEAR', '2023'), rank_ic: 0.1234 },
+      { ...quantile('YEAR', '2024'), rank_ic: 0.4321 },
+    ] } }));
+    renderPage(api);
+    fireEvent.change(await screen.findByLabelText('分层范围'), { target: { value: 'YEAR' } });
+    const panel = within(await screen.findByRole('region', { name: '分层统计与风格分拆' }));
+    await panel.findByRole('option', { name: '2024' });
+    expect(panel.queryByText('0.1234')).toBeNull();
+    expect(panel.queryByRole('img')).toBeNull();
+    fireEvent.change(panel.getByLabelText('分层区段'), { target: { value: '2024' } });
+    expect(panel.getByText('0.4321')).toBeTruthy();
+    expect(panel.getAllByText('Q1')).toHaveLength(1);
+    expect(panel.getByRole('img')).toBeTruthy();
   });
 
   it('derives quantile segments from the response and resets them after scope changes', async () => {

@@ -21,7 +21,6 @@ from quant_engine.api.strategy_service import load_strategy, validate_strategy_i
 from quant_engine.data.store import ParquetStore
 from quant_engine.db.repositories import WorkspaceRepository
 from quant_engine.factors.registry import FactorRegistry
-from quant_engine.regime.classifier import MarketRegime
 from quant_engine.strategy.router import StrategyRouter
 from quant_engine.strategy.schema import StrategyConfig
 
@@ -64,12 +63,8 @@ def _screen(
         status = "no_regime"
         snapshot_id = None
     else:
-        status = (
-            "cash_only"
-            if decision.effective_regime == MarketRegime.BEAR_RISK_OFF
-            or decision.sub_strategy.top_k == 0
-            else "ok"
-        )
+        # Custom strategies may map any regime to an active or cash branch.
+        status = "cash_only" if decision.sub_strategy.top_k == 0 else "ok"
         snapshot_id = repository.save_screen(
             day, strategy, content, result, is_builtin=builtin
         )

@@ -51,7 +51,7 @@ export function FactorContributionChart({ items }: { items: Contribution[] }) {
       type: 'value',
       min: -maxMagnitude * 1.1,
       max: maxMagnitude * 1.1,
-      axisLabel: { color: palette.axisLabel },
+      axisLabel: { color: palette.axisLabel, hideOverlap: true, showMinLabel: false, showMaxLabel: false },
       splitLine: { lineStyle: { color: palette.splitLine } },
     },
     yAxis: {
@@ -78,6 +78,7 @@ export function FactorContributionChart({ items }: { items: Contribution[] }) {
       markLine: {
         silent: true,
         symbol: 'none',
+        label: { show: false },
         lineStyle: { color: palette.zeroLine, type: 'dashed' },
         data: [{ xAxis: 0 }],
       },

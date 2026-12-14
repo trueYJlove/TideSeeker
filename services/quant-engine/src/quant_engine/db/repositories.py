@@ -421,11 +421,10 @@ class WorkspaceRepository:
                 ).fetchone()[0]
             )
             rows = db.execute(
-                f"""SELECT b.id AS run_id, b.strategy_id, s.version AS strategy_version,
-                b.start_date, b.end_date, b.summary_metrics_json, b.pit_mode,
-                b.has_delisted_data, b.created_at FROM backtest_runs b
-                LEFT JOIN strategies s ON s.id=b.strategy_id{where}
-                ORDER BY b.created_at DESC, b.rowid DESC LIMIT ? OFFSET ?""",
+                f"""SELECT id AS run_id, strategy_id, start_date, end_date,
+                summary_metrics_json, pit_mode, has_delisted_data, created_at
+                FROM backtest_runs{where}
+                ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?""",
                 [*parameters, limit, offset],
             )
             items = []
@@ -440,8 +439,8 @@ class WorkspaceRepository:
                     {
                         "run_id": row["run_id"],
                         "strategy_id": row["strategy_id"],
-                        "strategy_version": row["strategy_version"]
-                        or metrics.get("strategy_version"),
+                        # Never infer a historical version from the live strategy.
+                        "strategy_version": metrics.get("strategy_version"),
                         "start_date": row["start_date"],
                         "end_date": row["end_date"],
                         "total_return": metrics.get("total_return"),

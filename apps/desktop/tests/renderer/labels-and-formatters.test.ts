@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatPercent, formatRatePercent } from '../../src/shared/formatters';
+import { formatNullableNumber, formatPercent, formatRatePercent } from '../../src/shared/formatters';
 import {
   blockedReasonLabel,
   boardLabel,
@@ -9,6 +9,13 @@ import {
 } from '../../src/shared/labels';
 
 describe('formatters and localized labels', () => {
+  it('normalizes exact negative zero in fees and rates without hiding real negative values', () => {
+    expect(formatNullableNumber(-0)).toBe('0');
+    expect(formatRatePercent(-0)).toBe('0%');
+    expect(formatPercent(-0)).toBe('0%');
+    expect(formatNullableNumber(-0.01)).toBe('-0.01');
+  });
+
   it('formats unsigned rates without a leading plus sign while keeping signed returns signed', () => {
     expect(formatRatePercent(0.0325)).toBe('3.25%');
     expect(formatRatePercent(5.8334)).toBe('583.34%');

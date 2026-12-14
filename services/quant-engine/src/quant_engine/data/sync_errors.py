@@ -30,6 +30,16 @@ class MarketValidationError(ValueError):
         self.code = code
 
 
+class DisclosureTimelineError(MarketValidationError):
+    public_message = (
+        "Invalid disclosure timeline. Check the source dates and rebuild "
+        "financial data from verified disclosures."
+    )
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(ValidationCode.DISCLOSURE, detail)
+
+
 def sync_failure(stage: Literal["plan", "fetch", "publish"], error: Exception) -> str:
     if isinstance(error, MarketValidationError):
         code = error.code.value

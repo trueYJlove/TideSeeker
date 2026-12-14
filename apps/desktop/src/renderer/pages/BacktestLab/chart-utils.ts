@@ -1,6 +1,6 @@
 import type { EChartsOption } from 'echarts';
 import type { components } from '../../../shared/api-types';
-import { formatNullableNumber, formatPercent } from '../../../shared/formatters';
+import { formatNullableNumber, formatRatePercent } from '../../../shared/formatters';
 import { buildRegimeSegments, escapeHtml, getChartPalette } from '../../lib/chart-theme';
 import type { RegimeSegment, RegimeName } from '../../lib/chart-theme';
 import type { ResolvedTheme } from '../../lib/theme';
@@ -41,7 +41,7 @@ function regimeAreaData(segments: RegimeSegment[], regimeColors: Record<RegimeNa
 }
 
 function value(value: number | null | undefined, asPercent = false): string {
-  return asPercent ? formatPercent(value) : formatNullableNumber(value);
+  return asPercent ? formatRatePercent(value, 6) : formatNullableNumber(value, 6);
 }
 
 export function buildNavChartOption(items: NavPoint[], theme: ResolvedTheme = 'light'): EChartsOption {
@@ -54,12 +54,15 @@ export function buildNavChartOption(items: NavPoint[], theme: ResolvedTheme = 'l
   const drawdownBounds = paddedBounds(drawdownValues, -0.05, 0.01);
   const areas = regimeAreaData(buildRegimeSegments(items), palette.regimeColors);
 
+  // The extrema are padded, not data points. Label only the readable interior ticks.
+  const tickLabel = { color: palette.axisLabel, hideOverlap: true, showMinLabel: false, showMaxLabel: false };
+
   return {
     animation: false,
     color: [palette.accent, palette.benchmark, palette.fall],
     grid: [
-      { left: 58, right: 24, top: 28, height: '48%' },
-      { left: 58, right: 24, top: '69%', bottom: 35 },
+      { left: 80, right: 38, top: 28, height: '48%' },
+      { left: 80, right: 38, top: '69%', bottom: 35 },
     ],
     axisPointer: { link: [{ xAxisIndex: [0, 1] }] },
     tooltip: {
@@ -93,8 +96,8 @@ export function buildNavChartOption(items: NavPoint[], theme: ResolvedTheme = 'l
       { type: 'category', gridIndex: 1, data: dates, boundaryGap: false, axisLabel: { color: palette.axisLabel, hideOverlap: true }, axisLine: { lineStyle: { color: palette.axisLine } } },
     ],
     yAxis: [
-      { type: 'value', gridIndex: 0, min: navBounds[0], max: navBounds[1], scale: true, axisLabel: { color: palette.axisLabel }, splitLine: { lineStyle: { color: palette.splitLine } } },
-      { type: 'value', gridIndex: 1, min: drawdownBounds[0], max: Math.max(drawdownBounds[1], 0), scale: true, axisLabel: { color: palette.axisLabel, formatter: (v: number) => `${formatNullableNumber(v * 100, 1)}%` }, splitLine: { lineStyle: { color: palette.splitLine } } },
+      { type: 'value', gridIndex: 0, min: navBounds[0], max: navBounds[1], scale: true, axisLabel: { ...tickLabel, formatter: (v: number) => value(v) }, splitLine: { lineStyle: { color: palette.splitLine } } },
+      { type: 'value', gridIndex: 1, min: drawdownBounds[0], max: Math.max(drawdownBounds[1], 0), scale: true, splitNumber: 3, axisLabel: { ...tickLabel, formatter: (v: number) => value(v, true) }, splitLine: { lineStyle: { color: palette.splitLine } } },
     ],
     series: [
       {

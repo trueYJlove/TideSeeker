@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from quant_engine.data.generations import GenerationBusyError
+from quant_engine.data.sync_errors import DisclosureTimelineError
 
 
 class ApiError(Exception):
@@ -99,6 +100,15 @@ def install_error_handlers(app: FastAPI) -> None:
         }.get(status_code, "INVALID_ARGUMENT")
         message = "Resource not found" if status_code == 404 else "Request not allowed"
         return StrictJSONResponse(error_body(code, message), status_code=status_code)
+
+    @app.exception_handler(DisclosureTimelineError)
+    async def disclosure_error_handler(
+        _: Request, error: DisclosureTimelineError
+    ) -> StrictJSONResponse:
+        return StrictJSONResponse(
+            error_body("CONFLICT", error.public_message, {"reason": error.code.value}),
+            status_code=409,
+        )
 
     @app.exception_handler(GenerationBusyError)
     async def generation_busy_handler(

@@ -7,7 +7,11 @@ from datetime import date
 import polars as pl
 
 from quant_engine.data.base import Row, Value, as_date, number, required_date
-from quant_engine.data.sync_errors import MarketValidationError, ValidationCode
+from quant_engine.data.sync_errors import (
+    DisclosureTimelineError,
+    MarketValidationError,
+    ValidationCode,
+)
 
 _QUARTER_ENDS = ((3, 31), (6, 30), (9, 30), (12, 31))
 _REPORT_TYPES = ("Q1", "H1", "Q3", "FY")
@@ -22,6 +26,17 @@ def _announcement_day(period: date, announcement: date | None) -> date:
         return announcement
     deadline = {3: (5, 1), 6: (9, 1), 9: (11, 1), 12: (5, 1)}[period.month]
     return date(period.year + int(period.month == 12), *deadline)
+
+
+def _validate_timeline(
+    period: date, announcement: date | None, effective: date
+) -> None:
+    # Imported and legacy reports must obey the same chronology as new disclosures.
+    announced = _announcement_day(period, announcement)
+    if announced < period:
+        raise DisclosureTimelineError("Announcement precedes the report period")
+    if effective <= announced:
+        raise DisclosureTimelineError("The effective date must follow announcement")
 
 
 def effective_date(
@@ -108,6 +123,7 @@ def build_financial_pit(
     def add(row: Row) -> None:
         period = required_date(row["report_period"])
         ann = as_date(row.get("ann_date"))
+        _validate_timeline(period, ann, required_date(row["effective_date"]))
         seq = row.get("revision_seq")
         if seq is not None and (type(seq) is not int or seq < 0):
             raise ValueError("Financial revision_seq must be a nonnegative integer")
@@ -219,6 +235,7 @@ def join_financial_asof(daily: pl.DataFrame, financial: pl.DataFrame) -> pl.Data
         order.append("revision_seq")
     for raw in financial.sort(order).iter_rows(named=True):
         code, day, period = raw["ts_code"], raw["effective_date"], raw["report_period"]
+        _validate_timeline(period, raw["ann_date"], day)
         if code != symbol:
             versions.clear()
             symbol = code

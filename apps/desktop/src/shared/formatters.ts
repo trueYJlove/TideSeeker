@@ -1,6 +1,6 @@
 export function formatNullableNumber(value: number | null | undefined, digits = 2): string {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
-  return new Intl.NumberFormat('zh-CN', { maximumFractionDigits: digits }).format(value);
+  return new Intl.NumberFormat('zh-CN', { maximumFractionDigits: digits }).format(Object.is(value, -0) ? 0 : value);
 }
 
 export function formatPercent(value: number | null | undefined, digits = 2): string {

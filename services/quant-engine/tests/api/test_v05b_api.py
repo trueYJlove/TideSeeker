@@ -854,3 +854,48 @@ def test_activation_does_not_overwrite_a_newer_yaml(
         assert actual["metadata"] == toggled.json()["metadata"]
         assert actual["metadata"]["is_active"] is False
         assert yaml.safe_load(actual["yaml_content"])["version"] == "2.0"
+
+
+def test_cash_only_is_decided_by_the_selected_branch_not_the_regime(
+    workspace: Path, daily_bars: pl.DataFrame
+) -> None:
+    config = initialize_workspace()
+    store = ParquetStore(config.data_dir)
+    signal = date(2025, 6, 3)
+    bars = pl.concat(
+        [
+            daily_bars.head(1).with_columns(
+                trade_date=pl.lit(signal - timedelta(days=i))
+            )
+            for i in range(6)
+        ]
+    )
+    store.write("daily_bars", bars, year=2025)
+    strategy = yaml.safe_load(_strategy_yaml("custom_routes"))
+    strategy["routes"] = dict.fromkeys(strategy["routes"], "cash")
+    strategy["routes"]["BEAR_RISK_OFF"] = "score"
+    strategy["sub_strategies"] = {
+        "cash": {"top_k": 0},
+        "score": {"top_k": 1, "factors": [{"id": "ret_5d", "weight": 1.0}]},
+    }
+    with TestClient(
+        create_app(8766, "routes-test", config),
+        base_url="http://127.0.0.1:8766",
+        headers={"X-Session-Token": "routes-test"},
+    ) as client:
+        create = client.post(
+            "/api/v1/strategies",
+            json={"id": "custom_routes", "yaml_content": yaml.safe_dump(strategy)},
+        )
+        assert create.status_code == 201, create.text
+        for regime, expected, count in (
+            ("BEAR_RISK_OFF", "ok", 1),
+            ("OSC_SMALL", "cash_only", 0),
+        ):
+            response = client.post(
+                "/api/v1/screening/run",
+                json={"strategy_id": "custom_routes", "manual_override": regime},
+            )
+            assert response.status_code == 200, response.text
+            assert len(response.json()["candidates"]) == count
+            assert response.json()["status"] == expected

@@ -96,6 +96,18 @@ describe('StockDetail', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it('anchors volume bars to zero with compact ticks and keeps the full value in the tooltip', async () => {
+    renderPage(defaultApi({ bars: [bar({ volume: 1_500_000 })] }));
+    await waitFor(() => expect(stockOption()).toBeTruthy());
+    const chart = stockOption() as {
+      yAxis: Array<{ axisLabel: { formatter: (value: number) => string } }>;
+      tooltip: { formatter: (input: unknown) => string };
+    };
+    expect(chart.yAxis[1]).toMatchObject({ min: 0, axisLabel: { hideOverlap: true } });
+    expect(chart.yAxis[1]?.axisLabel.formatter(1_500_000)).toBe('150万');
+    expect(chart.tooltip.formatter([{ dataIndex: 0 }])).toContain('成交量 1,500,000');
+  });
+
   it('renders suspended bars as gaps, supports adjustment modes, and only overlays execution references in raw mode', async () => {
     const api = defaultApi({ bars: [bar({ trade_date: '<img src=x>', confirmed_regime: '<script>bad</script>', is_suspended: true, open: null, high: null, low: null, close: null, volume: null }), bar()] });
     renderPage(api);
