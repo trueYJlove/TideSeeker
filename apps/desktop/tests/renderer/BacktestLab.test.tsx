@@ -661,7 +661,7 @@ describe('BacktestLab delayed responses', () => {
     expect(nav.getAllByText('中证全指')).toHaveLength(2);
     expect(chartMocks.chart.setOption).toHaveBeenCalledWith(
       expect.objectContaining({ animation: false, series: expect.arrayContaining([
-        expect.objectContaining({ id: 'benchmark-nav', data: [0.98, 1.02] }),
+        expect.objectContaining({ id: 'benchmark-nav:run-001', data: [0.98, 1.02] }),
       ]) }), { notMerge: true, lazyUpdate: false });
   });
 
@@ -710,7 +710,7 @@ describe('BacktestLab delayed responses', () => {
     expect(report.contains(chart)).toBe(true);
     expect(chartMocks.chart.clear).not.toHaveBeenCalled();
     expect(chartMocks.chart.setOption).toHaveBeenCalledWith(
-      expect.objectContaining({ animation: false, series: expect.arrayContaining([expect.objectContaining({ data: [1, 0.92] })]) }),
+      expect.objectContaining({ animation: true, animationDurationUpdate: 0, series: expect.arrayContaining([expect.objectContaining({ data: [1, 0.92] })]) }),
       { notMerge: true, lazyUpdate: false });
   });
 
@@ -762,7 +762,7 @@ describe('BacktestLab delayed responses', () => {
     expect(within(report).queryByRole('img', { name: /策略净值、基准净值/ })).toBeNull();
   });
 
-  it.each([false, true])('uses only a short opacity transition on a fully cached switch (reduced motion: %s)', async (reduced) => {
+  it.each([false, true])('animates only changed text and curves on a fully cached switch (reduced motion: %s)', async (reduced) => {
     const api = defaultApi();
     const run = (await api.listBacktests()).data.items[0]!;
     const next = { ...run, run_id: 'run-002', strategy_id: 'cached' };
@@ -771,21 +771,36 @@ describe('BacktestLab delayed responses', () => {
     const report = screen.getByRole('region', { name: '回测诊断与可视化工作区' });
     const chart = await within(report).findByRole('img', { name: /策略净值、基准净值/ });
     const animate = vi.fn(() => ({ cancel: vi.fn() }));
-    Object.defineProperty(report, 'animate', { value: animate });
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'animate');
+    Object.defineProperty(HTMLElement.prototype, 'animate', { configurable: true, value: animate });
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: reduced && query === '(prefers-reduced-motion: reduce)' }));
     try {
-      client.setQueryData(['backtest', next.run_id, 'detail'], (await api.getBacktestDetail(next.run_id)).data);
-      client.setQueryData(['backtest', next.run_id, 'nav', '000300.SH'], (await api.getBacktestNav(next.run_id)).data);
+      const cachedDetail = (await api.getBacktestDetail(next.run_id)).data;
+      const cachedNav = (await api.getBacktestNav(next.run_id)).data;
+      client.setQueryData(['backtest', next.run_id, 'detail'], {
+        ...cachedDetail, audit: { ...cachedDetail.audit, total_return: 0.23 },
+      });
+      client.setQueryData(['backtest', next.run_id, 'nav', '000300.SH'], {
+        ...cachedNav, items: cachedNav.items.map((point, i) => i === 0 ? { ...point, nav: 1.17 } : point),
+      });
       chartMocks.chart.clear.mockClear();
       fireEvent.click(screen.getByRole('button', { name: /cached · 1/ }));
       expect(within(report).getByText(next.run_id)).toBeTruthy();
       expect(report.hasAttribute('inert')).toBe(false);
       expect(report.contains(chart)).toBe(true);
       expect(chartMocks.chart.clear).not.toHaveBeenCalled();
+      const updated = within(report).getByText('+23%');
+      expect(animate.mock.contexts).not.toContain(report);
+      expect(animate.mock.contexts).not.toContain(within(report).getByText('+42%'));
       if (reduced) expect(animate).not.toHaveBeenCalled();
-      else expect(animate).toHaveBeenCalledWith(
-        [{ opacity: 0.84 }, { opacity: 1 }], { duration: 180, easing: 'ease-out' });
+      else expect(animate.mock.contexts).toContain(updated);
+      expect(chartMocks.chart.setOption).toHaveBeenCalledWith(expect.objectContaining({
+        animation: !reduced,
+        series: expect.arrayContaining([expect.objectContaining({ id: 'strategy-nav:run-002', data: [1.17, 1.01] })]),
+      }), { notMerge: true, lazyUpdate: false });
     } finally {
+      if (original) Object.defineProperty(HTMLElement.prototype, 'animate', original);
+      else Reflect.deleteProperty(HTMLElement.prototype, 'animate');
       vi.unstubAllGlobals();
     }
   });

@@ -8,29 +8,14 @@ const previewNotice = {
 };
 
 type ReportWorkspaceProps = {
-  identity: string | null;
   mode: keyof typeof previewNotice | null;
   children: ReactNode;
 };
 
-export function ReportWorkspace({ identity, mode, children }: ReportWorkspaceProps) {
+export function ReportWorkspace({ mode, children }: ReportWorkspaceProps) {
   const notice = mode && previewNotice[mode];
   // Keep the benchmark picker usable for a quick reversal on the same run.
   const readOnly = mode !== null && mode !== 'benchmark';
-  const panel = useRef<HTMLElement>(null);
-  const previous = useRef<string | null>(null);
-
-  // Cached selections can skip the pending state completely. Animate the committed
-  // panel, never the values, and never restart on a same-report cache refresh.
-  useLayoutEffect(() => {
-    const from = previous.current;
-    previous.current = identity;
-    if (!from || !identity || from === identity || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
-    const animation = panel.current?.animate?.(
-      [{ opacity: 0.84 }, { opacity: 1 }], { duration: 180, easing: 'ease-out' },
-    );
-    return () => animation?.cancel();
-  }, [identity]);
 
   return (
     <div className="min-w-0">
@@ -42,10 +27,26 @@ export function ReportWorkspace({ identity, mode, children }: ReportWorkspacePro
           </span>
         </div>
       )}
-      <section ref={panel} aria-label="回测诊断与可视化工作区" aria-busy={mode !== null} inert={readOnly}
-        className={`min-w-0 space-y-5 ${notice ? 'motion-safe:opacity-[0.84] motion-safe:transition-opacity motion-safe:duration-150' : ''}`}>
+      <section aria-label="回测诊断与可视化工作区" aria-busy={mode !== null} inert={readOnly}
+        className="min-w-0 space-y-5">
         {children}
       </section>
     </div>
   );
+}
+
+/** Animate the replacement text only; the exact value is present from the first paint. */
+export function ReportValue({ value }: { value: string }) {
+  const node = useRef<HTMLSpanElement>(null);
+  const previous = useRef(value);
+  useLayoutEffect(() => {
+    const changed = previous.current !== value;
+    previous.current = value;
+    if (!changed || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    const animation = node.current?.animate?.(
+      [{ opacity: 0.45 }, { opacity: 1 }], { duration: 180, easing: 'ease-out' },
+    );
+    return () => animation?.cancel();
+  }, [value]);
+  return <span ref={node}>{value}</span>;
 }

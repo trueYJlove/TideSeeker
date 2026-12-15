@@ -18,7 +18,7 @@ import { STOCK_CODE, stockQuery } from '../../lib/stock-search';
 import { ErrorBanner } from '../../components/ErrorBanner';
 import { useConfirmation } from '../../components/ConfirmationDialog';
 import { detailQuery, navQuery, quantilesQuery, tradesQuery } from './report-queries';
-import { ReportWorkspace } from './ReportWorkspace';
+import { ReportValue, ReportWorkspace } from './ReportWorkspace';
 import { buildNavChartOption, chartHasFiniteNav } from './chart-utils';
 
 type BacktestRequest = components['schemas']['BacktestRequest'];
@@ -131,7 +131,7 @@ function MetricCard({ label, value, tone, prominent = false }: { label: string; 
   return (
     <div className="kpi-cell">
       <div className="text-xs font-medium text-muted">{label}</div>
-      <div className={`${prominent ? 'kpi-value' : 'mt-1.5 text-lg font-semibold tracking-tight tabular-nums'} [overflow-wrap:anywhere] ${tone ?? 'text-ink'}`}>{value}</div>
+      <div className={`${prominent ? 'kpi-value' : 'mt-1.5 text-lg font-semibold tracking-tight tabular-nums'} [overflow-wrap:anywhere] ${tone ?? 'text-ink'}`}><ReportValue value={value} /></div>
     </div>
   );
 }
@@ -618,8 +618,13 @@ export function BacktestLabPage({
     () => new Set(navItems.map((point) => point.signal_regime).filter((regime): regime is string => Boolean(regime))),
     [navItems],
   );
-  const navOption = useMemo(() => navItems.length ? buildNavChartOption(navItems, resolved) : null, [navItems, resolved]);
-  const navRef = useECharts(navOption, { synchronous: true });
+  const navOption = useMemo(() => navItems.length ? buildNavChartOption(navItems, resolved, nav?.run_id) : null, [navItems, resolved, nav?.run_id]);
+  const drawing = useMemo(() => JSON.stringify(navItems.map((point) => [
+    point.trade_date, point.signal_regime, point.nav, point.benchmark_nav, point.drawdown,
+  ])), [navItems]);
+  const navRef = useECharts(navOption, {
+    synchronous: true, ...(nav ? { reveal: { run: nav.run_id, drawing } } : {}),
+  });
   const prefetchRun = useCallback((runId: string) => {
     if (!ready) return;
     void queryClient.prefetchQuery({ ...detailQuery(runId), staleTime: 30_000 });
@@ -811,7 +816,7 @@ export function BacktestLabPage({
           </section>
         </aside>
 
-        <ReportWorkspace mode={previewMode} identity={detail && nav && usable ? `${detail.run_id}:${nav.benchmark}` : null}>
+        <ReportWorkspace mode={previewMode}>
           {currentArtifactMissing ? (
             <ArtifactMissingCard runId={selectedRunId} onBack={() => setSelectedRunId(null)} />
           ) : !selectedRunId ? (
@@ -835,7 +840,7 @@ export function BacktestLabPage({
               )}
 
               <section className="space-y-3 [overflow-wrap:anywhere]">
-                <div className="flex flex-wrap items-baseline justify-between gap-4 px-0.5"><div><div className="flex flex-wrap items-baseline gap-2.5"><h2 className="text-base font-semibold tracking-tight text-ink">{runStrategyLabel(detail)}</h2><span className="font-mono text-xs font-medium text-muted tabular-nums">{detail.run_id.slice(0, 12)}</span></div><p className="mt-0.5 text-xs text-muted tabular-nums">{formatDateRange({ start: detail.start_date, end: detail.end_date })} · {displayDateTime(detail.created_at)}</p></div><span className="inline-flex items-center gap-1.5 text-xs text-muted"><CircleHelp size={13} />指标来源于本地回测产物</span></div>
+                <div className="flex flex-wrap items-baseline justify-between gap-4 px-0.5"><div><div className="flex flex-wrap items-baseline gap-2.5"><h2 className="text-base font-semibold tracking-tight text-ink"><ReportValue value={runStrategyLabel(detail)} /></h2><span className="font-mono text-xs font-medium text-muted tabular-nums"><ReportValue value={detail.run_id.slice(0, 12)} /></span></div><p className="mt-0.5 text-xs text-muted tabular-nums"><ReportValue value={`${formatDateRange({ start: detail.start_date, end: detail.end_date })} · ${displayDateTime(detail.created_at)}`} /></p></div><span className="inline-flex items-center gap-1.5 text-xs text-muted"><CircleHelp size={13} />指标来源于本地回测产物</span></div>
                 <div className="kpi-matrix grid-cols-2 sm:grid-cols-3 lg:grid-cols-5">
                   <MetricCard prominent label="总收益" value={formatPercent(totalReturn)} tone={changeTone(totalReturn)} />
                   <MetricCard prominent label="年化收益" value={formatPercent(detail.kpis.annualized_return)} tone={changeTone(detail.kpis.annualized_return)} />
@@ -920,31 +925,31 @@ export function BacktestLabPage({
                     </div>
                     <div className="flex items-center justify-between gap-3 py-3">
                       <span className="text-muted">佣金</span>
-                      <span className="font-medium text-ink">{commission === null ? '—' : `¥${formatNullableNumber(commission, 2)}`}</span>
+                      <span className="font-medium text-ink"><ReportValue value={commission === null ? '—' : `¥${formatNullableNumber(commission, 2)}`} /></span>
                     </div>
                     <div className="flex items-center justify-between gap-3 py-3">
                       <span className="text-muted">印花税</span>
-                      <span className="font-medium text-ink">{stampDuty === null ? '—' : `¥${formatNullableNumber(stampDuty, 2)}`}</span>
+                      <span className="font-medium text-ink"><ReportValue value={stampDuty === null ? '—' : `¥${formatNullableNumber(stampDuty, 2)}`} /></span>
                     </div>
                     <div className="flex items-center justify-between gap-3 py-3">
                       <span className="text-muted">估算滑点</span>
-                      <span className="font-medium text-ink">{slippage === null ? '—' : `¥${formatNullableNumber(slippage, 2)}`}</span>
+                      <span className="font-medium text-ink"><ReportValue value={slippage === null ? '—' : `¥${formatNullableNumber(slippage, 2)}`} /></span>
                     </div>
                     <div className="flex items-center justify-between gap-3 py-3">
                       <span className="text-muted">成交笔数</span>
-                      <span className="font-medium text-ink">{formatNullableNumber(tradeCount, 0)}</span>
+                      <span className="font-medium text-ink"><ReportValue value={formatNullableNumber(tradeCount, 0)} /></span>
                     </div>
                     <div className="flex items-center justify-between gap-3 py-3">
                       <span className="text-muted">双边换手率</span>
-                      <span className="font-medium text-ink">{formatRatePercent(turnover)}</span>
+                      <span className="font-medium text-ink"><ReportValue value={formatRatePercent(turnover)} /></span>
                     </div>
                     <div className="flex items-center justify-between gap-3 py-3">
                       <span className="text-muted">有效信号日</span>
-                      <span className="font-medium text-ink">{formatNullableNumber(activeDays, 0)}</span>
+                      <span className="font-medium text-ink"><ReportValue value={formatNullableNumber(activeDays, 0)} /></span>
                     </div>
                     <div className="flex items-center justify-between gap-3 py-3">
                       <span className="text-muted">空信号日</span>
-                      <span className={`font-medium ${emptyDays !== null && emptyDays > 0 ? 'text-warning' : 'text-ink'}`}>{formatNullableNumber(emptyDays, 0)}</span>
+                      <span className={`font-medium ${emptyDays !== null && emptyDays > 0 ? 'text-warning' : 'text-ink'}`}><ReportValue value={formatNullableNumber(emptyDays, 0)} /></span>
                     </div>
                   </div>
                   {blockedEntries.length > 0 && (
