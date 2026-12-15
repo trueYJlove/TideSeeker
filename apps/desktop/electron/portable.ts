@@ -21,6 +21,13 @@ function contains(parent: string, child: string): boolean {
   return !isAbsolute(part) && part !== '..' && !part.startsWith('..' + sep);
 }
 
+/** A restore creates a fresh child of the chosen parent, not in the app tree. */
+export function guardRestoreParent(resources: string, parent: string): void {
+  if (contains(physicalPath(dirname(resources)), physicalPath(parent))) {
+    throw new PortableWorkspaceError();
+  }
+}
+
 // Never upgrade a source workspace solely because its variable was inherited.
 export function portableWorkspace(resources: string, env: NodeJS.ProcessEnv): string {
   const target = env.TIDESEEKER_BETA_USE_WORKSPACE === '1'

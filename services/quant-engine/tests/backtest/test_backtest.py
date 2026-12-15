@@ -369,7 +369,23 @@ def test_screen_and_backtest_keep_bull_route_through_prolonged_neutral_market(
     screened = StrategyRouter(strategy, registry).screen_day(store, day)
     assert screened.route and screened.route.effective_regime == MarketRegime.BULL_LARGE
     top = screened.candidates.item(0, "ts_code")
-    run = run_backtest(config, strategy, registry, day, days[-1])
+    pinned = (config.data_dir / "CURRENT").read_text(encoding="ascii")
+
+    def publish_during_scoring(_: float, stage: str, __: str) -> None:
+        if stage == "SCORING":
+            store.write("index_daily", index)
+
+    run = run_backtest(
+        config,
+        strategy,
+        registry,
+        day,
+        days[-1],
+        progress_callback=publish_during_scoring,
+    )
+    assert (config.data_dir / "CURRENT").read_text(encoding="ascii") != pinned
+    audit = json.loads((run.artifact_dir / "audit_summary.json").read_bytes())
+    assert audit["market_generation"] == pinned
     assert run.ranking.filter(pl.col("trade_date") == day).item(0, "ts_code") == top
     buys = run.validation.portfolio.trades.filter(pl.col("side") == "BUY")
     assert buys.select("signal_date", "trade_date", "ts_code").rows() == [

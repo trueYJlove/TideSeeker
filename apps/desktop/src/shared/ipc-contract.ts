@@ -33,7 +33,17 @@ export type ApiError = components['schemas']['ErrorResponse']['error'] | {
 /** Success payloads remain identical to the API body; failures retain their exact error envelope. */
 export type ApiResult<T> = { data: T } | { error: ApiError };
 
+export type WorkspaceBackupPreview = components['schemas']['WorkspaceBackupPreview'];
+export type MarketVersions = components['schemas']['MarketVersions'];
+export type MarketVersion = components['schemas']['MarketVersion'];
+export type MarketCleanup = components['schemas']['MarketCleanup'];
+
 export interface ApiMethods {
+  exportWorkspaceBackup(): Promise<ApiResult<WorkspaceBackupPreview | null>>;
+  previewWorkspaceBackup(): Promise<ApiResult<WorkspaceBackupPreview | null>>;
+  restoreWorkspaceBackup(previewToken: string): Promise<ApiResult<components['schemas']['WorkspaceRestored'] | null>>;
+  listMarketVersions(): Promise<ApiResult<MarketVersions>>;
+  cleanupMarketVersions(previewToken: string): Promise<ApiResult<MarketCleanup>>;
   getSystemHealth(): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/system/health', 'get'>>>>;
   getSystemStatus(): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/system/status', 'get'>>>>;
   getJob(jobId: PathParams<Operation<'/api/v1/jobs/{job_id}', 'get'>>['job_id']): Promise<ApiResult<JobResponse>>;

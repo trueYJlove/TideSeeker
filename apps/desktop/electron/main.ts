@@ -166,6 +166,7 @@ if (!hasSingleInstance) {
     applyContentSecurityPolicy();
     registerIpcBridge(engine, () => mainWindow, {
       setTheme: (theme) => applyWindowTheme(mainWindow, theme),
+      ...(portableWindows ? { portableResources: process.resourcesPath } : {}),
     });
     openMainWindow();
     await engine.start();

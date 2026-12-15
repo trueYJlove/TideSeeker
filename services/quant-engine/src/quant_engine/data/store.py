@@ -260,6 +260,24 @@ def _check_parquet(path: Path, table: _Table) -> None:
         raise ValueError(f"Unexpected Parquet schema in {path}")
 
 
+def _daily_bar_date_bounds(paths: list[Path]) -> tuple[date, date] | None:
+    """Find date bounds from an already validated list of daily bar files."""
+    if not paths:
+        return None
+    first, last = (
+        pl.scan_parquet(paths, hive_partitioning=False)
+        .select(
+            pl.col("trade_date").min().alias("first"),
+            pl.col("trade_date").max().alias("last"),
+        )
+        .collect()
+        .row(0)
+    )
+    if isinstance(first, date) and isinstance(last, date):
+        return first, last
+    return None
+
+
 class SnapshotReader:
     """Queries bound to the files of a single publication."""
 
@@ -350,22 +368,9 @@ class SnapshotReader:
         """Find available trading dates in this pinned publication."""
         table = _TABLES["daily_bars"]
         paths = self._store._files("daily_bars", table)
-        if not paths:
-            return None
         for path in paths:
             _check_parquet(path, table)
-        first, last = (
-            pl.scan_parquet(paths, hive_partitioning=False)
-            .select(
-                pl.col("trade_date").min().alias("first"),
-                pl.col("trade_date").max().alias("last"),
-            )
-            .collect()
-            .row(0)
-        )
-        if isinstance(first, date) and isinstance(last, date):
-            return first, last
-        return None
+        return _daily_bar_date_bounds(paths)
 
     def __call__(self, name: str, *, start: date | None = None) -> pl.DataFrame:
         lower = start or self._start if "trade_date" in _TABLES[name].schema else None

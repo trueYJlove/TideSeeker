@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { spawn as nodeSpawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams, SpawnOptions } from 'node:child_process';
-import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
@@ -14,7 +14,12 @@ import type { SpawnProcess } from '../../electron/engine-manager';
 type IpcHandler = (event: unknown, ...args: unknown[]) => unknown;
 const ipcHandlers = vi.hoisted(() => new Map<string, IpcHandler>());
 
+const pickers = vi.hoisted(() => ({
+  showOpenDialog: vi.fn(),
+  showSaveDialog: vi.fn(),
+}));
 vi.mock('electron', () => ({
+  dialog: pickers,
   ipcMain: {
     handle: (channel: string, handler: IpcHandler) => { ipcHandlers.set(channel, handler); },
     removeHandler: (channel: string) => { ipcHandlers.delete(channel); },
@@ -203,7 +208,9 @@ describe('real quant_engine.main desktop IPC E2E', () => {
         webContents: { mainFrame, send: vi.fn() },
       } as never;
       const ipcEvent = { senderFrame: mainFrame };
-      removeIpcHandlers = registerIpcBridge(manager, () => fakeWindow);
+      const resources = resolve(workspace, '程序 A', 'resources');
+      await mkdir(resources, { recursive: true });
+      removeIpcHandlers = registerIpcBridge(manager, () => fakeWindow, { portableResources: resources });
       const invokeApi = async (method: string, ...args: unknown[]): Promise<unknown> => {
         const handler = ipcHandlers.get(`api:${method}`);
         if (!handler) throw new Error(`IPC API method was not registered: ${method}`);
@@ -323,6 +330,61 @@ describe('real quant_engine.main desktop IPC E2E', () => {
       expect(await strategies(true)).toBeUndefined();
 
       const artifactDir = resolve(workspace, 'backtest_artifacts', runId);
+      // Only the native dialogs and Electron transport are simulated here.
+      // The desktop proxy, authenticated engine process and bundle IO are real.
+      const transfer = await mkdtemp(resolve(tmpdir(), 'tideseeker-transfer-'));
+      try {
+        const filePath = resolve(transfer, '本地 工作区.tidebackup');
+        pickers.showSaveDialog.mockResolvedValueOnce({ canceled: false, filePath });
+        const exported = unwrap<components['schemas']['WorkspaceBackupPreview']>(
+          await invokeApi('exportWorkspaceBackup', 'renderer-supplied-name-ignored'),
+        );
+        expect(existsSync(filePath)).toBe(true);
+        expect(exported.backtests).toBe(1);
+        expect(exported.file_name).toBe('本地 工作区.tidebackup');
+        expect(JSON.stringify(exported)).not.toContain(transfer);
+        expect(await invokeApi('restoreWorkspaceBackup', exported.preview_token)).toMatchObject({
+          error: { code: 'INVALID_ARGUMENT' },
+        });
+        expect(pickers.showOpenDialog).not.toHaveBeenCalled();
+        pickers.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [filePath] });
+        const preview = unwrap<components['schemas']['WorkspaceBackupPreview']>(
+          await invokeApi('previewWorkspaceBackup'),
+        );
+        expect(preview).toEqual(exported);
+        pickers.showOpenDialog.mockResolvedValueOnce({ canceled: true, filePaths: [] });
+        expect(await invokeApi('previewWorkspaceBackup')).toEqual({ data: null });
+        expect(await invokeApi('restoreWorkspaceBackup', preview.preview_token)).toMatchObject({
+          error: { code: 'INVALID_ARGUMENT' },
+        });
+        pickers.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [filePath] });
+        expect(unwrap(await invokeApi('previewWorkspaceBackup'))).toEqual(preview);
+        pickers.showOpenDialog.mockResolvedValueOnce({ canceled: true, filePaths: [] });
+        expect(await invokeApi('restoreWorkspaceBackup', preview.preview_token)).toEqual({ data: null });
+        pickers.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [resources] });
+        expect(await invokeApi('restoreWorkspaceBackup', preview.preview_token)).toMatchObject({
+          error: { code: 'INVALID_ARGUMENT', message: '请选择安装目录以外的位置。' },
+        });
+        // Rejection happened in main: the engine was not asked to restore here.
+        expect(await readdir(resources)).toEqual([]);
+        pickers.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [transfer] });
+        const result = unwrap<components['schemas']['WorkspaceRestored']>(
+          await invokeApi('restoreWorkspaceBackup', preview.preview_token),
+        );
+        expect(existsSync(resolve(transfer, result.folder_name, 'workspace.db'))).toBe(true);
+        expect(existsSync(resolve(transfer, result.folder_name, 'backtest_artifacts', runId, 'trades.parquet'))).toBe(true);
+        expect(await invokeApi('restoreWorkspaceBackup', preview.preview_token)).toMatchObject({
+          error: { code: 'INVALID_ARGUMENT' },
+        });
+        expect(unwrap<components['schemas']['DataCoverageResponse']>(await invokeApi('getDataCoverage'))).toEqual(coverage);
+        const versions = unwrap<components['schemas']['MarketVersions']>(await invokeApi('listMarketVersions'));
+        expect(versions.versions.some((item) => item.protection === 'current')).toBe(true);
+        expect(await invokeApi('cleanupMarketVersions', 'unapproved')).toMatchObject({
+          error: { code: 'INVALID_ARGUMENT' },
+        });
+      } finally {
+        await rm(transfer, { recursive: true, force: true });
+      }
       const movedArtifact = `${artifactDir}.temporarily-missing`;
       await rename(artifactDir, movedArtifact);
       const missingArtifact = await invokeApi('getBacktestDetail', runId) as { error?: { code?: string } };

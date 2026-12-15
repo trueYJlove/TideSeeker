@@ -36,6 +36,7 @@ function exportOpenApi() {
 
 function assertConcreteResponses(document) {
   const expectedOperations = [
+    'listMarketVersions', 'cleanupMarketVersions', 'exportWorkspaceBackup', 'previewWorkspaceBackup', 'restoreWorkspaceBackup',
     'getSystemHealth', 'getSystemStatus', 'getJob', 'cancelJob', 'getDataCoverage',
     'startDataSync', 'getLatestRegime', 'runScreening', 'listScreeningSnapshots',
     'setStrategyArchive', 'setBacktestArchive', 'deleteStrategy', 'deleteBacktest', 'deleteDataSyncRun',
@@ -47,6 +48,7 @@ function assertConcreteResponses(document) {
     'createStrategy', 'updateStrategy',
   ];
   const closedOperations = new Set([
+    'listMarketVersions', 'cleanupMarketVersions', 'exportWorkspaceBackup', 'previewWorkspaceBackup', 'restoreWorkspaceBackup',
     'setStrategyArchive', 'setBacktestArchive', 'deleteStrategy', 'deleteBacktest', 'deleteDataSyncRun',
     'listDataSyncRuns', 'getDataSyncRun', 'listJournalTrades', 'createJournalTrade',
     'updateJournalTrade', 'deleteJournalTrade', 'updateScreeningCandidate',

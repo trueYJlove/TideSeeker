@@ -269,6 +269,7 @@ def _publish(
     pit_mode: str | None,
     has_delisted_data: bool,
     daily_quote_coverage: dict[str, str | int],
+    market_generation: str,
     cancel_event: threading.Event | None = None,
     progress_callback: ProgressCallback | None = None,
 ) -> tuple[str, Path]:
@@ -304,6 +305,7 @@ def _publish(
                     "pit_mode": pit_mode,
                     "has_delisted_data": has_delisted_data,
                     "daily_quote_coverage": daily_quote_coverage,
+                    "market_generation": market_generation,
                     **result.portfolio.audit,
                 },
                 file,
@@ -381,6 +383,8 @@ def run_backtest(
     needs_pit = any(item.requires_fundamental for item in metadata)
     store = ParquetStore(config.data_dir)
     with store.read_snapshot() as read:
+        # CURRENT can change during scoring. Record only the pinned input.
+        market_generation = read.directory.name if read.immutable else "flat"
         regimes = snapshot_market_regime(read)
         # Factor preparation and quote indexing sort their own narrow panels.
         # Avoid a third sort of the full-width data across yearly partitions.
@@ -475,6 +479,7 @@ def run_backtest(
         pit_mode,
         has_delisted_data,
         coverage,
+        market_generation,
         cancel_event,
         progress_callback,
     )

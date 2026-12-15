@@ -137,6 +137,18 @@ describe('JournalDataCenter', () => {
     expect(api.listJournalTrades).toHaveBeenLastCalledWith({ limit: 100, offset: 0, status: 'OPEN' });
   });
 
+  it('only offers workspace tools in the local data center, without loading snapshots on entry', async () => {
+    const api = { ...defaultApi(), listMarketVersions: vi.fn() };
+    const view = renderPage(api);
+    await screen.findByText('还没有符合条件的交易记录');
+    expect(screen.queryByRole('button', { name: '备份与恢复' })).toBeNull();
+    view.unmount();
+    renderPage(api, { activeTab: 'data' });
+    expect(await screen.findByRole('button', { name: '行情快照' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '备份与恢复' })).toBeTruthy();
+    expect(api.listMarketVersions).not.toHaveBeenCalled();
+  });
+
   it('does not add overlapping calendar sessions or count empty indices as loaded', async () => {
     const api = defaultApi();
     const series = { start: '2025-01-02', end: '2025-01-03', covered_sessions: 2, coverage_pct: 100 };

@@ -136,6 +136,22 @@ def prune_generations(
         raise ValueError("Keep two or more previous generations and at least one day")
     if not data_dir.is_dir() or _linked(data_dir.lstat()):
         raise ValueError("An existing workspace data directory is required")
+    # The data-only CLI predates workspace provenance. Never bypass a
+    # workspace's backtest/sync pins by falling back to that policy.
+    evidence = (
+        data_dir.parent / "workspace.db",
+        data_dir.parent / "backtest_artifacts",
+    )
+    if any(path.exists() or path.is_symlink() for path in evidence):
+        from quant_engine.config import WorkspaceConfig
+        from quant_engine.data.market_versions import prune_workspace
+
+        return prune_workspace(
+            WorkspaceConfig(data_dir.parent, {}, None),
+            apply=apply,
+            keep=keep,
+            min_age_days=min_age_days,
+        )
     root = data_dir.resolve()
     inactive: dict[str, object] = {
         "active": None,

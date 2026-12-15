@@ -1,5 +1,7 @@
-import type { ApiError, ApiMethods, ApiResult } from '../src/shared/ipc-contract';
+import type { ApiError, ApiMethods, ApiResult, WorkspaceBackupPreview } from '../src/shared/ipc-contract';
+import type { WorkspacePicker } from './workspace-picker';
 import { EngineManager } from './engine-manager';
+import { PortableWorkspaceError } from './portable';
 
 type Fetcher = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -171,8 +173,60 @@ async function apiRequest<T>(
 export function createApiProxy(
   engine: EngineManager,
   fetcher: Fetcher = globalThis.fetch.bind(globalThis),
+  picker?: WorkspacePicker,
 ): ApiMethods {
+  const workspace = '/api/v1/workspace';
+  const timeout = 15 * 60_000;
+  const validToken = (token: string) => typeof token === 'string' && /^[a-f0-9]{64}$/.test(token);
+  let selected: { file: string; token: string } | null = null;
+  let pending = false;
+  async function withPicker<T>(
+    action: Parameters<WorkspacePicker>[0],
+    request: (picked: string) => Promise<ApiResult<T>>,
+  ): Promise<ApiResult<T | null>> {
+    if (!picker || pending) return invalidArgument();
+    pending = true;
+    if (action !== 'restore') selected = null;
+    try {
+      const picked = await picker(action);
+      if (picked === null) return { data: null };
+      return await request(picked);
+    } catch (error) {
+      if (error instanceof PortableWorkspaceError) {
+        return {
+          error: { code: 'INVALID_ARGUMENT', message: '请选择安装目录以外的位置。', details: null },
+        };
+      }
+      return apiError();
+    } finally {
+      pending = false;
+    }
+  }
   return {
+    listMarketVersions: () => apiRequest(engine, fetcher, 'GET', workspace + '/versions', undefined, 120_000),
+    cleanupMarketVersions: (token) => validToken(token)
+      ? apiRequest(engine, fetcher, 'POST', workspace + '/versions/cleanup', { preview_token: token }, timeout)
+      : Promise.resolve(invalidArgument()),
+    exportWorkspaceBackup: () => withPicker<WorkspaceBackupPreview>('export', (file) =>
+      apiRequest(engine, fetcher, 'POST', workspace + '/backup/export', { file }, timeout)),
+    previewWorkspaceBackup: () => withPicker<WorkspaceBackupPreview>('preview', async (file) => {
+      const result = await apiRequest<WorkspaceBackupPreview>(
+        engine, fetcher, 'POST', workspace + '/backup/preview', { file }, timeout,
+      );
+      if ('data' in result && validToken(result.data.preview_token)) selected = { file, token: result.data.preview_token };
+      return result;
+    }),
+    restoreWorkspaceBackup: (token) => {
+      if (!validToken(token) || !selected || selected.token !== token) return Promise.resolve(invalidArgument());
+      const file = selected.file;
+      return withPicker<{ folder_name: string }>('restore', async (parent) => {
+        const result = await apiRequest<{ folder_name: string }>(
+          engine, fetcher, 'POST', workspace + '/backup/restore', { file, parent, preview_token: token }, timeout,
+        );
+        if ('data' in result) selected = null;
+        return result;
+      });
+    },
     getSystemHealth: () => apiRequest(engine, fetcher, 'GET', '/api/v1/system/health'),
     getSystemStatus: () => apiRequest(engine, fetcher, 'GET', '/api/v1/system/status'),
     getJob: (jobId) => apiRequest(engine, fetcher, 'GET', `/api/v1/jobs/${encodeURIComponent(jobId)}`),

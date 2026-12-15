@@ -1,9 +1,11 @@
 import { ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 import type { ApiMethods } from '../src/shared/ipc-contract';
+import { workspacePicker } from './workspace-picker';
 import { createApiProxy } from './api-proxy';
 import { EngineManager } from './engine-manager';
 
 const API_METHODS: ReadonlyArray<keyof ApiMethods> = [
+  'listMarketVersions', 'cleanupMarketVersions', 'exportWorkspaceBackup', 'previewWorkspaceBackup', 'restoreWorkspaceBackup',
   'getSystemHealth', 'getSystemStatus', 'getJob', 'cancelJob', 'getDataCoverage',
   'startDataSync', 'getLatestRegime', 'runScreening', 'listScreeningSnapshots',
   'setStrategyArchive', 'setBacktestArchive', 'deleteStrategy', 'deleteBacktest', 'deleteDataSyncRun',
@@ -24,9 +26,9 @@ function assertTrustedSender(event: IpcMainInvokeEvent, window: BrowserWindow | 
 export function registerIpcBridge(
   engine: EngineManager,
   getWindow: () => BrowserWindow | null,
-  windowHooks?: { setTheme?: (theme: 'light' | 'dark') => void },
+  windowHooks?: { setTheme?: (theme: 'light' | 'dark') => void; portableResources?: string },
 ): () => void {
-  const api = createApiProxy(engine);
+  const api = createApiProxy(engine, undefined, workspacePicker(getWindow, windowHooks?.portableResources));
   const handlers: string[] = [];
   const register = (channel: string, handler: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) => {
     ipcMain.handle(channel, (event, ...args) => {

@@ -31,6 +31,7 @@ from quant_engine.api.routes import (
     stocks,
     strategies,
     system,
+    workspace,
 )
 from quant_engine.api.sync_history import retry_sync_cleanup
 from quant_engine.config import WorkspaceConfig, initialize_workspace
@@ -40,6 +41,7 @@ from quant_engine.db.sqlite import initialize_database
 LOOPBACK = "127.0.0.1"
 _ROUTERS = (
     system.router,
+    workspace.router,
     jobs.router,
     data.router,
     regime.router,

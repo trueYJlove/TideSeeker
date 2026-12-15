@@ -100,6 +100,8 @@ def test_dashboard_s1_endpoints_and_strict_errors(
     }
     assert operation_ids == {
         "getSystemHealth",
+        "listMarketVersions", "cleanupMarketVersions", "exportWorkspaceBackup",
+        "previewWorkspaceBackup", "restoreWorkspaceBackup",
         "getSystemStatus",
         "getJob",
         "cancelJob",

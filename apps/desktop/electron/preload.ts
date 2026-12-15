@@ -10,6 +10,11 @@ function invokeApi<Name extends keyof ApiMethods>(
 
 const bridge: DesktopBridge = {
   api: {
+    exportWorkspaceBackup: () => invokeApi('exportWorkspaceBackup'),
+    previewWorkspaceBackup: () => invokeApi('previewWorkspaceBackup'),
+    restoreWorkspaceBackup: (token) => invokeApi('restoreWorkspaceBackup', token),
+    listMarketVersions: () => invokeApi('listMarketVersions'),
+    cleanupMarketVersions: (token) => invokeApi('cleanupMarketVersions', token),
     getSystemHealth: () => invokeApi('getSystemHealth'),
     getSystemStatus: () => invokeApi('getSystemStatus'),
     getJob: (jobId) => invokeApi('getJob', jobId),

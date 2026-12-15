@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:
 import { homedir, tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
-import { portableLaunch, portableWorkspace, PortableWorkspaceError } from '../../electron/portable';
+import { guardRestoreParent, portableLaunch, portableWorkspace, PortableWorkspaceError } from '../../electron/portable';
 
 const root = realpathSync.native(mkdtempSync(resolve(tmpdir(), 'ts-beta-')));
 const resources = resolve(root, '程序 A', 'resources');
@@ -22,6 +22,15 @@ describe('Windows portable runtime', () => {
     expect(launch.args).toEqual(['-I', '-B', '-X', 'utf8', '-m', 'quant_engine.main']);
     expect(launch.env.TIDESEEKER_ADAPTER_PYTHON).toBe(resolve(resources, 'services/data-adapters/runtime/python.exe'));
     expect(launch.env.QUANT_WORKSPACE_DIR).toBe(resolve(realpathSync.native(homedir()), '.a-share-quant-workbench-beta'));
+  });
+
+  it('rejects restore destination parents in the program directory', () => {
+    for (const parent of [resolve(resources, '..'), resources, resolve(resources, 'nested')]) {
+      expect(() => guardRestoreParent(resources, parent)).toThrow(PortableWorkspaceError);
+    }
+    for (const parent of [root, resolve(root, '备份工作区')]) {
+      expect(() => guardRestoreParent(resources, parent)).not.toThrow();
+    }
   });
 
   it('accepts only explicit external copies, including when the workspace does not exist yet', () => {

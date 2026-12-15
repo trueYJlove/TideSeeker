@@ -13,6 +13,7 @@ import { ErrorBanner } from '../../components/ErrorBanner';
 import { useConfirmation } from '../../components/ConfirmationDialog';
 import { DailyRecords } from './DailyRecords';
 import { SyncHistory } from './SyncHistory';
+import { WorkspaceTools } from './WorkspaceTools';
 import { SyncForm } from '../../components/SyncForm';
 import { regimeLabel } from '../../components/RegimeBadge';
 import { ApiRequestError, requireApiData, requireDeletion } from '../../lib/api-client';
@@ -328,6 +329,7 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
       <div className="mb-5 flex flex-wrap items-baseline gap-x-4 gap-y-2">
         <h1 className="page-title">交易复盘与数据中心</h1>
         <p className="max-w-3xl text-sm leading-6 text-muted">记录人工交易、核对数据覆盖与同步历史；所有数据保存在本机工作区。</p>
+        {activeTab === 'data' && <WorkspaceTools ready={ready} />}
       </div>
 
       <div className="tab-bar mb-5" role="tablist" aria-label="交易与数据中心">

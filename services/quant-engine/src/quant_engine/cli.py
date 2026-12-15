@@ -20,7 +20,7 @@ from quant_engine.backtest.run import run_backtest
 from quant_engine.config import WorkspaceConfig, initialize_workspace
 from quant_engine.data.base import BaseDataProvider, DateRange, ProviderError
 from quant_engine.data.etl import IncrementalETL
-from quant_engine.data.generations import prune_generations
+from quant_engine.data.generations import generation_access, prune_generations
 from quant_engine.data.providers.akshare import AKShareIndexProvider
 from quant_engine.data.providers.baostock import BaoStockProvider
 from quant_engine.data.providers.local_parquet import LocalParquetProvider
@@ -241,9 +241,18 @@ def _backtest(
         commission_rate=args.commission_rate,
         stamp_duty_rate=args.stamp_duty_rate,
     )
-    result = run_backtest(
-        config, strategy, registry, start, end, settings=settings, groups=args.groups
-    )
+    # Unlike API jobs, the CLI has no QUEUED/RUNNING row. Block pruning until
+    # the backtest audit has durably recorded its pinned input generation.
+    with generation_access(config.data_dir):
+        result = run_backtest(
+            config,
+            strategy,
+            registry,
+            start,
+            end,
+            settings=settings,
+            groups=args.groups,
+        )
     audit = json.loads(
         (result.artifact_dir / "audit_summary.json").read_text(encoding="utf-8")
     )

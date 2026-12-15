@@ -377,6 +377,8 @@ def test_export_openapi_cli_emits_all_operations(tmp_path: Path) -> None:
     assert len(operation_ids) == len(set(operation_ids))
     assert set(operation_ids) == {
         "getSystemHealth",
+        "listMarketVersions", "cleanupMarketVersions", "exportWorkspaceBackup",
+        "previewWorkspaceBackup", "restoreWorkspaceBackup",
         "getSystemStatus",
         "getJob",
         "cancelJob",
