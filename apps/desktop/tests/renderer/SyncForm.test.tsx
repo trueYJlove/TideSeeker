@@ -38,8 +38,12 @@ it('waits for bounds and submits only the missing tail, including leap days', as
     .toEqual({ start: '2024-02-29', end: '2024-03-01' });
   const { rerender } = render(<SyncForm {...props} dateBounds={undefined} />);
   expect(submit()).toHaveProperty('disabled', true);
+  expect(screen.queryByText('本次同步：')).toBeNull();
   rerender(<SyncForm {...props} dateBounds={bounds} />);
-  expect(screen.getByLabelText('开始日期')).toHaveProperty('readOnly', true);
+  expect(screen.queryByLabelText('开始日期')).toBeNull();
+  expect(screen.queryByLabelText('结束日期')).toBeNull();
+  expect(screen.getByText('本次同步：').parentElement?.textContent)
+    .toBe('本次同步：2026/12/11 至 2026/12/14');
   await act(async () => { fireEvent.click(submit()); });
   expect(startDataSync).toHaveBeenCalledWith({ provider: 'baostock', start: '2026-12-11', end: '2026-12-14' });
 });
@@ -48,7 +52,12 @@ it('never repeats the old window silently, and preserves a manual draft across a
   const current = { ...bounds, end: '2026-12-14' };
   const { rerender } = render(<SyncForm {...props} dateBounds={current} />);
   expect(submit()).toHaveProperty('disabled', true);
+  expect(screen.queryByText('本次同步：')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: /刷新历史/ }));
+  for (const name of ['开始日期', '结束日期']) {
+    expect(screen.getByLabelText(name)).toHaveProperty('type', 'date');
+    expect(screen.getByLabelText(name)).toHaveProperty('readOnly', false);
+  }
   fireEvent.change(screen.getByLabelText('结束日期'), { target: { value: '2026-12-10' } });
   rerender(<SyncForm {...props} dateBounds={{ ...current, end: '2026-12-15' }} />);
   fireEvent.click(screen.getByRole('button', { name: '更新到最近' }));

@@ -125,22 +125,29 @@ export function SyncForm({ dateBounds, tushareConfigured, ready, syncBlocked, on
             : !incremental ? `本地日线已至 ${dateBounds.end}，暂无新增日期。如需补缺，请刷新历史。`
             : `本地最新日线为 ${dateBounds.end}，从次日开始尝试更新，不补历史缺口。`}
         </p>
-        {(manual || incremental) && (
+        {manual ? (
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="field-label">
               开始日期
               <input className="field-input" type="date" value={start} max={end && end < cutoff ? end : cutoff}
-                required readOnly={!manual} disabled={disabled}
+                required disabled={disabled}
                 onChange={(event) => setDraft({ ...historical, start: event.target.value })} />
             </label>
             <label className="field-label">
               结束日期
               <input className="field-input" type="date" value={end} min={start || undefined} max={cutoff}
-                required readOnly={!manual} disabled={disabled}
+                required disabled={disabled}
                 onChange={(event) => setDraft({ ...historical, end: event.target.value })} />
             </label>
           </div>
-        )}
+        ) : incremental ? (
+          <p className="text-sm text-ink" role="status">
+            <span className="text-muted">本次同步：</span>
+            <time className="whitespace-nowrap tabular-nums" dateTime={start}>{start.replaceAll('-', '/')}</time>
+            {' 至 '}
+            <time className="whitespace-nowrap tabular-nums" dateTime={end}>{end.replaceAll('-', '/')}</time>
+          </p>
+        ) : null}
         <p className="text-xs leading-5 text-muted">
           北京时间 16:00 后可尝试更新当日，周末回退至周五。节假日和实际可用行情以数据源为准。
         </p>
