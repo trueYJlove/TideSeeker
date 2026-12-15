@@ -1,66 +1,22 @@
 """Forget a sync run without modifying its published market data."""
 
 import logging
-import re
 import sqlite3
-import stat
-from pathlib import Path
-from uuid import UUID
 
 from quant_engine.api.errors import ApiError
 from quant_engine.api.response_schemas import DataSyncRunDeleteResponse
 from quant_engine.config import WorkspaceConfig
+from quant_engine.data.sync_staging import remove_staged_run, staged_run
 from quant_engine.db.sqlite import transaction
 
 _DELETABLE = frozenset({"PARTIAL", "FAILED", "CANCELLED", "DONE", "SUCCEEDED"})
-_STAGED_FILE = re.compile(
-    r"manifest\.(?:json|tmp)|batch_[0-9]{8}_[0-9]{8}\.parquet(?:\.tmp)?"
-)
-
-
-def _check_entry(path: Path, kind: int) -> None:
-    info = path.lstat()
-    if stat.S_IFMT(info.st_mode) != kind or (
-        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-    ):
-        raise OSError("Unexpected entry in sync staging")
-
-
-def _staged_run(
-    config: WorkspaceConfig, run_id: str
-) -> tuple[Path, list[Path]] | None:
-    # Only canonical ETL UUIDs own staging files; never interpret legacy
-    # database IDs or provider-supplied scopes as file paths.
-    try:
-        if str(UUID(run_id)) != run_id:
-            return None
-    except ValueError:
-        return None
-    staging = config.data_dir / ".staging"
-    directory = staging / f"run_{run_id}"
-    try:
-        for path in (config.data_dir, staging, directory):
-            _check_entry(path, stat.S_IFDIR)
-    except FileNotFoundError:
-        return None
-    files = list(directory.iterdir())
-    for path in files:
-        _check_entry(path, stat.S_IFREG)
-        if not _STAGED_FILE.fullmatch(path.name):
-            raise OSError("Unrecognized sync staging file")
-    return directory, files
 
 
 def _finish_cleanup(config: WorkspaceConfig, run_id: str) -> bool:
     # Never delete a byte until SQLite commits. A locked file or process exit
     # leaves an idempotent cleanup marker, never a broken resumable checkpoint.
     try:
-        staged = _staged_run(config, run_id)
-        if staged is not None:
-            directory, files = staged
-            for path in files:
-                path.unlink(missing_ok=True)
-            directory.rmdir()
+        remove_staged_run(config.data_dir, run_id)
         with transaction(config.database_path, immediate=True) as db:
             db.execute(
                 "UPDATE retired_sync_runs SET cleanup_pending=0 WHERE id=?",
@@ -113,7 +69,7 @@ def delete_sync_run(
                 409, "CONFLICT", "Run has changed", {"reason": "SYNC_CHANGED"}
             )
         try:
-            staged = _staged_run(config, run_id) is not None
+            staged = staged_run(config.data_dir, run_id) is not None
         except OSError as error:
             raise ApiError(
                 409,

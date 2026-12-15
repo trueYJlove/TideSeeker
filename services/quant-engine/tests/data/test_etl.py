@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import sys
@@ -30,6 +31,7 @@ from quant_engine.data.generations import record_parent
 from quant_engine.data.providers._rows import portable_row
 from quant_engine.data.providers.baostock import BaoStockProvider
 from quant_engine.data.providers.local_parquet import LocalParquetProvider
+from quant_engine.data.sync_state import recover_sync, sync_writer
 from quant_engine.db.sqlite import transaction
 from quant_engine.local_api import create_app
 
@@ -88,7 +90,12 @@ class Source(BaseDataProvider):
                 ],
             }
         raw = self._bars.get(partition.key)
-        return {"daily_bars": [dict(raw, pe_ttm=20.0, total_mv=None)] if raw else []}
+        # Like BaoStock, this PE/PIT sample has neither market-cap field.
+        return {
+            "daily_bars": [dict(raw, pe_ttm=20.0, total_mv=None, circ_mv=None)]
+            if raw
+            else []
+        }
 
 
 def test_baostock_resume_uses_dated_disclosures_and_preserves_market_checkpoints(
@@ -288,10 +295,32 @@ IncrementalETL(config).sync(_WINDOW, source, run_id=sys.argv[1])
             assert read("stock_basic").height == int(new)
 
     assert_view(fault == "restart_after_switch")
+    pointer = config.data_dir / "CURRENT"
+    if fault.startswith("restart"):
+        committed = pointer.read_bytes() if pointer.exists() else None
+        with TestClient(
+            create_app(8765, "test-sync", config),
+            base_url="http://127.0.0.1:8765",
+            headers={"X-Session-Token": "test-sync"},
+        ) as client:
+            run = client.get("/api/v1/data/sync-runs").json()["items"][0]
+            assert run["id"] == run_id
+            if fault == "restart_after_switch":
+                assert run["status"] == "DONE"
+                latest = client.get("/api/v1/data/coverage").json()["latest_sync"]
+                assert latest["mv_mode"] == "DERIVED_PE_TTM"
+                assert latest["pit_mode"] == "EXACT_ANN_DATE"
+                assert not (config.data_dir / ".staging" / f"run_{run_id}").exists()
+                assert pointer.read_bytes() == committed
+            else:
+                assert run["status"] == "PARTIAL"
+                assert not pointer.exists()
     source.calls.clear()
     assert reopened.sync(_WINDOW, source, run_id=run_id).status == "DONE"
     assert not source.calls
     assert_view(True)
+    if fault == "restart_after_switch":
+        assert pointer.read_bytes() == committed  # not even an identical republish
 
 
 def test_permanent_error_is_checkpointed_and_publication_waits(
@@ -590,6 +619,7 @@ def test_direct_sync_cancel_event_wakes_retry_without_marking_failed(
     class RetryingSource(Source):
         def fetch(self, partition: Partition, window: DateRange) -> Batch:
             if partition.key == "2025-06-03":
+
                 def fail_once() -> Batch:
                     entered.set()
                     timer = Timer(0.05, cancel_event.set)
@@ -721,3 +751,102 @@ def test_sync_cancel_agrees_with_published_generation(
         assert status == "SUCCEEDED"
         assert run["status"] == "DONE"
     assert etl.store.read("daily_bars").height == 3
+
+
+@pytest.mark.parametrize("case", ["overlap", "legacy", "missing"])
+def test_resume_discards_an_unproven_checkpoint_baseline(
+    workspace: Path, daily_bars: pl.DataFrame, stock_basic: pl.DataFrame, case: str
+) -> None:
+    config = initialize_workspace()
+    etl = IncrementalETL(config)
+    original = Source(daily_bars, stock_basic)
+    original.failed = "2025-06-05"
+    first = etl.sync(_WINDOW, original)
+    assert first.status == "PARTIAL"
+    assert etl.store.read("daily_bars").is_empty()
+    first_day = DateRange(_WINDOW.start, _WINDOW.start)
+    updated = daily_bars.with_columns(
+        close=pl.when(pl.col("trade_date") == first_day.start)
+        .then(100.5)
+        .otherwise(pl.col("close"))
+    )
+    manifest = config.data_dir / ".staging" / f"run_{first.run_id}" / "manifest.json"
+    if case == "overlap":
+        assert etl.sync(first_day, Source(updated, stock_basic)).status == "DONE"
+        assert etl.store.read("daily_bars")["close"].to_list() == [100.5]
+    elif case == "legacy":
+        plan = json.loads(manifest.read_text())
+        del plan["generation"]
+        manifest.write_text(json.dumps(plan))
+    else:
+        manifest.unlink()
+
+    resumed = Source(updated, stock_basic)
+    result = etl.sync(_WINDOW, resumed)
+    assert result.status == "DONE" and result.run_id == first.run_id
+    assert [item.key for item in resumed.calls] == [
+        "reference",
+        "2025-06-03",
+        "2025-06-04",
+        "2025-06-05",
+    ]
+    assert etl.store.read("daily_bars")["close"].to_list() == [100.5, 50, 50]
+
+
+def test_generation_change_during_download_never_publishes_stale_rows(
+    workspace: Path, daily_bars: pl.DataFrame, stock_basic: pl.DataFrame
+) -> None:
+    etl = IncrementalETL(initialize_workspace())
+    corrected = daily_bars.head(1).with_columns(close=100.5)
+
+    class InterleavedSource(Source):
+        def fetch(self, partition: Partition, window: DateRange) -> Batch:
+            if partition.key == "2025-06-05":
+                etl.store.write("daily_bars", corrected, year=2025)
+            return super().fetch(partition, window)
+
+    attempt = etl.sync(_WINDOW, InterleavedSource(daily_bars, stock_basic))
+    assert attempt.status == "PARTIAL"
+    assert_frame_equal(etl.store.read("daily_bars"), corrected)
+    fresh = Source(pl.concat([corrected, daily_bars.tail(2)]), stock_basic)
+    assert etl.sync(_WINDOW, fresh, run_id=attempt.run_id).status == "DONE"
+    assert len(fresh.calls) == 4
+    assert etl.store.read("daily_bars")["close"][0] == 100.5
+
+
+def test_active_writer_blocks_other_sync_and_startup_does_not_ack_early(
+    workspace: Path, daily_bars: pl.DataFrame, stock_basic: pl.DataFrame
+) -> None:
+    config = initialize_workspace()
+    with sync_writer(config.data_dir) as acquired:
+        assert acquired
+        idle = Source(daily_bars, stock_basic)
+        with pytest.raises(RuntimeError, match="Another sync"):
+            IncrementalETL(config).sync(_WINDOW, idle)
+        assert not idle.calls
+
+    run_id = str(uuid4())
+
+    def after_publish(_: DateRange) -> None:
+        recover_sync(config)
+        with transaction(config.database_path) as db:
+            assert db.execute(
+                "SELECT status FROM data_sync_runs WHERE id=?", (run_id,)
+            ).fetchone() == ("RUNNING",)
+        raise RuntimeError("simulate an interrupted acknowledgement")
+
+    etl = IncrementalETL(config, market_updated=after_publish)
+    with pytest.raises(RuntimeError, match="acknowledgement"):
+        etl.sync(_WINDOW, Source(daily_bars, stock_basic), run_id=run_id)
+    # A non-ETL publication before restart must not erase the proof.
+    etl.store.write("stock_basic", stock_basic)
+    current = (config.data_dir / "CURRENT").read_bytes()
+    retry = Source(daily_bars, stock_basic)
+    assert IncrementalETL(config).sync(_WINDOW, retry, run_id=run_id).status == "DONE"
+    assert not retry.calls
+    assert current == (config.data_dir / "CURRENT").read_bytes()
+    recover_sync(config)
+    with transaction(config.database_path) as db:
+        assert db.execute(
+            "SELECT status,record_revision FROM data_sync_runs WHERE id=?", (run_id,)
+        ).fetchone() == ("DONE", 1)

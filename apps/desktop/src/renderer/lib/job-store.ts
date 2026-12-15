@@ -29,7 +29,7 @@ export interface JobStoreSnapshot {
 
 type PersistedJob = { jobId: string; jobType: JobResponse['job_type'] };
 
-function terminal(status: ManagedJob['status']): boolean {
+export function terminal(status: ManagedJob['status']): boolean {
   return TERMINAL_STATUSES.has(status);
 }
 
@@ -325,7 +325,11 @@ export class GlobalJobStore {
   }
 
   private updateJob(next: ManagedJob): void {
-    const jobs = [...this.snapshot.jobs.filter((item) => item.jobId !== next.jobId), next];
+    // A poll changes progress, never the physical order of cancellation targets.
+    const jobs = this.snapshot.jobs.slice();
+    const index = jobs.findIndex((item) => item.jobId === next.jobId);
+    if (index === -1) jobs.push(next);
+    else jobs[index] = next;
     this.snapshot = {
       ...this.snapshot,
       jobs,

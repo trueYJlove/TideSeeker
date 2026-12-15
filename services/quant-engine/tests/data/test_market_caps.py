@@ -1,10 +1,15 @@
 """End-to-end market-cap precedence across overlapping synthetic provider runs."""
 
+import os
+import subprocess
+import sys
 from datetime import date
 from pathlib import Path
+from uuid import uuid4
 
 import polars as pl
 import pytest
+from fastapi.testclient import TestClient
 from polars.testing import assert_frame_equal
 
 from quant_engine.api.routes.data import _coverage
@@ -22,6 +27,7 @@ from quant_engine.data.base import (
 from quant_engine.data.etl import IncrementalETL
 from quant_engine.data.providers._rows import portable_row
 from quant_engine.db.sqlite import transaction
+from quant_engine.local_api import create_app
 
 _DAYS = tuple(date(2025, 6, day) for day in (2, 3, 4, 5))
 _WINDOW = DateRange(_DAYS[1], _DAYS[-1])
@@ -354,3 +360,167 @@ def test_partial_native_correction_does_not_create_impossible_pair(
         circ,
     )
     assert _summary() == "NATIVE"
+
+
+def test_local_file_cannot_introduce_conflicting_float_cap(
+    workspace: Path, daily_bars: pl.DataFrame, stock_basic: pl.DataFrame
+) -> None:
+    from quant_engine.data.providers.local_parquet import LocalParquetProvider
+
+    etl = IncrementalETL(initialize_workspace())
+    bars, stocks = daily_bars.head(1), stock_basic.head(1)
+    original = Feed("tushare_pro", stocks, bars.with_columns(circ_mv=None))
+    assert etl.sync(_ONE, original).status == "DONE"
+    drop = workspace / "import"
+    for relative, frame in [
+        ("reference/stock_basic.parquet", stocks),
+        ("reference/trade_calendar.parquet", bars.select("trade_date")),
+        (
+            "market/daily_bars/year=2025/part.parquet",
+            bars.with_columns(total_mv=3e8, circ_mv=2.2e8),
+        ),
+    ]:
+        path = drop / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        frame.write_parquet(path)
+
+    assert etl.sync(_ONE, LocalParquetProvider(drop)).status == "DONE"
+    assert etl.store.read("daily_bars").select("total_mv", "circ_mv").row(0) == (
+        2e8,
+        None,
+    )
+    assert etl.store.read("market_cap_sources").select(
+        "total_source", "circ_source"
+    ).row(0) == ("NATIVE", None)
+    assert _summary() == "RETAINED"
+
+
+@pytest.mark.parametrize("retained", [False, True])
+def test_native_float_outweighs_incompatible_estimate(
+    workspace: Path, daily_bars: pl.DataFrame, stock_basic: pl.DataFrame, retained: bool
+) -> None:
+    etl = IncrementalETL(initialize_workspace())
+    bars, stocks = daily_bars.head(1), stock_basic.head(1)
+    fresh = _weak(bars)
+    if retained:
+        native = Feed(
+            "tushare_pro", stocks, bars.with_columns(total_mv=None, circ_mv=2200.0)
+        )
+        assert etl.sync(_ONE, native).status == "DONE"
+    else:
+        fresh = fresh.with_columns(circ_mv=2200.0)
+    assert etl.sync(_ONE, Feed("sample", stocks, fresh, pit=True)).status == "DONE"
+    assert etl.store.read("daily_bars").select("total_mv", "circ_mv").row(0) == (
+        None,
+        2200.0,
+    )
+    assert etl.store.read("market_cap_sources").select(
+        "total_source", "circ_source"
+    ).row(0) == (None, "NATIVE")
+    assert _summary() == ("RETAINED" if retained else "NATIVE")
+
+
+def test_pe_correction_matches_clean_input_and_does_not_touch_other_days(
+    workspace: Path, daily_bars: pl.DataFrame, stock_basic: pl.DataFrame
+) -> None:
+    from quant_engine.factors.registry import FactorRegistry
+
+    etl = IncrementalETL(initialize_workspace())
+    stocks, bars = stock_basic.head(1), _weak(daily_bars.head(2))
+    assert etl.sync(_WINDOW, Feed("baostock", stocks, bars)).status == "DONE"
+    unchanged = bars.head(1).with_columns(pe_ttm=None)
+    assert etl.sync(_ONE, Feed("baostock", stocks, unchanged)).status == "DONE"
+    assert etl.store.read("valuation_daily")["pe_ttm"].to_list() == [20.0, 20.0]
+    corrected = unchanged.with_columns(close=101.0)
+    assert etl.sync(_ONE, Feed("baostock", stocks, corrected)).status == "DONE"
+    valuation = etl.store.read("valuation_daily")
+    assert valuation.select("trade_date", "pe_ttm").rows() == [(_DAYS[2], 20.0)]
+    factors = FactorRegistry().compute(
+        etl.store.read("daily_bars").head(1),
+        ["ep_ttm"],
+        financial=etl.store.read("financial_pit"),
+        valuation=valuation,
+    )
+    assert factors["raw_ep_ttm"].to_list() == [None]
+    fresh = corrected.with_columns(pe_ttm=25.0)
+    assert etl.sync(_ONE, Feed("baostock", stocks, fresh)).status == "DONE"
+    assert etl.store.read("valuation_daily")["pe_ttm"].to_list() == [25.0, 20.0]
+
+
+def test_pe_is_not_carried_over_when_only_suspension_changes(
+    workspace: Path, daily_bars: pl.DataFrame, stock_basic: pl.DataFrame
+) -> None:
+    etl = IncrementalETL(initialize_workspace())
+    stocks = stock_basic.head(1)
+    flat = _weak(daily_bars.head(2)).with_columns(
+        open=100.0,
+        close=100.0,
+        low=99.0,
+        high=101.0,
+        pre_close=100.0,
+        adj_factor=1.0,
+        volume=1000.0,
+        amount=100000.0,
+    )
+    assert etl.sync(_WINDOW, Feed("baostock", stocks, flat)).status == "DONE"
+    paused = flat.with_columns(is_suspended=pl.col("trade_date") == _DAYS[2])
+    assert etl.sync(_WINDOW, Feed("baostock", stocks, paused)).status == "DONE"
+    assert etl.store.read("valuation_daily")["trade_date"].to_list() == [_DAYS[1]]
+
+
+def test_recovered_publication_cannot_roll_back_a_later_cap_correction(
+    workspace: Path, daily_bars: pl.DataFrame, stock_basic: pl.DataFrame
+) -> None:
+    config = initialize_workspace()
+    stocks, bars = stock_basic.head(1), daily_bars.head(1)
+    stocks.write_parquet(workspace / "stocks.parquet")
+    bars.write_parquet(workspace / "bars.parquet")
+    run_id = str(uuid4())
+    child = """
+import os, sys
+import polars as pl
+from test_market_caps import Feed, _ONE
+from quant_engine.config import initialize_workspace
+from quant_engine.data.etl import IncrementalETL
+
+cfg = initialize_workspace()
+feed = Feed("tushare_pro", pl.read_parquet(cfg.root / "stocks.parquet"),
+            pl.read_parquet(cfg.root / "bars.parquet"))
+IncrementalETL(cfg, market_updated=lambda _: os._exit(27)).sync(
+    _ONE, feed, run_id=sys.argv[1])
+"""
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join(
+        [str(Path(__file__).parent), env.get("PYTHONPATH", "")]
+    )
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", child, run_id], env=env, timeout=40
+    )
+    assert result.returncode == 27
+    etl = IncrementalETL(config)
+    assert etl.store.read("daily_bars")["total_mv"][0] == 2e8
+    with transaction(config.database_path) as db:
+        assert db.execute("SELECT status FROM data_sync_runs").fetchone() == (
+            "RUNNING",
+        )
+    with TestClient(
+        create_app(8765, "test-sync", config),
+        base_url="http://127.0.0.1:8765",
+        headers={"X-Session-Token": "test-sync"},
+    ) as client:
+        run = client.get("/api/v1/data/sync-runs").json()["items"][0]
+        assert run["id"] == run_id and run["status"] == "DONE"
+        assert run["checkpoints"]["done"] == run["checkpoints"]["total"] == 1
+        assert _summary() == "NATIVE"
+
+    corrected = bars.with_columns(total_mv=2.3e8)
+    assert etl.sync(_WINDOW, Feed("tushare_pro", stocks, corrected)).status == "DONE"
+    pointer = (config.data_dir / "CURRENT").read_bytes()
+    assert (
+        etl.sync(_ONE, Feed("tushare_pro", stocks, bars), run_id=run_id).status
+        == "DONE"
+    )
+    assert (config.data_dir / "CURRENT").read_bytes() == pointer
+    fresh = etl.sync(_ONE, Feed("tushare_pro", stocks, corrected))
+    assert fresh.run_id != run_id and fresh.status == "DONE"
+    assert etl.store.read("daily_bars")["total_mv"][0] == 2.3e8

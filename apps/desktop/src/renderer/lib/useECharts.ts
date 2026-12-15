@@ -1,18 +1,18 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import * as echarts from 'echarts';
 import type { ECharts, EChartsOption } from 'echarts';
 
 /** Owns one ECharts instance and its resize/listener lifecycle. */
 export function useECharts(
   option: EChartsOption | null,
-  options?: { merge?: boolean },
+  options?: { synchronous?: boolean },
 ): React.RefCallback<HTMLDivElement> {
   const [element, setElement] = useState<HTMLDivElement | null>(null);
   const chartRef = useRef<ECharts | null>(null);
-  const merge = options?.merge ?? false;
+  const synchronous = options?.synchronous ?? false;
   const elementRef = useCallback((node: HTMLDivElement | null) => setElement(node), []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!element) return undefined;
 
     const chart = echarts.init(element, undefined, { renderer: 'canvas' });
@@ -41,18 +41,15 @@ export function useECharts(
     };
   }, [element]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!chartRef.current || chartRef.current.isDisposed()) return;
     if (option === null) {
       chartRef.current.clear();
       return;
     }
-    if (merge) {
-      chartRef.current.setOption(option, { notMerge: false, replaceMerge: ['series'], lazyUpdate: true });
-    } else {
-      chartRef.current.setOption(option, { notMerge: true, lazyUpdate: true });
-    }
-  }, [element, merge, option]);
+    // Interactive report labels and their series must change in the same paint.
+    chartRef.current.setOption(option, { notMerge: true, lazyUpdate: !synchronous });
+  }, [element, synchronous, option]);
 
   return elementRef;
 }

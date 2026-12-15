@@ -1,12 +1,11 @@
 """Checkpointed daily ingestion and atomic workspace publication."""
 
 import json
-import shutil
 import sqlite3
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from hashlib import sha256
@@ -44,6 +43,14 @@ from quant_engine.data.providers._rows import portable_row
 from quant_engine.data.providers.baostock import BaoStockProvider
 from quant_engine.data.store import ParquetStore, SnapshotReader, replace_staged_file
 from quant_engine.data.sync_errors import sync_failure
+from quant_engine.data.sync_staging import staged_run
+from quant_engine.data.sync_state import (
+    SyncModes,
+    acknowledge,
+    cleanup_completed,
+    reconcile_publication,
+    sync_writer,
+)
 from quant_engine.db.sqlite import initialize_database, transaction
 from quant_engine.db.sync_history import check_sync_run_id
 from quant_engine.regime.classifier import build_market_regime
@@ -82,22 +89,50 @@ class _Fetched:
         return sum(map(len, self.data.values())) if self.data is not None else 0
 
 
-@dataclass
-class _Modes:
-    supplied: str
-    has_delisted: bool = False
-    pit: str | None = None
-    st: str | None = None
-    valuation: str | None = None
-    legacy_valuation: str | None = None
-
-
 def _portable(frame: pl.DataFrame) -> Iterator[Row]:
     return (portable_row(row) for row in frame.iter_rows(named=True))
 
 
 def _merge(old: pl.DataFrame, new: pl.DataFrame, keys: list[str]) -> pl.DataFrame:
     return pl.concat([old, new]).unique(subset=keys, keep="last")
+
+
+def _valuation_updates(
+    read: SnapshotReader,
+    prior: pl.DataFrame,
+    daily: pl.DataFrame,
+    valuation: pl.DataFrame,
+    window: DateRange,
+) -> Iterator[Update]:
+    """Invalidate incompatible PE without rewriting a history of untouched marks."""
+    keys = ["ts_code", "trade_date"]
+    context = [*keys, "close", "is_suspended"]
+    # With no fresh PE, avoid loading and sorting the full valuation table
+    # unless a previously marked row in this window actually changed.
+    if valuation.is_empty():
+        marked = (
+            read.scan("valuation_daily", start=window.start, end=window.end)
+            .select(keys)
+            .collect()
+        )
+        if marked.is_empty():
+            return
+        unmarked = daily.select(context).join(marked, on=keys, how="semi")
+    else:
+        unmarked = daily.select(context).join(valuation, on=keys, how="anti")
+    if not unmarked.is_empty():
+        previous = prior.filter(
+            pl.col("trade_date").is_between(window.start, window.end)
+        )
+        unmarked = unmarked.join(previous.select(context), on=context, how="anti")
+    if valuation.is_empty() and unmarked.is_empty():
+        return
+    retained = read("valuation_daily")
+    if not unmarked.is_empty():
+        retained = retained.join(unmarked.select(keys), on=keys, how="anti")
+    if not valuation.is_empty():
+        retained = _merge(retained, valuation, keys)
+    yield "valuation_daily", retained, None
 
 
 def _chunks(parts: Iterable[Partition], size: int) -> Iterator[list[Partition]]:
@@ -117,6 +152,7 @@ class IncrementalETL:
     ) -> None:
         if batch_parts < 1 or batch_rows < 1:
             raise ValueError("Batch thresholds must be positive")
+        self._config = config
         self._db = config.database_path
         self._staging = config.data_dir / ".staging"
         self.store = ParquetStore(config.data_dir)
@@ -137,9 +173,12 @@ class IncrementalETL:
         source = provider or BaoStockProvider()
         with _SYNC_LOCK:
             try:
-                return self._sync(
-                    source, window, run_id, cancel_event, progress_callback
-                )
+                with sync_writer(self._config.data_dir) as acquired:
+                    if not acquired:
+                        raise RuntimeError("Another sync is using this workspace")
+                    return self._sync(
+                        source, window, run_id, cancel_event, progress_callback
+                    )
             finally:
                 source.close()
 
@@ -216,14 +255,29 @@ class IncrementalETL:
         directory: Path,
         source: BaseDataProvider,
         window: DateRange,
+        run_id: str,
+        baseline: Path,
     ) -> tuple[tuple[date, ...], list[Partition]]:
+        root = self._config.data_dir
+        generation = baseline.name if baseline != root.resolve() else "flat"
         manifest = directory / "manifest.json"
+        staged_run_files = staged_run(root, run_id)
         if manifest.is_file():
             contents = json.loads(manifest.read_text(encoding="utf-8"))
-            return (
-                tuple(date.fromisoformat(day) for day in contents["calendar"]),
-                [Partition(*item) for item in contents["partitions"]],
-            )
+            if contents.get("generation") == generation:
+                return (
+                    tuple(date.fromisoformat(day) for day in contents["calendar"]),
+                    [Partition(*item) for item in contents["partitions"]],
+                )
+
+        # Date, stock, reference and bulk partitions are not interchangeable:
+        # without proof of a common baseline, re-plan this run's window. Clear
+        # SQLite first so even a crash midway cannot certify stale fragments.
+        with transaction(self._db, immediate=True) as db:
+            db.execute("DELETE FROM sync_checkpoints WHERE run_id=?", (run_id,))
+        if staged_run_files is not None:
+            for path in staged_run_files[1]:
+                path.unlink(missing_ok=True)
 
         calendar = tuple(sorted(set(source.calendar(window))))
         if not calendar or calendar[0] > window.end:
@@ -235,6 +289,7 @@ class IncrementalETL:
         with staged.open("w", encoding="utf-8") as stream:
             json.dump(
                 {
+                    "generation": generation,
                     "calendar": [day.isoformat() for day in calendar],
                     "partitions": [(part.scope, part.key) for part in parts],
                 },
@@ -464,13 +519,13 @@ class IncrementalETL:
         incoming: Batch,
         calendar: tuple[date, ...],
         window: DateRange,
-        modes: _Modes,
+        modes: SyncModes,
     ) -> Iterator[Update]:
         raw = incoming.get("daily_bars", [])
         marks: dict[tuple[str, date], float] = {}
         stock_codes = set(stocks["ts_code"].to_list())
         sessions = set(calendar)
-        for row in [*incoming.get("valuation_daily", []), *raw]:
+        for row in [*incoming.pop("valuation_daily", []), *raw]:
             code, day = str(row["ts_code"]), required_date(row["trade_date"])
             if code not in stock_codes or day not in sessions:
                 raise ValueError(
@@ -514,11 +569,20 @@ class IncrementalETL:
             }
             for row in daily.sort(["ts_code", "trade_date"]).iter_rows(named=True):
                 code = str(row["ts_code"])
-                if not row["is_suspended"]:
+                if row["is_suspended"]:
+                    marks.pop((code, required_date(row["trade_date"])), None)
+                else:
                     previous = latest.get(code)
                     if previous is not None:
                         validate_adjustment_continuity(previous, row)
                     latest[code] = row
+        valuation = self._frame(
+            "valuation_daily",
+            (
+                {"ts_code": code, "trade_date": day.isoformat(), "pe_ttm": value}
+                for (code, day), value in marks.items()
+            ),
+        )
         if (
             marks
             and not reports.is_empty()
@@ -526,13 +590,6 @@ class IncrementalETL:
                 (~valid_cap(pl.col("total_mv")) & ~pl.col("is_suspended")).any()
             ).item()
         ):
-            valuation = self._frame(
-                "valuation_daily",
-                [
-                    {"ts_code": code, "trade_date": day.isoformat(), "pe_ttm": value}
-                    for (code, day), value in marks.items()
-                ],
-            )
             daily = join_financial_asof(daily, reports).join(
                 valuation, on=["ts_code", "trade_date"], how="left"
             )
@@ -565,10 +622,7 @@ class IncrementalETL:
                 "DERIVED_PE_TTM" if "DERIVED_PE_TTM" in kinds else "NATIVE"
             )
 
-        incoming["valuation_daily"] = [
-            {"ts_code": code, "trade_date": day.isoformat(), "pe_ttm": value}
-            for (code, day), value in marks.items()
-        ]
+        yield from _valuation_updates(read, prior, daily, valuation, window)
 
     def _updates(
         self,
@@ -576,7 +630,7 @@ class IncrementalETL:
         incoming: Batch,
         calendar: tuple[date, ...],
         window: DateRange,
-        modes: _Modes,
+        modes: SyncModes,
     ) -> Iterator[Update]:
         stocks = _merge(
             read("stock_basic"),
@@ -716,6 +770,7 @@ class IncrementalETL:
         initialize_database(self._db)
         if cancel_event is not None and cancel_event.is_set():
             raise SyncCancelled
+        baseline = reconcile_publication(self._config)
         run_id, done = self._run(source, window, run_id)
         if progress_callback is not None:
             progress_callback(0.0, "SYNC_PLAN", "Planning partitions")
@@ -725,13 +780,14 @@ class IncrementalETL:
                 "Run staging path escapes the workspace staging directory"
             )
         if done:
-            if directory.is_dir():
-                self._remove_finished_staging(directory)
+            cleanup_completed(self._config, run_id)
             return SyncResult(run_id, "DONE")
         directory.mkdir(parents=True, exist_ok=True)
         with self._bridge_cancel(source, cancel_event):
             try:
-                calendar, parts = self._plan(directory, source, window)
+                calendar, parts = self._plan(
+                    directory, source, window, run_id, baseline
+                )
             except (
                 ProviderError,
                 OSError,
@@ -789,7 +845,7 @@ class IncrementalETL:
             return self._partial(run_id, failures)
 
         incoming = self._load(directory, parts)
-        modes = _Modes(
+        modes = SyncModes(
             supplied="UNKNOWN" if source.name == "local_parquet" else "NATIVE"
         )
 
@@ -802,6 +858,7 @@ class IncrementalETL:
             for update in self._updates(read, incoming, calendar, window, modes):
                 check_cancel()
                 yield update
+            modes.record(read.directory, run_id)
 
         def before_switch() -> None:
             if isinstance(cancel_event, JobCancellation):
@@ -819,7 +876,7 @@ class IncrementalETL:
                 reports = source.disclosure_reports(window)
                 if reports:
                     incoming["financial_reports"] = reports
-            self.store.apply_updates(build, before_switch)
+            self.store.apply_updates(build, before_switch, baseline)
         except SyncCancelled:
             self._partial(run_id, ())
             raise
@@ -830,38 +887,8 @@ class IncrementalETL:
             return self._partial(run_id, ((publication, message),))
         if self._market_updated is not None and "daily_bars" in incoming:
             self._market_updated(window)
-        with transaction(self._db, immediate=True) as db:
-            db.execute(
-                """UPDATE sync_checkpoints SET status='DONE', error_message=NULL
-                WHERE run_id=? AND sync_scope='publish'""",
-                (run_id,),
-            )
-            db.execute(
-                """UPDATE data_sync_runs SET status='DONE', has_delisted=?,
-                pit_mode=?, st_mode=?, mv_mode=? WHERE id=?""",
-                (
-                    modes.has_delisted,
-                    modes.pit,
-                    modes.st,
-                    modes.legacy_valuation,
-                    run_id,
-                ),
-            )
-            if modes.valuation != modes.legacy_valuation:
-                # The v7 trigger populated this singleton above. Extend only
-                # its unrestricted display value, atomically with DONE.
-                db.execute(
-                    "UPDATE sync_provenance SET mv_mode=? WHERE singleton=1",
-                    (modes.valuation,),
-                )
-        self._remove_finished_staging(directory)
+        acknowledge(self._config, run_id, modes)
         return SyncResult(run_id, "DONE")
-
-    @staticmethod
-    def _remove_finished_staging(directory: Path) -> None:
-        # A separate CLI can finish just as the UI retires this DONE run.
-        with suppress(FileNotFoundError):
-            shutil.rmtree(directory)
 
     def _partial(
         self, run_id: str, failures: tuple[tuple[Partition, str], ...]

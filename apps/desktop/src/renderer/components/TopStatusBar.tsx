@@ -146,7 +146,7 @@ export function TopStatusBar({
       <SyncDialog
         open={syncOpen}
         onClose={() => setSyncOpen(false)}
-        dateBounds={system.data?.market_date_bounds ?? null}
+        dateBounds={system.data?.market_date_bounds}
         tushareConfigured={system.data?.tushare_configured}
         ready={ready}
         syncBlocked={syncBlocked}

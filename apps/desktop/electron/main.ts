@@ -19,13 +19,14 @@ if (!hasSingleInstance) {
     dark: { background: '#0b1117', symbol: '#eaf2f8' },
   } as const;
   const appRoot = resolve(app.getAppPath());
-  const repoRoot = app.isPackaged
-    ? process.env.TIDESEEKER_REPO_ROOT ?? process.resourcesPath
-    : process.env.TIDESEEKER_REPO_ROOT ?? resolve(appRoot, '../..');
-  const engine = new EngineManager({ repoRoot });
+  const portableWindows = app.isPackaged && process.platform === 'win32';
+  const repoRoot = portableWindows
+    ? process.resourcesPath
+    : process.env.TIDESEEKER_REPO_ROOT ?? (app.isPackaged ? process.resourcesPath : resolve(appRoot, '../..'));
+  const engine = new EngineManager({ repoRoot, portableWindows });
   let mainWindow: BrowserWindow | null = null;
 
-  const rendererUrl = process.env.ELECTRON_RENDERER_URL;
+  const rendererUrl = app.isPackaged ? undefined : process.env.ELECTRON_RENDERER_URL;
   const rendererOrigin = rendererUrl ? new URL(rendererUrl).origin : null;
   if (rendererUrl) {
     const devUrl = new URL(rendererUrl);

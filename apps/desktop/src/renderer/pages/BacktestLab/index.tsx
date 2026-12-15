@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { keepPreviousData, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, ArrowDownUp, BarChart3, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Play, RefreshCw, RotateCw, Search, Settings2, Table2, WalletCards } from 'lucide-react';
 import type { components } from '../../../shared/api-types';
@@ -18,7 +18,7 @@ import { STOCK_CODE, stockQuery } from '../../lib/stock-search';
 import { ErrorBanner } from '../../components/ErrorBanner';
 import { useConfirmation } from '../../components/ConfirmationDialog';
 import { detailQuery, navQuery, quantilesQuery, tradesQuery } from './report-queries';
-import { buildNavChartOption, chartHasFiniteNav, prefersReducedMotion } from './chart-utils';
+import { buildNavChartOption, chartHasFiniteNav } from './chart-utils';
 
 type BacktestRequest = components['schemas']['BacktestRequest'];
 type PortfolioSettings = components['schemas']['PortfolioSettingsRequest'];
@@ -156,6 +156,19 @@ function CoverageTable({ audit }: { audit: Audit }) {
   );
 }
 
+// Retain only the height, never a previous filter's values or clickable rows.
+function usePanelHeight(loading: boolean) {
+  const panel = useRef<HTMLElement>(null);
+  const height = useRef(0);
+  useLayoutEffect(() => {
+    const node = panel.current;
+    if (!node) return;
+    node.style.minHeight = loading && height.current ? `${height.current}px` : '';
+    if (!loading) height.current = node.offsetHeight;
+  });
+  return panel;
+}
+
 function QuantilePanel({ runId, onArtifactMissing }: { runId: string; onArtifactMissing: () => void }) {
   const { resolved } = useTheme();
   const palette = getChartPalette(resolved);
@@ -163,7 +176,8 @@ function QuantilePanel({ runId, onArtifactMissing }: { runId: string; onArtifact
   const [scope, setScope] = useState<'ALL' | 'REGIME' | 'YEAR'>('ALL');
   const [segment, setSegment] = useState('');
   const [horizon, setHorizon] = useState<3 | 5 | 10 | 20>(5);
-  const query = useQuery({ ...quantilesQuery(runId, universe, scope, horizon), placeholderData: keepPreviousData });
+  const query = useQuery(quantilesQuery(runId, universe, scope, horizon));
+  const panel = usePanelHeight(query.isLoading);
   useEffect(() => {
     if (artifactMissing(query.error)) onArtifactMissing();
   }, [onArtifactMissing, query.error]);
@@ -172,16 +186,12 @@ function QuantilePanel({ runId, onArtifactMissing }: { runId: string; onArtifact
   // Q1 and IC from different years/regimes do not form an aggregate.
   const selectedSegment = segments.includes(segment) ? segment : '';
   const needsSegment = segments.length > 1 && !selectedSegment;
-  const filtered = needsSegment ? [] : items.filter((item) => !selectedSegment || item.segment === selectedSegment);
-  const ordered = [...filtered].sort((left, right) => left.quantile - right.quantile);
+  const ordered = useMemo(() => needsSegment ? [] : items
+    .filter((item) => !selectedSegment || item.segment === selectedSegment)
+    .sort((left, right) => left.quantile - right.quantile), [items, needsSegment, selectedSegment]);
   const summary = ordered.find((item) => item.rank_ic !== null && item.rank_ic !== undefined) ?? ordered[0];
-  const animate = !prefersReducedMotion();
   const chartOption = useMemo<EChartsOption>(() => ({
-    animation: animate,
-    animationDuration: 240,
-    animationEasing: 'cubicOut',
-    animationDurationUpdate: 280,
-    animationEasingUpdate: 'cubicOut',
+    animation: false,
     grid: { left: 58, right: 20, top: 20, bottom: 34 },
     tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, backgroundColor: palette.tooltipBg, borderColor: palette.tooltipBorder, textStyle: { color: palette.tooltipText, fontSize: 12 }, formatter: (input: unknown) => {
       const params = Array.isArray(input) ? input as Array<{ axisValue?: unknown; value?: unknown; data?: unknown }> : [];
@@ -201,13 +211,13 @@ function QuantilePanel({ runId, onArtifactMissing }: { runId: string; onArtifact
       })),
       markLine: { silent: true, symbol: 'none', lineStyle: { color: palette.zeroLine, type: 'dashed' }, data: [{ yAxis: 0 }] },
     }],
-  }), [animate, ordered, palette]);
-  const chartRef = useECharts(chartOption, { merge: true });
+  }), [ordered, palette]);
+  const chartRef = useECharts(chartOption, { synchronous: true });
 
   useEffect(() => setSegment(''), [runId, scope]);
 
   return (
-    <section className="panel-surface overflow-hidden" aria-labelledby="quantile-title">
+    <section ref={panel} aria-busy={query.isLoading} className="panel-surface overflow-hidden" aria-labelledby="quantile-title">
       <div className="panel-header">
         <div>
           <div className="flex items-center gap-2">
@@ -272,14 +282,15 @@ function TradesPanel({ runId, strategyId, onArtifactMissing, onOpenStock }: {
       setCode(next);
     }
   }
-  const query = useQuery({ ...tradesQuery(runId, PAGE_SIZE, code, side, reason, offset), placeholderData: keepPreviousData });
+  const query = useQuery(tradesQuery(runId, PAGE_SIZE, code, side, reason, offset));
+  const panel = usePanelHeight(query.isLoading);
   useEffect(() => {
     if (artifactMissing(query.error)) onArtifactMissing();
   }, [onArtifactMissing, query.error]);
   const result = query.data;
 
   return (
-    <section className="panel-surface overflow-hidden" aria-labelledby="trades-title">
+    <section ref={panel} aria-busy={query.isLoading} className="panel-surface overflow-hidden" aria-labelledby="trades-title">
       <div className="panel-header">
         <div>
           <div className="flex items-center gap-2">
@@ -301,6 +312,9 @@ function TradesPanel({ runId, strategyId, onArtifactMissing, onOpenStock }: {
       </div>
       {stockQuery(codeInput) !== code && (
         <p role="status" className="border-b border-line bg-surface/50 px-5 py-2 text-xs text-muted">当前显示：{code || '全部证券'}。选择候选后应用新筛选。</p>
+      )}
+      {reasonInput.trim() !== reason && (
+        <p role="status" className="border-b border-line bg-surface/50 px-5 py-2 text-xs text-muted">当前原因：{reason || '全部'}。按回车应用新原因。</p>
       )}
       {query.isLoading ? <div className="p-5"><LoadingPanel label="读取成交明细…" /></div> : query.error ? <div className="p-5"><ErrorBanner error={errorFrom(query.error)} /></div> : (
         <>
@@ -388,9 +402,6 @@ export function BacktestLabPage({
   const didPrefillDates = useRef(false);
   const activeJob = jobs.find((job) => job.jobId === trackedBacktestJobId) ?? null;
   const [artifactMissingRunId, setArtifactMissingRunId] = useState<string | null>(null);
-  const onArtifactMissing = useCallback(() => {
-    if (selectedRunId) setArtifactMissingRunId(selectedRunId);
-  }, [selectedRunId]);
 
   const system = useQuery({ queryKey: ['system-status'], queryFn: () => requireApiData(window.tideseeker.api.getSystemStatus()), enabled: ready, retry: false });
   const strategies = useQuery({ queryKey: ['strategies'], queryFn: () => requireApiData(window.tideseeker.api.listStrategies()), enabled: ready, retry: false });
@@ -570,20 +581,26 @@ export function BacktestLabPage({
   const showReport = ready && Boolean(selectedRunId) && !switching;
   const detail = useQuery({ ...detailQuery(selectedRunId ?? ''), enabled: showReport, placeholderData: keepPreviousData });
   const nav = useQuery({ ...navQuery(selectedRunId ?? '', benchmark), enabled: showReport, placeholderData: keepPreviousData });
-  const navItems = nav.data?.items ?? EMPTY_NAV;
+  // Detail and NAV can resolve in either order. Do not publish a new series
+  // under old KPIs, nor keep an old line under the newly selected benchmark.
+  const reportTransitioning = detail.isPlaceholderData || nav.isPlaceholderData;
+  const navItems = !reportTransitioning && nav.data ? nav.data.items : EMPTY_NAV;
   const presentRegimes = useMemo(
     () => new Set(navItems.map((point) => point.signal_regime).filter((regime): regime is string => Boolean(regime))),
     [navItems],
   );
-  const navOption = useMemo(() => buildNavChartOption(navItems, resolved), [navItems, resolved]);
-  const navRef = useECharts(navOption, { merge: true });
+  const navOption = useMemo(() => navItems.length ? buildNavChartOption(navItems, resolved) : null, [navItems, resolved]);
+  const navRef = useECharts(navOption, { synchronous: true });
   const prefetchRun = useCallback((runId: string) => {
     if (!ready) return;
     void queryClient.prefetchQuery({ ...detailQuery(runId), staleTime: 30_000 });
     void queryClient.prefetchQuery({ ...navQuery(runId, benchmark), staleTime: 30_000 });
   }, [benchmark, queryClient, ready]);
-  const reportTransitioning = detail.isPlaceholderData || nav.isPlaceholderData;
 
+  const displayedRunId = detail.data?.run_id;
+  const onArtifactMissing = useCallback(() => {
+    if (displayedRunId) setArtifactMissingRunId(displayedRunId);
+  }, [displayedRunId]);
   const currentArtifactMissing = Boolean(selectedRunId)
     && (artifactMissingRunId === selectedRunId || artifactMissing(detail.error) || artifactMissing(nav.error));
   const detailError = errorFrom(detail.error);
@@ -591,9 +608,10 @@ export function BacktestLabPage({
   const historyError = errorFrom(history.error);
   const strategyError = errorFrom(strategies.error);
   const selectedAudit = detail.data?.audit;
+  const matchingSummary = selectedSummary?.run_id === detail.data?.run_id ? selectedSummary : undefined;
   const totalReturn = auditNumber(selectedAudit, 'total_return');
-  const turnover = auditNumber(selectedAudit, 'total_turnover') ?? selectedSummary?.total_turnover ?? null;
-  const tradeCount = auditNumber(selectedAudit, 'trade_count') ?? selectedSummary?.trade_count ?? null;
+  const turnover = auditNumber(selectedAudit, 'total_turnover') ?? matchingSummary?.total_turnover ?? null;
+  const tradeCount = auditNumber(selectedAudit, 'trade_count') ?? matchingSummary?.trade_count ?? null;
   const commission = auditNumber(selectedAudit, 'total_commission');
   const stampDuty = auditNumber(selectedAudit, 'total_stamp_duty');
   const slippage = auditNumber(selectedAudit, 'estimated_slippage_cost');
@@ -601,7 +619,7 @@ export function BacktestLabPage({
   const activeDays = auditNumber(selectedAudit, 'active_signal_days');
   const emptyDays = auditNumber(selectedAudit, 'empty_signal_days');
   const blockedEntries = selectedAudit ? Object.entries(selectedAudit).filter((entry): entry is [string, number] => entry[0].startsWith('blocked_') && typeof entry[1] === 'number' && Number.isFinite(entry[1])) : [];
-  const hasDownsample = typeof nav.data?.total === 'number' && nav.data.total > navItems.length;
+  const hasDownsample = !reportTransitioning && typeof nav.data?.total === 'number' && nav.data.total > navItems.length;
   const warnings = detail.data?.diagnostic_warnings ?? [];
   const chartIsEmpty = !nav.isLoading && navItems.length > 0 && !chartHasFiniteNav(navItems);
 
@@ -642,7 +660,6 @@ export function BacktestLabPage({
     }
   };
 
-  const pageErrors = !currentArtifactMissing ? detailError ?? navError : null;
 
   return (
     // History notices and report rows can resize independently. Neither
@@ -767,8 +784,8 @@ export function BacktestLabPage({
           </section>
         </aside>
 
-        <section className={`min-w-0 space-y-5 transition-opacity duration-150 ${reportTransitioning ? 'opacity-80' : 'opacity-100'}`} aria-label="回测诊断与可视化工作区" aria-busy={switching || reportTransitioning} inert={switching}>
-          {pageErrors && <ErrorBanner error={pageErrors} />}
+        <section className={`min-w-0 space-y-5 transition-opacity duration-150 ${reportTransitioning ? 'opacity-80' : 'opacity-100'}`} aria-label="回测诊断与可视化工作区" aria-busy={switching || reportTransitioning} inert={switching || detail.isPlaceholderData}>
+          {detail.isPlaceholderData && <p className="notice-strip" role="status">正在切换回测，以下为上一条记录的只读预览。</p>}
           {currentArtifactMissing ? (
             <ArtifactMissingCard runId={selectedRunId} onBack={() => setSelectedRunId(null)} />
           ) : !selectedRunId ? (
@@ -802,7 +819,7 @@ export function BacktestLabPage({
                 </div>
               </section>
 
-              <section className="panel-surface p-5" aria-labelledby="nav-title">
+              <section className="panel-surface p-5" aria-labelledby="nav-title" aria-busy={reportTransitioning}>
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-2.5">
                     <BarChart3 size={16} strokeWidth={1.6} className="text-muted" aria-hidden="true" />
@@ -830,7 +847,7 @@ export function BacktestLabPage({
                 <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line pt-2.5 text-xs text-muted">
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
                     <span className="flex items-center gap-1.5 text-secondary"><i className="w-4 border-t-2 border-tide" aria-hidden="true" />策略净值</span>
-                    <span className="flex items-center gap-1.5 text-secondary"><i className="w-4 border-t-2 border-dashed border-muted" aria-hidden="true" />{benchmark === '000300.SH' ? '沪深 300' : '中证全指'}</span>
+                    <span className="flex items-center gap-1.5 text-secondary"><i className="w-4 border-t-2 border-dashed border-muted" aria-hidden="true" />{reportTransitioning || !nav.data ? '对比基准' : nav.data.benchmark === '000300.SH' ? '沪深 300' : '中证全指'}</span>
                     <span className="flex items-center gap-1.5 text-secondary"><i className="regime-swatch border-fall/60 bg-fall/20" aria-hidden="true" />策略回撤</span>
                   </div>
                   <span className="hidden h-3.5 w-px bg-line sm:inline-block" aria-hidden="true" />
@@ -853,7 +870,17 @@ export function BacktestLabPage({
                     ))}
                   </div>
                 </div>
-                {nav.isLoading ? <div className="mt-4"><LoadingPanel label="读取净值序列…" /></div> : nav.error ? <div className="mt-4"><ErrorBanner error={navError} /></div> : navItems.length === 0 || chartIsEmpty ? <div className="mt-4 flex min-h-[350px] items-center justify-center rounded-xl bg-surface text-sm text-muted">当前回测没有可绘制的净值点</div> : <div className="workspace-chart mt-2 w-full" ref={navRef} role="img" aria-label="策略净值、基准净值、市场状态带与回撤图" />}
+                {nav.isLoading ? <div className="mt-4"><LoadingPanel label="读取净值序列…" /></div>
+                  : nav.error ? <div className="mt-4"><ErrorBanner error={navError} /></div>
+                  : !reportTransitioning && (!navItems.length || chartIsEmpty)
+                    ? <div className="mt-4 flex min-h-[350px] items-center justify-center rounded-xl bg-surface text-sm text-muted">当前回测没有可绘制的净值点</div>
+                    : (
+                      <div className="relative">
+                        <div className="workspace-chart mt-2 w-full" ref={navRef} role="img"
+                          aria-label="策略净值、基准净值、市场状态带与回撤图" aria-hidden={reportTransitioning} />
+                        {reportTransitioning && <div className="absolute inset-0 grid place-items-center bg-panel text-sm text-muted" role="status">正在更新净值和基准…</div>}
+                      </div>
+                    )}
                 <p className="mt-1.5 text-xs text-muted">净值按执行日展示，背景表示信号日收盘状态。下图为回撤；基准缺失处断线。</p>
               </section>
 

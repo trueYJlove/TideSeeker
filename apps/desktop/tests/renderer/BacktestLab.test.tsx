@@ -71,12 +71,12 @@ function defaultApi() {
     } })),
     listStrategies: vi.fn(async () => ({ data: { items: [{ id: 'a_share_regime_v1', version: '1', is_builtin: true, is_active: true, content_hash: 'abc' }], total: 1 } })),
     listBacktests: vi.fn(async () => ({ data: { items: [{ run_id: 'run-001', strategy_id: 'a_share_regime_v1', strategy_version: '1', start_date: '2025-01-01', end_date: '2025-03-31', total_return: 0.12, total_turnover: 1.4, trade_count: 32, pit_mode: null, has_delisted_data: null, created_at: '2025-04-01T08:30:00Z' }], total: 1, limit: 10, offset: 0 } })),
-    getBacktestDetail: vi.fn(async () => ({ data: detail })),
+    getBacktestDetail: vi.fn(async (runId?: string) => ({ data: { ...detail, run_id: runId ?? detail.run_id } })),
     getBacktestNav: vi.fn(async (_runId: string, query?: { benchmark?: '000300.SH' | '000985.CSI' }) => {
       const benchmark = query?.benchmark ?? '000300.SH';
       const benchmarkNav = benchmark === '000985.CSI' ? [0.98, 1.02] : [0.99, 1.01];
       return { data: {
-        run_id: 'run-001', total: 2, benchmark,
+        run_id: _runId, total: 2, benchmark,
         items: [
           navItem('2025-01-02', 'BULL_LARGE', 1, benchmarkNav[0] ?? null),
           navItem('2025-01-03', 'BULL_LARGE', 1.01, benchmarkNav[1] ?? null),
@@ -626,5 +626,99 @@ describe('BacktestLab workflow', () => {
 
     await within(report).findByText('run-002');
     expect(report.contains(navChart)).toBe(true);
+  });
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+describe('BacktestLab delayed responses', () => {
+  it('removes the old line before changing the active benchmark, then commits the full replacement without tweening', async () => {
+    const api = defaultApi();
+    const response = await api.getBacktestNav('run-001', { benchmark: '000985.CSI' });
+    renderPage(api);
+    const nav = within(await screen.findByRole('region', { name: '策略净值、基准与市场状态' }));
+    const chart = await nav.findByRole('img');
+    const delayed = deferred<typeof response>();
+    api.getBacktestNav.mockReturnValueOnce(delayed.promise);
+    chartMocks.chart.clear.mockClear();
+    fireEvent.click(nav.getByRole('button', { name: '中证全指' }));
+    expect(nav.getAllByText('中证全指')).toHaveLength(1);
+    expect(nav.getByText('正在更新净值和基准…')).toBeTruthy();
+    expect(nav.queryByRole('img')).toBeNull();
+    expect(chartMocks.chart.clear).toHaveBeenCalled();
+    delayed.resolve(response);
+    expect(await nav.findByRole('img')).toBe(chart);
+    expect(nav.getAllByText('中证全指')).toHaveLength(2);
+    expect(chartMocks.chart.setOption).toHaveBeenCalledWith(
+      expect.objectContaining({ animation: false, series: expect.arrayContaining([
+        expect.objectContaining({ id: 'benchmark-nav', data: [0.98, 1.02] }),
+      ]) }), { notMerge: true, lazyUpdate: false });
+  });
+
+  it.each(['detail', 'nav'])('does not mix runs if %s resolves first', async (first) => {
+    const api = defaultApi();
+    const run = (await api.listBacktests()).data.items[0]!;
+    const next = { ...run, run_id: 'run-002', strategy_id: 'next-strategy', trade_count: 801 };
+    const nextNav = await api.getBacktestNav(next.run_id);
+    const nextDetail = await api.getBacktestDetail(next.run_id);
+    const delayedDetail = deferred<typeof nextDetail>();
+    const delayedNav = deferred<typeof nextNav>();
+    api.listBacktests.mockResolvedValue({ data: { items: [run, next], total: 2, limit: 10, offset: 0 } });
+    renderPage(api);
+    const report = await screen.findByRole('region', { name: '回测诊断与可视化工作区' });
+    const chart = await within(report).findByRole('img', { name: /策略净值、基准净值/ });
+    api.getBacktestDetail.mockReturnValueOnce(delayedDetail.promise);
+    api.getBacktestNav.mockReturnValueOnce(delayedNav.promise);
+    fireEvent.click(screen.getByRole('button', { name: /next-strategy · 1/ }));
+    if (first === 'detail') {
+      delayedDetail.resolve(nextDetail);
+      await within(report).findByText(next.run_id);
+    } else {
+      delayedNav.resolve(nextNav);
+      await waitFor(() => expect(report.hasAttribute('inert')).toBe(true));
+      expect(within(report).getByText(run.run_id)).toBeTruthy();
+    }
+    expect(chart.getAttribute('aria-hidden')).toBe('true');
+    expect(within(report).getByText('正在更新净值和基准…')).toBeTruthy();
+    delayedDetail.resolve(nextDetail);
+    delayedNav.resolve(nextNav);
+    await within(report).findByText(next.run_id);
+    await waitFor(() => expect(chart.getAttribute('aria-hidden')).toBe('false'));
+    expect(report.hasAttribute('inert')).toBe(false);
+  });
+
+  it('drops stale trade links, summary, and quantile rows while the filters are pending', async () => {
+    const api = defaultApi();
+    renderPage(api, vi.fn());
+    await screen.findByText('龙头科技');
+    await screen.findByText('0.08');
+    const trades = deferred<Awaited<ReturnType<typeof api.listBacktestTrades>>>();
+    const quantiles = deferred<Awaited<ReturnType<typeof api.getBacktestQuantiles>>>();
+    api.listBacktestTrades.mockReturnValueOnce(trades.promise);
+    api.getBacktestQuantiles.mockReturnValueOnce(quantiles.promise);
+    fireEvent.change(screen.getByLabelText('成交方向'), { target: { value: 'SELL' } });
+    fireEvent.change(screen.getByLabelText('预测周期'), { target: { value: '20' } });
+    expect(screen.queryByText('龙头科技')).toBeNull();
+    expect(screen.queryByText('0.08')).toBeNull();
+    expect(screen.queryByText('Q1')).toBeNull();
+    expect(screen.getByText('读取成交明细…')).toBeTruthy();
+    expect(screen.getByText('读取分层数据…')).toBeTruthy();
+    trades.resolve({ data: { items: [], total: 0, limit: 10, offset: 0 } });
+    quantiles.resolve({ data: { items: [], total: 0 } });
+    await screen.findByText('该筛选条件下没有分层记录');
+    await waitFor(() => expect(screen.queryByText('读取成交明细…')).toBeNull());
+    expect(screen.queryByText('龙头科技')).toBeNull();
+  });
+
+  it('rejects an unexpected benchmark returned for the requested run', async () => {
+    const api = defaultApi();
+    api.getBacktestNav.mockResolvedValue(await api.getBacktestNav('run-001', { benchmark: '000985.CSI' }));
+    renderPage(api);
+    await screen.findAllByText(/净值与所选回测或基准不符/);
+    expect(screen.queryByRole('img', { name: /策略净值、基准净值/ })).toBeNull();
   });
 });

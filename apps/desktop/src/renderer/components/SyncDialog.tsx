@@ -5,7 +5,7 @@ import { SyncForm } from './SyncForm';
 interface SyncDialogProps {
   open: boolean;
   onClose: () => void;
-  dateBounds: { start: string; end: string } | null;
+  dateBounds: { start: string; end: string } | null | undefined;
   tushareConfigured: boolean | undefined;
   ready: boolean;
   syncBlocked: boolean;

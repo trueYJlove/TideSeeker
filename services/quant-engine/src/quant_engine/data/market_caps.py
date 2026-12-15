@@ -28,16 +28,6 @@ def _resolve_field(field: str, supplied: str) -> list[pl.Expr]:
     eligible_old = valid_cap(old) & (active | (origin == "NATIVE"))
     eligible_new = valid_cap(fresh) & (active | (supplied == "NATIVE"))
 
-    if supplied == "NATIVE":
-        # Partial share-count corrections must not create an impossible pair.
-        if field == "total":
-            other = pl.col("circ_mv")
-            conflict = old < other
-        else:
-            other = pl.col("total_mv")
-            conflict = old > other
-        eligible_old &= ~(valid_cap(other) & conflict)
-
     # Local Parquet imports can contain previously computed values. Do not
     # present them as native data or overwrite a known direct observation.
     prefer_old = eligible_old & (
@@ -63,6 +53,33 @@ def _resolve_field(field: str, supplied: str) -> list[pl.Expr]:
         .otherwise(kind)
         .alias(f"_{field}_mode"),
     ]
+
+
+def _consistent_pair(frame: pl.DataFrame) -> pl.DataFrame:
+    """Check after merging: even two individually valid inputs can conflict."""
+    conflict = (pl.col("circ_mv") > pl.col("total_mv")).fill_null(False)
+    if not frame.select(conflict.any()).item():
+        return frame
+
+    def priority(field: str) -> pl.Expr:
+        # Direct > unclassified > estimate. Prefer a correction to a retained
+        # value at equal confidence, and the total if both origins tie.
+        source = pl.col(f"{field}_source")
+        rank = (
+            pl.when(source == "NATIVE")
+            .then(2)
+            .when(source == "DERIVED_PE_TTM")
+            .then(0)
+            .otherwise(1)
+        )
+        return rank * 2 + (pl.col(f"_{field}_mode") != "RETAINED").cast(pl.Int8)
+
+    keep_total = priority("total") >= priority("circ")
+    return frame.with_columns(
+        pl.when(~(conflict & drop)).then(pl.col(column)).alias(column)
+        for field, drop in (("total", ~keep_total), ("circ", keep_total))
+        for column in (f"{field}_mv", f"{field}_source", f"_{field}_mode")
+    )
 
 
 def reconcile_caps(
@@ -103,6 +120,7 @@ def reconcile_caps(
     resolved = joined.with_columns(
         *_resolve_field("total", supplied), *_resolve_field("circ", supplied)
     )
+    resolved = _consistent_pair(resolved)
     # No rewritten sidecar for unchanged sources (the common overlap case).
     markers = resolved.select(affected.columns)
     changed = not markers.equals(joined.select(affected.columns))

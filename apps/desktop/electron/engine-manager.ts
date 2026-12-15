@@ -7,6 +7,7 @@ import { EventEmitter } from 'node:events';
 import { createInterface } from 'node:readline';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { portableLaunch, PortableWorkspaceError } from './portable';
 
 const STARTUP_TIMEOUT_MS = 15_000;
 const SHUTDOWN_TIMEOUT_MS = 2_000;
@@ -35,6 +36,7 @@ export type SpawnProcess = (
 
 export interface EngineManagerOptions {
   repoRoot: string;
+  portableWindows?: boolean;
   spawnProcess?: SpawnProcess;
   startupTimeoutMs?: number;
   shutdownTimeoutMs?: number;
@@ -98,11 +100,13 @@ export class EngineManager extends EventEmitter {
     this.startPromise = pendingStart;
 
     try {
-      const { command, args, cwd } = this.resolveLaunchCommand();
+      const { command, args, cwd, env } = this.options.portableWindows
+        ? portableLaunch(this.options.repoRoot)
+        : { ...this.resolveLaunchCommand(), env: process.env };
       const owner = randomBytes(32).toString('hex');
       const child = this.spawnProcess(command, args, {
         cwd,
-        env: { ...process.env, TIDESEEKER_ENGINE_OWNER: owner },
+        env: { ...env, TIDESEEKER_ENGINE_OWNER: owner },
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
         shell: false,
@@ -119,10 +123,12 @@ export class EngineManager extends EventEmitter {
         this.finishStart();
         void this.stopOwnedEngine(child);
       }, this.startupTimeoutMs);
-    } catch {
+    } catch (error) {
       this.setLifecycle({
         status: 'FAILED',
-        message: '引擎无法启动。请检查本机 Python 环境与工作区日志后重试。',
+        message: error instanceof PortableWorkspaceError
+          ? 'Beta 工作区必须是应用目录之外的独立本地绝对路径。请指定备份副本。'
+          : '引擎无法启动。请检查本机 Python 环境与工作区日志后重试。',
       });
       this.finishStart();
     }

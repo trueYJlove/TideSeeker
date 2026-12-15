@@ -45,15 +45,8 @@ function value(value: number | null | undefined, asPercent = false): string {
   return asPercent ? formatRatePercent(value, 6) : formatNullableNumber(value, 6);
 }
 
-export function prefersReducedMotion(): boolean {
-  return typeof window !== 'undefined'
-    && typeof window.matchMedia === 'function'
-    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-}
-
 export function buildNavChartOption(items: NavPoint[], theme: ResolvedTheme = 'light'): EChartsOption {
   const palette = getChartPalette(theme);
-  const animate = !prefersReducedMotion();
   const dates = items.map((point) => point.trade_date);
   const navValues = finiteValues(items.map((point) => point.nav));
   const benchmarkValues = finiteValues(items.map((point) => point.benchmark_nav));
@@ -66,11 +59,8 @@ export function buildNavChartOption(items: NavPoint[], theme: ResolvedTheme = 'l
   const tickLabel = { color: palette.axisLabel, hideOverlap: true, showMinLabel: false, showMaxLabel: false };
 
   return {
-    animation: animate,
-    animationDuration: 260,
-    animationEasing: 'cubicOut',
-    animationDurationUpdate: 300,
-    animationEasingUpdate: 'cubicOut',
+    // A cached switch must not tween between unrelated runs or benchmarks.
+    animation: false,
     color: [palette.accent, palette.benchmark, palette.fall],
     grid: [
       { left: 66, right: 22, top: 20, height: '49%' },

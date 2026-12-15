@@ -34,6 +34,7 @@ from quant_engine.api.routes import (
 )
 from quant_engine.api.sync_history import retry_sync_cleanup
 from quant_engine.config import WorkspaceConfig, initialize_workspace
+from quant_engine.data.sync_state import recover_sync
 from quant_engine.db.sqlite import initialize_database
 
 LOOPBACK = "127.0.0.1"
@@ -82,6 +83,7 @@ def create_app(
         await asyncio.to_thread(
             context.repository.fail_orphaned_jobs, "ENGINE_RESTARTED"
         )
+        await asyncio.to_thread(recover_sync, workspace)
         await asyncio.to_thread(retry_sync_cleanup, workspace)
         try:
             yield

@@ -455,7 +455,7 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
           <section className="grid grid-cols-1 gap-5 xl:grid-cols-[min(36%,36rem)_minmax(0,1fr)]">
             <div className="panel-surface p-5" aria-labelledby="sync-form-title">
               <div className="mb-4 flex items-center gap-2"><ArrowDownToLine size={16} strokeWidth={1.6} className="text-muted" aria-hidden="true" /><div><h2 className="text-base font-semibold text-ink" id="sync-form-title">增量同步</h2><p className="mt-0.5 text-xs text-muted">任务在本机后台执行，可在顶部查看进度。</p></div></div>
-              <SyncForm dateBounds={systemQuery.data?.market_date_bounds ?? null} tushareConfigured={systemQuery.data?.tushare_configured} ready={ready} syncBlocked={syncBlocked} />
+              <SyncForm dateBounds={systemQuery.data?.market_date_bounds} tushareConfigured={systemQuery.data?.tushare_configured} ready={ready} syncBlocked={syncBlocked} />
             </div>
 
             <SyncHistory tushareConfigured={systemQuery.data?.tushare_configured} />

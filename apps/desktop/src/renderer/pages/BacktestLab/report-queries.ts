@@ -1,10 +1,16 @@
-import { requireApiData } from '../../lib/api-client';
+import { ApiRequestError, requireApiData } from '../../lib/api-client';
 
 // The history handoff and the visible report must use identical query keys.
 export function detailQuery(runId: string) {
   return {
     queryKey: ['backtest', runId, 'detail'],
-    queryFn: () => requireApiData(window.tideseeker.api.getBacktestDetail(runId)),
+    queryFn: async () => {
+      const data = await requireApiData(window.tideseeker.api.getBacktestDetail(runId));
+      if (data.run_id !== runId) {
+        throw new ApiRequestError({ code: 'API_ERROR', message: '回测详情与所选记录不符，请重新加载。', details: null });
+      }
+      return data;
+    },
     retry: false,
   };
 }
@@ -12,7 +18,13 @@ export function detailQuery(runId: string) {
 export function navQuery(runId: string, benchmark: '000300.SH' | '000985.CSI') {
   return {
     queryKey: ['backtest', runId, 'nav', benchmark],
-    queryFn: () => requireApiData(window.tideseeker.api.getBacktestNav(runId, { benchmark, downsample: 1000 })),
+    queryFn: async () => {
+      const data = await requireApiData(window.tideseeker.api.getBacktestNav(runId, { benchmark, downsample: 1000 }));
+      if (data.run_id !== runId || data.benchmark !== benchmark) {
+        throw new ApiRequestError({ code: 'API_ERROR', message: '净值与所选回测或基准不符，请重新加载。', details: null });
+      }
+      return data;
+    },
     retry: false,
   };
 }

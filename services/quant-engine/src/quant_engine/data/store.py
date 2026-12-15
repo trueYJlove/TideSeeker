@@ -24,6 +24,7 @@ from quant_engine.data.generations import (
 from quant_engine.data.generations import (
     published_directory as published_directory,
 )
+from quant_engine.data.sync_state import RECEIPT
 from quant_engine.db.sqlite import transaction
 
 _IS_WINDOWS = os.name == "nt"
@@ -445,6 +446,7 @@ class ParquetStore:
             Iterable[tuple[str, pl.DataFrame, int | None]],
         ],
         before_switch: Callable[[], None] | None = None,
+        expected_baseline: Path | None = None,
     ) -> None:
         """Build a private generation and switch readers with one atomic rename."""
         staging = self._data_dir / ".staging"
@@ -455,6 +457,10 @@ class ParquetStore:
         ):
             with _STORAGE_LOCK.read_lock():
                 baseline = published_directory(self._data_dir)
+            if expected_baseline is not None and baseline != expected_baseline:
+                raise ValueError(
+                    "Market generation changed during download; retry sync"
+                )
             previous = ParquetStore(baseline)
             identifier = uuid4().hex
             directory = self._data_dir / ".generations" / identifier
@@ -478,6 +484,14 @@ class ParquetStore:
                     staged = Path(temp) / f"{sequence}.parquet"
                     destination = candidate._stage(name, frame, year, staged)
                     replace_staged_file(staged, destination)
+                # Non-sync writers (e.g. regime rebuilds) must carry forward
+                # the last sync receipt, including an unacknowledged switch.
+                if (
+                    baseline != self._data_dir
+                    and not (directory / RECEIPT).exists()
+                    and (baseline / RECEIPT).is_file()
+                ):
+                    shutil.copyfile(baseline / RECEIPT, directory / RECEIPT)
                 record_parent(directory, baseline, self._data_dir)
                 pointer = Path(temp) / "CURRENT"
                 pointer.write_text(identifier, encoding="ascii")
