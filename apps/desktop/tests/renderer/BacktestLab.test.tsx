@@ -9,8 +9,15 @@ import { BacktestLabPage } from '../../src/renderer/pages/BacktestLab';
 import { buildNavChartOption, buildRegimeSegments, chartHasFiniteNav } from '../../src/renderer/pages/BacktestLab/chart-utils';
 
 const chartMocks = vi.hoisted(() => {
-  const chart = { setOption: vi.fn(), clear: vi.fn(), resize: vi.fn(), dispose: vi.fn(), isDisposed: vi.fn(() => false) };
-  return { chart, init: vi.fn(() => chart) };
+  const buildChart = () => ({
+    setOption: vi.fn(), clear: vi.fn(), resize: vi.fn(), convertToPixel: vi.fn((_axis: unknown, _base: unknown) => 80),
+    dispose: vi.fn(), isDisposed: vi.fn(() => false),
+  });
+  const chart = buildChart();
+  const quantileChart = buildChart();
+  const resolveChart = (element: HTMLElement) => element.getAttribute('aria-label') === '分位组超额收益柱状图'
+    ? quantileChart : chart;
+  return { chart, quantileChart, resolveChart, init: vi.fn(resolveChart) };
 });
 
 vi.mock('echarts', () => ({ init: chartMocks.init }));
@@ -661,7 +668,7 @@ describe('BacktestLab delayed responses', () => {
     expect(nav.getAllByText('中证全指')).toHaveLength(2);
     expect(chartMocks.chart.setOption).toHaveBeenCalledWith(
       expect.objectContaining({ animation: false, series: expect.arrayContaining([
-        expect.objectContaining({ id: 'benchmark-nav:run-001', data: [0.98, 1.02] }),
+        expect.objectContaining({ id: 'benchmark-nav', data: [0.98, 1.02] }),
       ]) }), { notMerge: true, lazyUpdate: false });
   });
 
@@ -710,7 +717,7 @@ describe('BacktestLab delayed responses', () => {
     expect(report.contains(chart)).toBe(true);
     expect(chartMocks.chart.clear).not.toHaveBeenCalled();
     expect(chartMocks.chart.setOption).toHaveBeenCalledWith(
-      expect.objectContaining({ animation: true, animationDurationUpdate: 0, series: expect.arrayContaining([expect.objectContaining({ data: [1, 0.92] })]) }),
+      expect.objectContaining({ animation: false, series: expect.arrayContaining([expect.objectContaining({ data: [1, 0.92] })]) }),
       { notMerge: true, lazyUpdate: false });
   });
 
@@ -762,7 +769,11 @@ describe('BacktestLab delayed responses', () => {
     expect(within(report).queryByRole('img', { name: /策略净值、基准净值/ })).toBeNull();
   });
 
-  it.each([false, true])('animates only changed text and curves on a fully cached switch (reduced motion: %s)', async (reduced) => {
+  it.each([
+    { reduced: false, changed: true },
+    { reduced: true, changed: true },
+    { reduced: false, changed: false },
+  ])('uses the prototype plot entry only when the geometry changes ($reduced, $changed)', async ({ reduced, changed }) => {
     const api = defaultApi();
     const run = (await api.listBacktests()).data.items[0]!;
     const next = { ...run, run_id: 'run-002', strategy_id: 'cached' };
@@ -770,7 +781,13 @@ describe('BacktestLab delayed responses', () => {
     const { client } = renderPage(api);
     const report = screen.getByRole('region', { name: '回测诊断与可视化工作区' });
     const chart = await within(report).findByRole('img', { name: /策略净值、基准净值/ });
-    const animate = vi.fn(() => ({ cancel: vi.fn() }));
+    const canvases = [1, 2].map((level) => {
+      const node = document.createElement('canvas');
+      node.dataset.zrDomId = `zr_${level}`;
+      chart.append(node);
+      return node;
+    });
+    const animate = vi.fn((_frames: Keyframe[], _options: KeyframeAnimationOptions) => ({ cancel: vi.fn() }));
     const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'animate');
     Object.defineProperty(HTMLElement.prototype, 'animate', { configurable: true, value: animate });
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: reduced && query === '(prefers-reduced-motion: reduce)' }));
@@ -781,7 +798,7 @@ describe('BacktestLab delayed responses', () => {
         ...cachedDetail, audit: { ...cachedDetail.audit, total_return: 0.23 },
       });
       client.setQueryData(['backtest', next.run_id, 'nav', '000300.SH'], {
-        ...cachedNav, items: cachedNav.items.map((point, i) => i === 0 ? { ...point, nav: 1.17 } : point),
+        ...cachedNav, items: cachedNav.items.map((point, i) => changed && i === 0 ? { ...point, nav: 1.17 } : point),
       });
       chartMocks.chart.clear.mockClear();
       fireEvent.click(screen.getByRole('button', { name: /cached · 1/ }));
@@ -789,25 +806,64 @@ describe('BacktestLab delayed responses', () => {
       expect(report.hasAttribute('inert')).toBe(false);
       expect(report.contains(chart)).toBe(true);
       expect(chartMocks.chart.clear).not.toHaveBeenCalled();
-      const updated = within(report).getByText('+23%');
-      expect(animate.mock.contexts).not.toContain(report);
-      expect(animate.mock.contexts).not.toContain(within(report).getByText('+42%'));
-      if (reduced) expect(animate).not.toHaveBeenCalled();
+      expect(within(report).getByText('+23%')).toBeTruthy();
+      if (reduced || !changed) expect(animate).not.toHaveBeenCalled();
       else {
-        expect(animate.mock.contexts).toContain(updated);
-        expect(animate).toHaveBeenCalledWith(
-          [{ opacity: 0.55 }, { opacity: 1 }],
-          { duration: 360, easing: 'cubic-bezier(0.33, 0, 0.67, 1)' },
-        );
+        expect(animate.mock.contexts).toEqual(canvases);
+        const [frames, timing] = animate.mock.calls[0]!;
+        expect(timing.duration).toBe(1000);
+        expect(frames[0]).toMatchObject({ transform: 'scaleY(0)', transformOrigin: '0 80px' });
+        expect(frames[16]).toMatchObject({ offset: 0.5, transform: 'scaleY(0.9375)' });
+        expect(frames[32]?.transform).toBe('scaleY(1)');
+        expect(chartMocks.chart.convertToPixel).toHaveBeenCalledWith({ yAxisIndex: 1 }, 0);
       }
       expect(chartMocks.chart.setOption).toHaveBeenCalledWith(expect.objectContaining({
-        animation: !reduced,
-        series: expect.arrayContaining([expect.objectContaining({ id: 'strategy-nav:run-002', data: [1.17, 1.01] })]),
+        animation: false,
+        series: expect.arrayContaining([expect.objectContaining({
+          id: 'strategy-nav', data: [changed ? 1.17 : 1, 1.01],
+        })]),
       }), { notMerge: true, lazyUpdate: false });
     } finally {
       if (original) Object.defineProperty(HTMLElement.prototype, 'animate', original);
       else Reflect.deleteProperty(HTMLElement.prototype, 'animate');
       vi.unstubAllGlobals();
+    }
+  });
+
+  it('animates new quantile bars from zero even when the new chart mounts after the report', async () => {
+    const api = defaultApi();
+    const run = (await api.listBacktests()).data.items[0]!;
+    const next = { ...run, run_id: 'run-002', strategy_id: 'delayed-bars' };
+    api.listBacktests.mockResolvedValue({ data: { items: [run, next], total: 2, limit: 10, offset: 0 } });
+    const pending = deferred<Awaited<ReturnType<typeof api.getBacktestQuantiles>>>();
+    api.getBacktestQuantiles.mockImplementation((id) => id === next.run_id
+      ? pending.promise : Promise.resolve({ data: { total: 1, items: [quantile('ALL', 'ALL')] } }));
+    const animate = vi.fn(() => ({ cancel: vi.fn() }));
+    chartMocks.init.mockImplementation((element) => {
+      if (element.getAttribute('aria-label') === '分位组超额收益柱状图') {
+        const canvas = document.createElement('canvas');
+        canvas.dataset.zrDomId = 'zr_1';
+        canvas.animate = animate as unknown as typeof canvas.animate;
+        element.append(canvas);
+      }
+      return chartMocks.resolveChart(element);
+    });
+    try {
+      renderPage(api);
+      const oldChart = await screen.findByRole('img', { name: '分位组超额收益柱状图' });
+      expect(animate).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: /delayed-bars · 1/ }));
+      await screen.findByText('读取分层数据…');
+      expect(oldChart.isConnected).toBe(false);
+      expect(animate).not.toHaveBeenCalled();
+      pending.resolve({ data: { total: 1, items: [{
+        ...quantile('ALL', 'ALL'), mean_excess_return: -0.023,
+      }] } });
+      const newChart = await screen.findByRole('img', { name: '分位组超额收益柱状图' });
+      expect(animate.mock.contexts).toEqual([newChart.querySelector('canvas')]);
+      expect(chartMocks.quantileChart.convertToPixel).toHaveBeenCalledWith({ yAxisIndex: 0 }, 0);
+    } finally {
+      chartMocks.init.mockImplementation(chartMocks.resolveChart);
     }
   });
 

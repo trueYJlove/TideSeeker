@@ -5,6 +5,7 @@ import { regimeLabel } from '../../../shared/labels';
 import { buildRegimeSegments, escapeHtml, getChartPalette } from '../../lib/chart-theme';
 import type { RegimeSegment, RegimeName } from '../../lib/chart-theme';
 import type { ResolvedTheme } from '../../lib/theme';
+import { DRAWDOWN_PLOT_LAYER, NAV_PLOT_LAYER } from './plot-entry';
 
 export { buildRegimeSegments, escapeHtml, REGIME_COLORS } from '../../lib/chart-theme';
 export type { RegimeSegment } from '../../lib/chart-theme';
@@ -45,7 +46,7 @@ function value(value: number | null | undefined, asPercent = false): string {
   return asPercent ? formatRatePercent(value, 6) : formatNullableNumber(value, 6);
 }
 
-export function buildNavChartOption(items: NavPoint[], theme: ResolvedTheme = 'light', runId?: string): EChartsOption {
+export function buildNavChartOption(items: NavPoint[], theme: ResolvedTheme = 'light'): EChartsOption {
   const palette = getChartPalette(theme);
   const dates = items.map((point) => point.trade_date);
   const navValues = finiteValues(items.map((point) => point.nav));
@@ -58,8 +59,6 @@ export function buildNavChartOption(items: NavPoint[], theme: ResolvedTheme = 'l
   // The extrema are padded, not data points. Label only the readable interior ticks.
   const tickLabel = { color: palette.axisLabel, hideOverlap: true, showMinLabel: false, showMaxLabel: false };
 
-  // A new run needs fresh series views, even when the canvas instance is reused.
-  const seriesId = (name: string) => runId ? name + ":" + runId : name;
   return {
     // A cached switch must not tween between unrelated runs or benchmarks.
     animation: false,
@@ -105,27 +104,27 @@ export function buildNavChartOption(items: NavPoint[], theme: ResolvedTheme = 'l
     ],
     series: [
       {
-        id: seriesId('strategy-nav'),
+        id: 'strategy-nav', zlevel: NAV_PLOT_LAYER,
         name: '策略净值', type: 'line', xAxisIndex: 0, yAxisIndex: 0,
         data: items.map((point) => Number.isFinite(point.nav) ? point.nav : null),
         showSymbol: items.length === 1, symbolSize: 7, connectNulls: false,
         lineStyle: { width: 2.3 },
-        markArea: { silent: true, data: areas },
+        markArea: { zlevel: 0, silent: true, data: areas },
       },
       {
-        id: seriesId('benchmark-nav'),
+        id: 'benchmark-nav', zlevel: NAV_PLOT_LAYER,
         name: '基准净值', type: 'line', xAxisIndex: 0, yAxisIndex: 0,
         data: items.map((point) => Number.isFinite(point.benchmark_nav) ? point.benchmark_nav : null),
         showSymbol: items.length === 1, symbolSize: 6, connectNulls: false,
         lineStyle: { width: 1.6, type: 'dashed' },
       },
       {
-        id: seriesId('drawdown'),
+        id: 'drawdown', zlevel: DRAWDOWN_PLOT_LAYER,
         name: '回撤', type: 'line', xAxisIndex: 1, yAxisIndex: 1,
         data: items.map((point) => Number.isFinite(point.drawdown) ? point.drawdown : null),
         showSymbol: items.length === 1, symbolSize: 6, connectNulls: false,
         lineStyle: { width: 1.6, color: palette.fall }, areaStyle: { color: palette.fallArea },
-        markArea: { silent: true, data: areas },
+        markArea: { zlevel: 0, silent: true, data: areas },
       },
     ],
   };

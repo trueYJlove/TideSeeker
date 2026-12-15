@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 
 const previewNotice = {
   history: '正在切换回测 · 上一条记录只读预览',
@@ -33,21 +33,4 @@ export function ReportWorkspace({ mode, children }: ReportWorkspaceProps) {
       </section>
     </div>
   );
-}
-
-/** Animate the replacement text only; the exact value is present from the first paint. */
-export function ReportValue({ value }: { value: string }) {
-  const node = useRef<HTMLSpanElement>(null);
-  const previous = useRef(value);
-  useLayoutEffect(() => {
-    const changed = previous.current !== value;
-    previous.current = value;
-    if (!changed || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
-    const animation = node.current?.animate?.(
-      [{ opacity: 0.55 }, { opacity: 1 }],
-      { duration: 360, easing: 'cubic-bezier(0.33, 0, 0.67, 1)' },
-    );
-    return () => animation?.cancel();
-  }, [value]);
-  return <span ref={node}>{value}</span>;
 }

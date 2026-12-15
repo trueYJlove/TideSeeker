@@ -18,8 +18,9 @@ import { STOCK_CODE, stockQuery } from '../../lib/stock-search';
 import { ErrorBanner } from '../../components/ErrorBanner';
 import { useConfirmation } from '../../components/ConfirmationDialog';
 import { detailQuery, navQuery, quantilesQuery, tradesQuery } from './report-queries';
-import { ReportValue, ReportWorkspace } from './ReportWorkspace';
+import { ReportWorkspace } from './ReportWorkspace';
 import { buildNavChartOption, chartHasFiniteNav } from './chart-utils';
+import { animateNavEntry, animateQuantileEntry, QUANTILE_PLOT_LAYER } from './plot-entry';
 
 type BacktestRequest = components['schemas']['BacktestRequest'];
 type PortfolioSettings = components['schemas']['PortfolioSettingsRequest'];
@@ -131,7 +132,7 @@ function MetricCard({ label, value, tone, prominent = false }: { label: string; 
   return (
     <div className="kpi-cell">
       <div className="text-xs font-medium text-muted">{label}</div>
-      <div className={`${prominent ? 'kpi-value' : 'mt-1.5 text-lg font-semibold tracking-tight tabular-nums'} [overflow-wrap:anywhere] ${tone ?? 'text-ink'}`}><ReportValue value={value} /></div>
+      <div className={`${prominent ? 'kpi-value' : 'mt-1.5 text-lg font-semibold tracking-tight tabular-nums'} [overflow-wrap:anywhere] ${tone ?? 'text-ink'}`}>{value}</div>
     </div>
   );
 }
@@ -201,7 +202,7 @@ function QuantilePanel({ runId, onArtifactMissing }: { runId: string; onArtifact
     .filter((item) => !selectedSegment || item.segment === selectedSegment)
     .sort((left, right) => left.quantile - right.quantile), [items, needsSegment, selectedSegment]);
   const summary = ordered.find((item) => item.rank_ic !== null && item.rank_ic !== undefined) ?? ordered[0];
-  const chartOption = useMemo<EChartsOption>(() => ({
+  const chartOption = useMemo<EChartsOption | null>(() => ordered.length === 0 ? null : ({
     animation: false,
     grid: { left: 58, right: 20, top: 20, bottom: 34 },
     tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, backgroundColor: palette.tooltipBg, borderColor: palette.tooltipBorder, textStyle: { color: palette.tooltipText, fontSize: 12 }, formatter: (input: unknown) => {
@@ -215,15 +216,21 @@ function QuantilePanel({ runId, onArtifactMissing }: { runId: string; onArtifact
     yAxis: { type: 'value', axisLabel: { color: palette.axisLabel, formatter: (value: number) => `${formatNullableNumber(value * 100, 1)}%` }, splitLine: { lineStyle: { color: palette.splitLine } } },
     series: [{
       id: 'quantile-excess',
-      name: '超额收益', type: 'bar', barMaxWidth: 42,
+      name: '超额收益', type: 'bar', barMaxWidth: 42, zlevel: QUANTILE_PLOT_LAYER,
       data: ordered.map((row) => ({
         value: typeof row.mean_excess_return === 'number' && Number.isFinite(row.mean_excess_return) ? row.mean_excess_return : null,
         itemStyle: { color: (row.mean_excess_return ?? 0) >= 0 ? palette.rise : palette.fall, borderRadius: [4, 4, 0, 0] },
       })),
-      markLine: { silent: true, symbol: 'none', lineStyle: { color: palette.zeroLine, type: 'dashed' }, data: [{ yAxis: 0 }] },
+      markLine: { zlevel: 0, silent: true, symbol: 'none', lineStyle: { color: palette.zeroLine, type: 'dashed' }, data: [{ yAxis: 0 }] },
     }],
   }), [ordered, palette]);
-  const chartRef = useECharts(chartOption, { synchronous: true });
+  const drawing = useMemo(() => JSON.stringify(ordered.map((row) => [
+    row.quantile, row.mean_excess_return,
+  ])), [ordered]);
+  const chartRef = useECharts(chartOption, {
+    synchronous: true,
+    entry: { run: runId, drawing, animate: animateQuantileEntry },
+  });
 
   useEffect(() => setSegment(''), [runId, scope]);
 
@@ -618,12 +625,12 @@ export function BacktestLabPage({
     () => new Set(navItems.map((point) => point.signal_regime).filter((regime): regime is string => Boolean(regime))),
     [navItems],
   );
-  const navOption = useMemo(() => navItems.length ? buildNavChartOption(navItems, resolved, nav?.run_id) : null, [navItems, resolved, nav?.run_id]);
+  const navOption = useMemo(() => navItems.length ? buildNavChartOption(navItems, resolved) : null, [navItems, resolved]);
   const drawing = useMemo(() => JSON.stringify(navItems.map((point) => [
     point.trade_date, point.signal_regime, point.nav, point.benchmark_nav, point.drawdown,
   ])), [navItems]);
   const navRef = useECharts(navOption, {
-    synchronous: true, ...(nav ? { reveal: { run: nav.run_id, drawing } } : {}),
+    synchronous: true, ...(nav ? { entry: { run: nav.run_id, drawing, animate: animateNavEntry } } : {}),
   });
   const prefetchRun = useCallback((runId: string) => {
     if (!ready) return;
@@ -840,7 +847,7 @@ export function BacktestLabPage({
               )}
 
               <section className="space-y-3 [overflow-wrap:anywhere]">
-                <div className="flex flex-wrap items-baseline justify-between gap-4 px-0.5"><div><div className="flex flex-wrap items-baseline gap-2.5"><h2 className="text-base font-semibold tracking-tight text-ink"><ReportValue value={runStrategyLabel(detail)} /></h2><span className="font-mono text-xs font-medium text-muted tabular-nums"><ReportValue value={detail.run_id.slice(0, 12)} /></span></div><p className="mt-0.5 text-xs text-muted tabular-nums"><ReportValue value={`${formatDateRange({ start: detail.start_date, end: detail.end_date })} · ${displayDateTime(detail.created_at)}`} /></p></div><span className="inline-flex items-center gap-1.5 text-xs text-muted"><CircleHelp size={13} />指标来源于本地回测产物</span></div>
+                <div className="flex flex-wrap items-baseline justify-between gap-4 px-0.5"><div><div className="flex flex-wrap items-baseline gap-2.5"><h2 className="text-base font-semibold tracking-tight text-ink">{runStrategyLabel(detail)}</h2><span className="font-mono text-xs font-medium text-muted tabular-nums">{detail.run_id.slice(0, 12)}</span></div><p className="mt-0.5 text-xs text-muted tabular-nums">{`${formatDateRange({ start: detail.start_date, end: detail.end_date })} · ${displayDateTime(detail.created_at)}`}</p></div><span className="inline-flex items-center gap-1.5 text-xs text-muted"><CircleHelp size={13} />指标来源于本地回测产物</span></div>
                 <div className="kpi-matrix grid-cols-2 sm:grid-cols-3 lg:grid-cols-5">
                   <MetricCard prominent label="总收益" value={formatPercent(totalReturn)} tone={changeTone(totalReturn)} />
                   <MetricCard prominent label="年化收益" value={formatPercent(detail.kpis.annualized_return)} tone={changeTone(detail.kpis.annualized_return)} />
@@ -925,31 +932,31 @@ export function BacktestLabPage({
                     </div>
                     <div className="flex items-center justify-between gap-3 py-3">
                       <span className="text-muted">佣金</span>
-                      <span className="font-medium text-ink"><ReportValue value={commission === null ? '—' : `¥${formatNullableNumber(commission, 2)}`} /></span>
+                      <span className="font-medium text-ink">{commission === null ? '—' : `¥${formatNullableNumber(commission, 2)}`}</span>
                     </div>
                     <div className="flex items-center justify-between gap-3 py-3">
                       <span className="text-muted">印花税</span>
-                      <span className="font-medium text-ink"><ReportValue value={stampDuty === null ? '—' : `¥${formatNullableNumber(stampDuty, 2)}`} /></span>
+                      <span className="font-medium text-ink">{stampDuty === null ? '—' : `¥${formatNullableNumber(stampDuty, 2)}`}</span>
                     </div>
                     <div className="flex items-center justify-between gap-3 py-3">
                       <span className="text-muted">估算滑点</span>
-                      <span className="font-medium text-ink"><ReportValue value={slippage === null ? '—' : `¥${formatNullableNumber(slippage, 2)}`} /></span>
+                      <span className="font-medium text-ink">{slippage === null ? '—' : `¥${formatNullableNumber(slippage, 2)}`}</span>
                     </div>
                     <div className="flex items-center justify-between gap-3 py-3">
                       <span className="text-muted">成交笔数</span>
-                      <span className="font-medium text-ink"><ReportValue value={formatNullableNumber(tradeCount, 0)} /></span>
+                      <span className="font-medium text-ink">{formatNullableNumber(tradeCount, 0)}</span>
                     </div>
                     <div className="flex items-center justify-between gap-3 py-3">
                       <span className="text-muted">双边换手率</span>
-                      <span className="font-medium text-ink"><ReportValue value={formatRatePercent(turnover)} /></span>
+                      <span className="font-medium text-ink">{formatRatePercent(turnover)}</span>
                     </div>
                     <div className="flex items-center justify-between gap-3 py-3">
                       <span className="text-muted">有效信号日</span>
-                      <span className="font-medium text-ink"><ReportValue value={formatNullableNumber(activeDays, 0)} /></span>
+                      <span className="font-medium text-ink">{formatNullableNumber(activeDays, 0)}</span>
                     </div>
                     <div className="flex items-center justify-between gap-3 py-3">
                       <span className="text-muted">空信号日</span>
-                      <span className={`font-medium ${emptyDays !== null && emptyDays > 0 ? 'text-warning' : 'text-ink'}`}><ReportValue value={formatNullableNumber(emptyDays, 0)} /></span>
+                      <span className={`font-medium ${emptyDays !== null && emptyDays > 0 ? 'text-warning' : 'text-ink'}`}>{formatNullableNumber(emptyDays, 0)}</span>
                     </div>
                   </div>
                   {blockedEntries.length > 0 && (

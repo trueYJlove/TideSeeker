@@ -2,16 +2,22 @@ import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import * as echarts from 'echarts';
 import type { ECharts, EChartsOption } from 'echarts';
 
+type ChartEntry = {
+  run: string;
+  drawing: string;
+  animate: (chart: ECharts, element: HTMLDivElement, option: EChartsOption) => (() => void) | undefined;
+};
+
 /** Owns one ECharts instance and its resize/listener lifecycle. */
 export function useECharts(
   option: EChartsOption | null,
-  options?: { synchronous?: boolean; reveal?: { run: string; drawing: string } },
+  options?: { synchronous?: boolean; entry?: ChartEntry },
 ): React.RefCallback<HTMLDivElement> {
   const [element, setElement] = useState<HTMLDivElement | null>(null);
   const chartRef = useRef<ECharts | null>(null);
   const previousDrawing = useRef<{ run: string; drawing: string } | null>(null);
-  const run = options?.reveal?.run;
-  const drawing = options?.reveal?.drawing;
+  const cancelEntry = useRef<(() => void) | undefined>(undefined);
+  const { run, drawing, animate } = options?.entry ?? {};
   const synchronous = options?.synchronous ?? false;
   const elementRef = useCallback((node: HTMLDivElement | null) => setElement(node), []);
 
@@ -20,13 +26,18 @@ export function useECharts(
 
     const chart = echarts.init(element, undefined, { renderer: 'canvas' });
     chartRef.current = chart;
-    previousDrawing.current = null;
-
     let frame = 0;
+    let { clientWidth: width, clientHeight: height } = element;
     const scheduleResize = () => {
       if (frame) cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         frame = 0;
+        // ResizeObserver also fires after the initial observation; an unchanged
+        // viewport must not cancel a newly mounted plot's entry.
+        if (element.clientWidth === width && element.clientHeight === height) return;
+        ({ clientWidth: width, clientHeight: height } = element);
+        cancelEntry.current?.();
+        cancelEntry.current = undefined;
         if (!chart.isDisposed()) chart.resize();
       });
     };
@@ -37,6 +48,8 @@ export function useECharts(
     window.addEventListener('resize', scheduleResize, { passive: true });
 
     return () => {
+      cancelEntry.current?.();
+      cancelEntry.current = undefined;
       if (frame) cancelAnimationFrame(frame);
       observer?.disconnect();
       window.removeEventListener('resize', scheduleResize);
@@ -46,22 +59,24 @@ export function useECharts(
   }, [element]);
 
   useLayoutEffect(() => {
-    if (!chartRef.current || chartRef.current.isDisposed()) return;
+    const chart = chartRef.current;
+    if (!element || !chart || chart.isDisposed()) return;
+    cancelEntry.current?.();
+    cancelEntry.current = undefined;
     if (option === null) {
-      previousDrawing.current = null;
-      chartRef.current.clear();
+      // A delayed plot can detach and remount before its next run arrives.
+      if (run === undefined) previousDrawing.current = null;
+      chart.clear();
       return;
     }
     const prev = previousDrawing.current;
-    previousDrawing.current = run && drawing ? { run, drawing } : null;
-    const reveal = prev && run && drawing && prev.run !== run && prev.drawing !== drawing
-      && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    // Non-merging line initialization reveals final geometry, rather than interpolating
-    // old values under the new axes. The new series and labels commit in the same paint.
-    chartRef.current.setOption(reveal
-      ? { ...option, animation: true, animationDuration: 260, animationEasing: 'cubicOut', animationDurationUpdate: 0 }
-      : option, { notMerge: true, lazyUpdate: !synchronous });
-  }, [element, synchronous, option, run, drawing]);
+    previousDrawing.current = run !== undefined && drawing !== undefined ? { run, drawing } : null;
+    chart.setOption(option, { notMerge: true, lazyUpdate: !synchronous });
+    if (animate && prev && prev.run !== run && prev.drawing !== drawing
+      && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      cancelEntry.current = animate(chart, element, option);
+    }
+  }, [element, synchronous, option, run, drawing, animate]);
 
   return elementRef;
 }
