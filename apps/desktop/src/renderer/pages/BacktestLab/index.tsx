@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { keepPreviousData, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, ArrowDownUp, BarChart3, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Play, RefreshCw, RotateCw, Search, Settings2, Table2, WalletCards } from 'lucide-react';
 import type { components } from '../../../shared/api-types';
 import type { ApiError } from '../../../shared/ipc-contract';
@@ -18,12 +18,18 @@ import { STOCK_CODE, stockQuery } from '../../lib/stock-search';
 import { ErrorBanner } from '../../components/ErrorBanner';
 import { useConfirmation } from '../../components/ConfirmationDialog';
 import { detailQuery, navQuery, quantilesQuery, tradesQuery } from './report-queries';
+import { ReportWorkspace } from './ReportWorkspace';
 import { buildNavChartOption, chartHasFiniteNav } from './chart-utils';
 
 type BacktestRequest = components['schemas']['BacktestRequest'];
 type PortfolioSettings = components['schemas']['PortfolioSettingsRequest'];
 type RunSummary = components['schemas']['BacktestRunSummary'];
 type BacktestDetail = components['schemas']['BacktestDetailResponse'];
+type ReportSnapshot = {
+  detail: BacktestDetail;
+  nav: components['schemas']['BacktestNavResponse'];
+  summary: RunSummary | undefined;
+};
 type QuantileRow = components['schemas']['BacktestQuantileRow'];
 type BacktestTrade = components['schemas']['BacktestTrade'];
 type Audit = BacktestDetail['audit'];
@@ -55,6 +61,11 @@ function auditNumber(audit: Audit | undefined, key: string): number | null {
 
 function errorFrom(value: unknown) {
   return value instanceof ApiRequestError ? value.apiError : null;
+}
+
+function reportError(error: unknown): ApiError | null {
+  if (!error) return null;
+  return errorFrom(error) ?? { code: 'API_ERROR', message: '无法读取回测数据，请稍后重试。', details: null };
 }
 
 function artifactMissing(value: unknown): boolean {
@@ -579,12 +590,30 @@ export function BacktestLabPage({
   }, [activeJob, queryClient, setSelectedRunId, setHistoryView]);
 
   const showReport = ready && Boolean(selectedRunId) && !switching;
-  const detail = useQuery({ ...detailQuery(selectedRunId ?? ''), enabled: showReport, placeholderData: keepPreviousData });
-  const nav = useQuery({ ...navQuery(selectedRunId ?? '', benchmark), enabled: showReport, placeholderData: keepPreviousData });
-  // Detail and NAV can resolve in either order. Do not publish a new series
-  // under old KPIs, nor keep an old line under the newly selected benchmark.
-  const reportTransitioning = detail.isPlaceholderData || nav.isPlaceholderData;
-  const navItems = !reportTransitioning && nav.data ? nav.data.items : EMPTY_NAV;
+  const detailQueryResult = useQuery({ ...detailQuery(selectedRunId ?? ''), enabled: showReport });
+  const navQueryResult = useQuery({ ...navQuery(selectedRunId ?? '', benchmark), enabled: showReport });
+  const currentArtifactMissing = Boolean(selectedRunId)
+    && (artifactMissingRunId === selectedRunId || artifactMissing(detailQueryResult.error) || artifactMissing(navQueryResult.error));
+
+  // Two independent placeholders can combine B's KPIs with A's chart (or vice
+  // versa). Only a complete, validated pair may become a future preview.
+  const [lastReport, setLastReport] = useState<ReportSnapshot>();
+  const usable = ready && Boolean(selectedRunId) && !currentArtifactMissing && !detailQueryResult.error && !navQueryResult.error;
+  useEffect(() => {
+    if (!usable) setLastReport(undefined);
+    else if (!switching && detailQueryResult.data && navQueryResult.data) {
+      setLastReport({ detail: detailQueryResult.data, nav: navQueryResult.data, summary: selectedSummary });
+    }
+  }, [usable, switching, detailQueryResult.data, navQueryResult.data, selectedSummary]);
+  const preview = usable && (switching || detailQueryResult.isPending || navQueryResult.isPending) ? lastReport : undefined;
+  const detail = preview?.detail ?? detailQueryResult.data;
+  const nav = preview?.nav ?? navQueryResult.data;
+  const displayedBenchmark = nav?.benchmark ?? benchmark;
+  const previewMode = switching ? 'departing'
+    : !preview ? null
+    : preview.detail.run_id !== selectedRunId ? 'history'
+    : displayedBenchmark !== benchmark ? 'benchmark' : 'refresh';
+  const navItems = nav?.items ?? EMPTY_NAV;
   const presentRegimes = useMemo(
     () => new Set(navItems.map((point) => point.signal_regime).filter((regime): regime is string => Boolean(regime))),
     [navItems],
@@ -597,18 +626,16 @@ export function BacktestLabPage({
     void queryClient.prefetchQuery({ ...navQuery(runId, benchmark), staleTime: 30_000 });
   }, [benchmark, queryClient, ready]);
 
-  const displayedRunId = detail.data?.run_id;
+  const displayedRunId = detail?.run_id;
   const onArtifactMissing = useCallback(() => {
     if (displayedRunId) setArtifactMissingRunId(displayedRunId);
   }, [displayedRunId]);
-  const currentArtifactMissing = Boolean(selectedRunId)
-    && (artifactMissingRunId === selectedRunId || artifactMissing(detail.error) || artifactMissing(nav.error));
-  const detailError = errorFrom(detail.error);
-  const navError = errorFrom(nav.error);
+  const detailError = reportError(detailQueryResult.error);
+  const navError = reportError(navQueryResult.error);
   const historyError = errorFrom(history.error);
   const strategyError = errorFrom(strategies.error);
-  const selectedAudit = detail.data?.audit;
-  const matchingSummary = selectedSummary?.run_id === detail.data?.run_id ? selectedSummary : undefined;
+  const selectedAudit = detail?.audit;
+  const matchingSummary = preview ? preview.summary : selectedSummary;
   const totalReturn = auditNumber(selectedAudit, 'total_return');
   const turnover = auditNumber(selectedAudit, 'total_turnover') ?? matchingSummary?.total_turnover ?? null;
   const tradeCount = auditNumber(selectedAudit, 'trade_count') ?? matchingSummary?.trade_count ?? null;
@@ -619,9 +646,9 @@ export function BacktestLabPage({
   const activeDays = auditNumber(selectedAudit, 'active_signal_days');
   const emptyDays = auditNumber(selectedAudit, 'empty_signal_days');
   const blockedEntries = selectedAudit ? Object.entries(selectedAudit).filter((entry): entry is [string, number] => entry[0].startsWith('blocked_') && typeof entry[1] === 'number' && Number.isFinite(entry[1])) : [];
-  const hasDownsample = !reportTransitioning && typeof nav.data?.total === 'number' && nav.data.total > navItems.length;
-  const warnings = detail.data?.diagnostic_warnings ?? [];
-  const chartIsEmpty = !nav.isLoading && navItems.length > 0 && !chartHasFiniteNav(navItems);
+  const hasDownsample = typeof nav?.total === 'number' && nav.total > navItems.length;
+  const warnings = detail?.diagnostic_warnings ?? [];
+  const chartIsEmpty = !navItems.length || !chartHasFiniteNav(navItems);
 
   const submitBacktest = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -730,7 +757,7 @@ export function BacktestLabPage({
                 </select>
                 {selectedSummary && !switching && !checkedRuns.length && !history.isFetching && (
                   <button className="button-secondary button-sm shrink-0" type="button" onClick={() => requestMove(selectedSummary)}
-                    disabled={!ready || moving || history.isError}>
+                    disabled={!ready || moving || previewMode === 'history' || history.isError}>
                     {archived ? '恢复当前' : '移入回收站'}
                   </button>
                 )}
@@ -752,7 +779,7 @@ export function BacktestLabPage({
                       全选本页
                     </label>
                     <button type="button" className="button-secondary button-sm !text-rise"
-                      disabled={!ready || switching || history.isFetching || !checkedRuns.length} onClick={requestPurge}>
+                      disabled={!ready || switching || previewMode === 'history' || history.isFetching || !checkedRuns.length} onClick={requestPurge}>
                       永久删除（{checkedRuns.length}）
                     </button>
                   </div>
@@ -784,13 +811,12 @@ export function BacktestLabPage({
           </section>
         </aside>
 
-        <section className={`min-w-0 space-y-5 transition-opacity duration-150 ${reportTransitioning ? 'opacity-80' : 'opacity-100'}`} aria-label="回测诊断与可视化工作区" aria-busy={switching || reportTransitioning} inert={switching || detail.isPlaceholderData}>
-          {detail.isPlaceholderData && <p className="notice-strip" role="status">正在切换回测，以下为上一条记录的只读预览。</p>}
+        <ReportWorkspace mode={previewMode} identity={detail && nav && usable ? `${detail.run_id}:${nav.benchmark}` : null}>
           {currentArtifactMissing ? (
             <ArtifactMissingCard runId={selectedRunId} onBack={() => setSelectedRunId(null)} />
           ) : !selectedRunId ? (
             <div className="panel-surface flex min-h-[580px] flex-col items-center justify-center px-8 text-center"><div className="flex size-14 items-center justify-center rounded-2xl bg-tide-soft text-tide-ink"><WalletCards size={24} /></div><h2 className="mt-4 text-base font-semibold">选择一条回测运行</h2><p className="mt-2 max-w-sm text-sm leading-6 text-muted">提交新回测，或从左侧历史记录中选择一条运行查看完整诊断与可视化。</p></div>
-          ) : detail.isLoading ? <LoadingPanel label="读取回测诊断…" /> : detail.data ? (
+          ) : detailError || (!detail && navError) ? <ErrorBanner error={detailError ?? navError} /> : detail ? (
             <>
               {warnings.length > 0 && (
                 <section className="notice-strip" aria-label="回测诊断告警">
@@ -809,17 +835,17 @@ export function BacktestLabPage({
               )}
 
               <section className="space-y-3 [overflow-wrap:anywhere]">
-                <div className="flex flex-wrap items-baseline justify-between gap-4 px-0.5"><div><div className="flex flex-wrap items-baseline gap-2.5"><h2 className="text-base font-semibold tracking-tight text-ink">{runStrategyLabel(detail.data)}</h2><span className="font-mono text-xs font-medium text-muted tabular-nums">{detail.data.run_id.slice(0, 12)}</span></div><p className="mt-0.5 text-xs text-muted tabular-nums">{formatDateRange({ start: detail.data.start_date, end: detail.data.end_date })} · {displayDateTime(detail.data.created_at)}</p></div><span className="inline-flex items-center gap-1.5 text-xs text-muted"><CircleHelp size={13} />指标来源于本地回测产物</span></div>
+                <div className="flex flex-wrap items-baseline justify-between gap-4 px-0.5"><div><div className="flex flex-wrap items-baseline gap-2.5"><h2 className="text-base font-semibold tracking-tight text-ink">{runStrategyLabel(detail)}</h2><span className="font-mono text-xs font-medium text-muted tabular-nums">{detail.run_id.slice(0, 12)}</span></div><p className="mt-0.5 text-xs text-muted tabular-nums">{formatDateRange({ start: detail.start_date, end: detail.end_date })} · {displayDateTime(detail.created_at)}</p></div><span className="inline-flex items-center gap-1.5 text-xs text-muted"><CircleHelp size={13} />指标来源于本地回测产物</span></div>
                 <div className="kpi-matrix grid-cols-2 sm:grid-cols-3 lg:grid-cols-5">
                   <MetricCard prominent label="总收益" value={formatPercent(totalReturn)} tone={changeTone(totalReturn)} />
-                  <MetricCard prominent label="年化收益" value={formatPercent(detail.data.kpis.annualized_return)} tone={changeTone(detail.data.kpis.annualized_return)} />
-                  <MetricCard prominent label="最大回撤" value={formatPercent(detail.data.kpis.max_drawdown)} tone="text-fall" />
-                  <MetricCard prominent label="夏普比率" value={formatNullableNumber(detail.data.kpis.sharpe_ratio, 2)} tone={changeTone(detail.data.kpis.sharpe_ratio)} />
-                  <MetricCard prominent label="日胜率" value={formatRatePercent(detail.data.kpis.win_rate)} />
+                  <MetricCard prominent label="年化收益" value={formatPercent(detail.kpis.annualized_return)} tone={changeTone(detail.kpis.annualized_return)} />
+                  <MetricCard prominent label="最大回撤" value={formatPercent(detail.kpis.max_drawdown)} tone="text-fall" />
+                  <MetricCard prominent label="夏普比率" value={formatNullableNumber(detail.kpis.sharpe_ratio, 2)} tone={changeTone(detail.kpis.sharpe_ratio)} />
+                  <MetricCard prominent label="日胜率" value={formatRatePercent(detail.kpis.win_rate)} />
                 </div>
               </section>
 
-              <section className="panel-surface p-5" aria-labelledby="nav-title" aria-busy={reportTransitioning}>
+              <section className="panel-surface p-5" aria-labelledby="nav-title" aria-busy={Boolean(preview)}>
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-2.5">
                     <BarChart3 size={16} strokeWidth={1.6} className="text-muted" aria-hidden="true" />
@@ -835,8 +861,8 @@ export function BacktestLabPage({
                       <button
                         key={code}
                         type="button"
-                        className={`segmented-btn ${benchmark === code ? 'segmented-btn-active' : ''}`}
-                        aria-pressed={benchmark === code}
+                        className={`segmented-btn ${displayedBenchmark === code ? 'segmented-btn-active' : ''}`}
+                        aria-pressed={displayedBenchmark === code}
                         onClick={() => setBenchmark(code)}
                       >
                         {label}
@@ -847,7 +873,7 @@ export function BacktestLabPage({
                 <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line pt-2.5 text-xs text-muted">
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
                     <span className="flex items-center gap-1.5 text-secondary"><i className="w-4 border-t-2 border-tide" aria-hidden="true" />策略净值</span>
-                    <span className="flex items-center gap-1.5 text-secondary"><i className="w-4 border-t-2 border-dashed border-muted" aria-hidden="true" />{reportTransitioning || !nav.data ? '对比基准' : nav.data.benchmark === '000300.SH' ? '沪深 300' : '中证全指'}</span>
+                    <span className="flex items-center gap-1.5 text-secondary"><i className="w-4 border-t-2 border-dashed border-muted" aria-hidden="true" />{!nav ? '对比基准' : nav.benchmark === '000300.SH' ? '沪深 300' : '中证全指'}</span>
                     <span className="flex items-center gap-1.5 text-secondary"><i className="regime-swatch border-fall/60 bg-fall/20" aria-hidden="true" />策略回撤</span>
                   </div>
                   <span className="hidden h-3.5 w-px bg-line sm:inline-block" aria-hidden="true" />
@@ -870,17 +896,12 @@ export function BacktestLabPage({
                     ))}
                   </div>
                 </div>
-                {nav.isLoading ? <div className="mt-4"><LoadingPanel label="读取净值序列…" /></div>
-                  : nav.error ? <div className="mt-4"><ErrorBanner error={navError} /></div>
-                  : !reportTransitioning && (!navItems.length || chartIsEmpty)
+                {navError ? <div className="mt-4"><ErrorBanner error={navError} /></div>
+                  : !nav ? <div className="mt-4"><LoadingPanel label="读取净值序列…" /></div>
+                  : chartIsEmpty
                     ? <div className="mt-4 flex min-h-[350px] items-center justify-center rounded-xl bg-surface text-sm text-muted">当前回测没有可绘制的净值点</div>
-                    : (
-                      <div className="relative">
-                        <div className="workspace-chart mt-2 w-full" ref={navRef} role="img"
-                          aria-label="策略净值、基准净值、市场状态带与回撤图" aria-hidden={reportTransitioning} />
-                        {reportTransitioning && <div className="absolute inset-0 grid place-items-center bg-panel text-sm text-muted" role="status">正在更新净值和基准…</div>}
-                      </div>
-                    )}
+                    : <div className="workspace-chart mt-2 w-full" ref={navRef} role="img" inert={Boolean(preview)}
+                        aria-label="策略净值、基准净值、市场状态带与回撤图" />}
                 <p className="mt-1.5 text-xs text-muted">净值按执行日展示，背景表示信号日收盘状态。下图为回撤；基准缺失处断线。</p>
               </section>
 
@@ -933,21 +954,21 @@ export function BacktestLabPage({
                       ))}
                     </div>
                   )}
-                  <details className="border-t border-line px-5 py-3.5"><summary className="cursor-pointer text-xs font-semibold text-tide-ink">查看因子覆盖率明细</summary><CoverageTable audit={detail.data.audit} /></details>
+                  <details className="border-t border-line px-5 py-3.5"><summary className="cursor-pointer text-xs font-semibold text-tide-ink">查看因子覆盖率明细</summary><CoverageTable audit={detail.audit} /></details>
                 </section>
 
-                <QuantilePanel runId={detail.data.run_id} onArtifactMissing={onArtifactMissing} />
+                <QuantilePanel runId={detail.run_id} onArtifactMissing={onArtifactMissing} />
               </div>
 
               <TradesPanel
-                runId={detail.data.run_id}
-                strategyId={detail.data.strategy_id}
+                runId={detail.run_id}
+                strategyId={detail.strategy_id}
                 onArtifactMissing={onArtifactMissing}
                 {...(onOpenStock ? { onOpenStock } : {})}
               />
             </>
-          ) : detail.error ? <ErrorBanner error={detailError} /> : <LoadingPanel label="等待回测详情…" />}
-        </section>
+          ) : <LoadingPanel label={detailQueryResult.isLoading ? '读取回测诊断…' : '等待回测详情…'} />}
+        </ReportWorkspace>
       </div>
     </div>
   );

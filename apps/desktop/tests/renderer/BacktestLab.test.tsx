@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { components } from '../../src/shared/api-types';
 import type { StockContext } from '../../src/renderer/lib/navigation';
+import { ApiRequestError } from '../../src/renderer/lib/api-client';
 import { BacktestLabPage } from '../../src/renderer/pages/BacktestLab';
 import { buildNavChartOption, buildRegimeSegments, chartHasFiniteNav } from '../../src/renderer/pages/BacktestLab/chart-utils';
 
@@ -275,6 +276,7 @@ describe('BacktestLab workflow', () => {
     const history = within(await screen.findByRole('region', { name: '历史运行' }));
     fireEvent.click(await history.findByRole('button', { name: '下一页' }));
     const remove = await history.findByRole('button', { name: '移入回收站' });
+    await waitFor(() => expect(remove).toHaveProperty('disabled', false));
     remove.focus();
     fireEvent.click(remove);
     const dialog = screen.getByRole('alertdialog', { name: '将回测移入回收站？' });
@@ -296,7 +298,9 @@ describe('BacktestLab workflow', () => {
     expect(api.setBacktestArchive).toHaveBeenCalledWith('last', { archived: true, expected_revision: 0 });
     await waitFor(() => expect(api.getBacktestDetail).toHaveBeenLastCalledWith('regular-0'));
     fireEvent.click(history.getByRole('button', { name: '回收站' }));
-    fireEvent.click(await history.findByRole('button', { name: '恢复当前' }));
+    const restore = await history.findByRole('button', { name: '恢复当前' });
+    await waitFor(() => expect(restore).toHaveProperty('disabled', false));
+    fireEvent.click(restore);
     await history.findByText('回收站中没有符合条件的记录。');
     expect(api.setBacktestArchive).toHaveBeenLastCalledWith('last', { archived: false, expected_revision: 1 });
     expect(screen.getByText('选择一条回测运行')).toBeTruthy();
@@ -486,7 +490,7 @@ describe('BacktestLab workflow', () => {
     expect(nav.compareDocumentPosition(costs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(nav).getByRole('button', { name: '沪深 300', pressed: true })).toBeTruthy();
     fireEvent.click(within(nav).getByRole('button', { name: '中证全指', pressed: false }));
-    expect(within(nav).getByRole('button', { name: '中证全指', pressed: true })).toBeTruthy();
+    expect(await within(nav).findByRole('button', { name: '中证全指', pressed: true })).toBeTruthy();
     await waitFor(() => expect(api.getBacktestNav).toHaveBeenCalledWith('run-001', {
       benchmark: '000985.CSI', downsample: 1000,
     }));
@@ -636,7 +640,7 @@ function deferred<T>() {
 }
 
 describe('BacktestLab delayed responses', () => {
-  it('removes the old line before changing the active benchmark, then commits the full replacement without tweening', async () => {
+  it('keeps the matching benchmark label and button until the new series commits without tweening', async () => {
     const api = defaultApi();
     const response = await api.getBacktestNav('run-001', { benchmark: '000985.CSI' });
     renderPage(api);
@@ -647,11 +651,13 @@ describe('BacktestLab delayed responses', () => {
     chartMocks.chart.clear.mockClear();
     fireEvent.click(nav.getByRole('button', { name: '中证全指' }));
     expect(nav.getAllByText('中证全指')).toHaveLength(1);
-    expect(nav.getByText('正在更新净值和基准…')).toBeTruthy();
-    expect(nav.queryByRole('img')).toBeNull();
-    expect(chartMocks.chart.clear).toHaveBeenCalled();
+    expect(nav.getByRole('button', { name: '沪深 300', pressed: true })).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toContain('切换基准');
+    expect(nav.getByRole('img')).toBe(chart);
+    expect(chartMocks.chart.clear).not.toHaveBeenCalled();
     delayed.resolve(response);
-    expect(await nav.findByRole('img')).toBe(chart);
+    await nav.findByRole('button', { name: '中证全指', pressed: true });
+    expect(nav.getByRole('img')).toBe(chart);
     expect(nav.getAllByText('中证全指')).toHaveLength(2);
     expect(chartMocks.chart.setOption).toHaveBeenCalledWith(
       expect.objectContaining({ animation: false, series: expect.arrayContaining([
@@ -664,31 +670,124 @@ describe('BacktestLab delayed responses', () => {
     const run = (await api.listBacktests()).data.items[0]!;
     const next = { ...run, run_id: 'run-002', strategy_id: 'next-strategy', trade_count: 801 };
     const nextNav = await api.getBacktestNav(next.run_id);
+    nextNav.data.items[1]!.nav = 0.92;
     const nextDetail = await api.getBacktestDetail(next.run_id);
+    nextDetail.data.audit = { total_return: -0.08 };
     const delayedDetail = deferred<typeof nextDetail>();
     const delayedNav = deferred<typeof nextNav>();
     api.listBacktests.mockResolvedValue({ data: { items: [run, next], total: 2, limit: 10, offset: 0 } });
-    renderPage(api);
+    api.getBacktestDetail.mockResolvedValueOnce({ data: { ...detail, audit: {} } });
+    const { client } = renderPage(api);
     const report = await screen.findByRole('region', { name: '回测诊断与可视化工作区' });
     const chart = await within(report).findByRole('img', { name: /策略净值、基准净值/ });
     api.getBacktestDetail.mockReturnValueOnce(delayedDetail.promise);
     api.getBacktestNav.mockReturnValueOnce(delayedNav.promise);
+    chartMocks.chart.clear.mockClear();
     fireEvent.click(screen.getByRole('button', { name: /next-strategy · 1/ }));
-    if (first === 'detail') {
-      delayedDetail.resolve(nextDetail);
-      await within(report).findByText(next.run_id);
-    } else {
-      delayedNav.resolve(nextNav);
-      await waitFor(() => expect(report.hasAttribute('inert')).toBe(true));
-      expect(within(report).getByText(run.run_id)).toBeTruthy();
-    }
-    expect(chart.getAttribute('aria-hidden')).toBe('true');
-    expect(within(report).getByText('正在更新净值和基准…')).toBeTruthy();
+    if (first === 'detail') delayedDetail.resolve(nextDetail);
+    else delayedNav.resolve(nextNav);
+    await waitFor(() => expect(client.getQueryData(
+      ['backtest', next.run_id, first, ...(first === 'nav' ? ['000300.SH'] : [])],
+    )).toBeDefined());
+    // Even across an independent React render, no new header / old graph or vice versa.
+    fireEvent.click(screen.getByText('组合成本与约束'));
+    expect(report.hasAttribute('inert')).toBe(true);
+    expect(screen.getByRole('status').textContent).toContain('只读预览');
+    expect(screen.getByText('移入回收站')).toHaveProperty('disabled', true);
+    expect(within(report).getByText(run.run_id)).toBeTruthy();
+    expect(within(report).getByText('32')).toBeTruthy(); // old summary fallback
+    expect(within(report).queryByText('801')).toBeNull();
+    expect(within(report).queryByText(next.run_id)).toBeNull();
+    expect(within(report).getByRole('img', { name: /策略净值、基准净值/ })).toBe(chart);
+    expect(chartMocks.chart.clear).not.toHaveBeenCalled();
+    expect(chartMocks.chart.setOption).not.toHaveBeenCalledWith(
+      expect.objectContaining({ series: expect.arrayContaining([expect.objectContaining({ data: [1, 0.92] })]) }), expect.anything());
     delayedDetail.resolve(nextDetail);
     delayedNav.resolve(nextNav);
     await within(report).findByText(next.run_id);
-    await waitFor(() => expect(chart.getAttribute('aria-hidden')).toBe('false'));
+    expect(within(report).getByText('801')).toBeTruthy();
     expect(report.hasAttribute('inert')).toBe(false);
+    expect(report.contains(chart)).toBe(true);
+    expect(chartMocks.chart.clear).not.toHaveBeenCalled();
+    expect(chartMocks.chart.setOption).toHaveBeenCalledWith(
+      expect.objectContaining({ animation: false, series: expect.arrayContaining([expect.objectContaining({ data: [1, 0.92] })]) }),
+      { notMerge: true, lazyUpdate: false });
+  });
+
+  it('does not resurrect an incomplete run after rapid A → B → C selection and late B resolution', async () => {
+    const api = defaultApi();
+    const sample = (await api.listBacktests()).data.items[0]!;
+    const items = [sample, { ...sample, run_id: 'run-B', strategy_id: 'second' }, { ...sample, run_id: 'run-C', strategy_id: 'third' }];
+    api.listBacktests.mockResolvedValue({ data: { items, total: 3, limit: 10, offset: 0 } });
+    const b = await api.getBacktestNav('run-B');
+    const c = await api.getBacktestDetail('run-C');
+    const lateB = deferred<typeof b>();
+    const lateC = deferred<typeof c>();
+    const { client } = renderPage(api);
+    const report = within(screen.getByRole('region', { name: '回测诊断与可视化工作区' }));
+    const chart = await report.findByRole('img', { name: /策略净值、基准净值/ });
+    api.getBacktestNav.mockReturnValueOnce(lateB.promise);
+    fireEvent.click(screen.getByRole('button', { name: /second/ }));
+    await waitFor(() => expect(client.getQueryData(['backtest', 'run-B', 'detail'])).toBeDefined());
+    api.getBacktestDetail.mockReturnValueOnce(lateC.promise);
+    fireEvent.click(screen.getByRole('button', { name: /third/ }));
+    await waitFor(() => expect(client.getQueryData(['backtest', 'run-C', 'nav', '000300.SH'])).toBeDefined());
+    expect(report.getByText('run-001')).toBeTruthy();
+    lateC.resolve(c);
+    await report.findByText('run-C');
+    lateB.resolve(b);
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(report.queryByText('run-B')).toBeNull();
+    expect(report.getByText('run-C')).toBeTruthy();
+    expect(report.getByRole('img', { name: /策略净值、基准净值/ })).toBe(chart);
+  });
+
+  it.each(['API_ERROR', 'ARTIFACT_MISSING', 'IPC_FAILURE'] as const)('retires the preview immediately on %s, even when detail is still pending', async (code) => {
+    const api = defaultApi();
+    const run = (await api.listBacktests()).data.items[0]!;
+    const next = { ...run, run_id: 'run-002', strategy_id: 'next' };
+    api.listBacktests.mockResolvedValue({ data: { items: [run, next], total: 2, limit: 10, offset: 0 } });
+    renderPage(api);
+    const report = screen.getByRole('region', { name: '回测诊断与可视化工作区' });
+    await within(report).findByRole('img', { name: /策略净值、基准净值/ });
+    api.getBacktestDetail.mockReturnValueOnce(new Promise(() => {}));
+    api.getBacktestNav.mockRejectedValueOnce(code === 'IPC_FAILURE'
+      ? new Error('IPC failed') : new ApiRequestError({ code, message: '净值已损坏', details: null }));
+    fireEvent.click(screen.getByRole('button', { name: /next · 1/ }));
+    const expected = code === 'IPC_FAILURE' ? '无法读取回测数据，请稍后重试。'
+      : code === 'ARTIFACT_MISSING' ? '本地回测产物目录已缺失' : '净值已损坏';
+    await within(report).findByText(expected);
+    expect(report.hasAttribute('inert')).toBe(false);
+    expect(within(report).queryByText('run-001')).toBeNull();
+    expect(within(report).queryByRole('img', { name: /策略净值、基准净值/ })).toBeNull();
+  });
+
+  it.each([false, true])('uses only a short opacity transition on a fully cached switch (reduced motion: %s)', async (reduced) => {
+    const api = defaultApi();
+    const run = (await api.listBacktests()).data.items[0]!;
+    const next = { ...run, run_id: 'run-002', strategy_id: 'cached' };
+    api.listBacktests.mockResolvedValue({ data: { items: [run, next], total: 2, limit: 10, offset: 0 } });
+    const { client } = renderPage(api);
+    const report = screen.getByRole('region', { name: '回测诊断与可视化工作区' });
+    const chart = await within(report).findByRole('img', { name: /策略净值、基准净值/ });
+    const animate = vi.fn(() => ({ cancel: vi.fn() }));
+    Object.defineProperty(report, 'animate', { value: animate });
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: reduced && query === '(prefers-reduced-motion: reduce)' }));
+    try {
+      client.setQueryData(['backtest', next.run_id, 'detail'], (await api.getBacktestDetail(next.run_id)).data);
+      client.setQueryData(['backtest', next.run_id, 'nav', '000300.SH'], (await api.getBacktestNav(next.run_id)).data);
+      chartMocks.chart.clear.mockClear();
+      fireEvent.click(screen.getByRole('button', { name: /cached · 1/ }));
+      expect(within(report).getByText(next.run_id)).toBeTruthy();
+      expect(report.hasAttribute('inert')).toBe(false);
+      expect(report.contains(chart)).toBe(true);
+      expect(chartMocks.chart.clear).not.toHaveBeenCalled();
+      if (reduced) expect(animate).not.toHaveBeenCalled();
+      else expect(animate).toHaveBeenCalledWith(
+        [{ opacity: 0.84 }, { opacity: 1 }], { duration: 180, easing: 'ease-out' });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('drops stale trade links, summary, and quantile rows while the filters are pending', async () => {

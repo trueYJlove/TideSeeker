@@ -98,7 +98,7 @@ export function App() {
     <div className="flex h-screen overflow-hidden bg-canvas text-ink">
       <aside
         data-collapsed={sidebarCollapsed ? 'true' : 'false'}
-        className={`flex shrink-0 flex-col border-r border-line bg-rail pb-3 transition-[width] duration-200 ease-[var(--ease-out)] ${sidebarCollapsed ? 'w-[60px] px-2.5' : 'w-[208px] px-3'} ${isMacInset ? 'pt-10' : 'pt-0'}`}
+        className={`sidebar flex shrink-0 flex-col border-r border-line bg-rail pb-3 ${isMacInset ? 'pt-10' : 'pt-0'}`}
       >
         <div className={`titlebar-drag flex w-full items-center ${isMacInset ? 'mb-4' : 'mb-3 h-11'}`}>
           <button
@@ -107,7 +107,7 @@ export function App() {
             aria-expanded={!sidebarCollapsed}
             aria-label={sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'}
             title={sidebarCollapsed ? '点击展开侧边栏 · TideSeeker 寻潮者' : '点击收起侧边栏 · TideSeeker 寻潮者'}
-            className={`flex w-full items-center gap-2.5 rounded-lg py-1 transition-colors hover:bg-surface-raised/80 ${sidebarCollapsed ? 'justify-center px-0' : 'justify-start px-1.5'}`}
+            className="sidebar-brand flex w-full items-center rounded-lg py-1 transition-colors hover:bg-surface-raised/80"
           >
             <img
               src={resolved === 'dark' ? logoDarkUrl : logoUrl}
@@ -115,12 +115,10 @@ export function App() {
               aria-hidden="true"
               className="size-7 shrink-0 object-contain"
             />
-            {!sidebarCollapsed && (
-              <div className="min-w-0 text-left">
-                <div className="truncate text-base font-semibold tracking-tight text-ink">TideSeeker</div>
-                <div className="truncate text-xs leading-tight text-muted">寻潮者量化工作台</div>
-              </div>
-            )}
+            <div className="sidebar-label text-left" aria-hidden="true">
+              <div className="text-base font-semibold tracking-tight text-ink">TideSeeker</div>
+              <div className="text-xs leading-tight text-muted">寻潮者量化工作台</div>
+            </div>
           </button>
         </div>
 
@@ -139,7 +137,7 @@ export function App() {
                   onClick={() => navigate(item.id)}
                 >
                   <Icon size={18} strokeWidth={1.65} className="shrink-0" aria-hidden="true" />
-                  {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+                  <span className="sidebar-label" aria-hidden="true">{item.label}</span>
                 </button>
                 {sidebarCollapsed && (
                   <span
@@ -154,8 +152,8 @@ export function App() {
           })}
         </nav>
 
-        <div className={`mt-auto flex flex-col gap-2 border-t border-line pt-3 ${sidebarCollapsed ? 'items-center' : 'items-stretch'}`}>
-          <div className={`segmented ${sidebarCollapsed ? 'flex-col' : 'flex-row'}`} role="group" aria-label="界面主题">
+        <div className="sidebar-footer mt-auto flex flex-col border-t border-line pt-3">
+          <div className="segmented sidebar-themes" role="group" aria-label="界面主题">
             {THEME_OPTIONS.map((option) => {
               const Icon = option.icon;
               const active = preference === option.value;
@@ -163,19 +161,19 @@ export function App() {
                 <button
                   key={option.value}
                   type="button"
-                  className={`segmented-btn flex-1 !px-1.5 !py-1.5 ${active ? 'segmented-btn-active' : ''}`}
+                  className={`segmented-btn ${active ? 'segmented-btn-active' : ''}`}
                   aria-label={option.label}
                   title={option.label}
                   aria-pressed={active}
                   onClick={() => setPreference(option.value)}
                 >
                   <Icon size={14} strokeWidth={1.6} aria-hidden="true" />
-                  <span className={sidebarCollapsed ? 'sr-only' : 'inline'}>{option.value === 'system' ? '自动' : option.label}</span>
+                  <span className="sidebar-label" aria-hidden="true">{option.value === 'system' ? '自动' : option.label}</span>
                 </button>
               );
             })}
           </div>
-          {!sidebarCollapsed && <p className="px-1 text-xs text-muted">本机盘后研究 · 本地引擎</p>}
+          <p className="sidebar-label px-1 text-xs text-muted" aria-hidden={sidebarCollapsed}>本机盘后研究 · 本地引擎</p>
         </div>
       </aside>
 

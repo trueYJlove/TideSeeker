@@ -242,28 +242,47 @@ label:has(> input.sr-only:focus-visible) {
   padding: 10px 14px;
 }
 
-/* Branded Navigation Rail (Expanded 208px / Collapsed 60px) */
+/* One reversible transition drives the whole rail, including the theme buttons. */
+@property --rail-open {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+.sidebar {
+  --rail-open: 1;
+  --rail-inset: calc(10px + 2px * var(--rail-open));
+  width: calc(60px + 148px * var(--rail-open));
+  padding-inline: var(--rail-inset);
+  transition: --rail-open 240ms cubic-bezier(0.38, 0, 0.32, 1);
+}
+.sidebar[data-collapsed="true"] { --rail-open: 0; }
+.sidebar-label {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  /* Fade only where there is room, including when reversing mid-transition. */
+  opacity: clamp(0, (var(--rail-open) - 0.7) / 0.3, 1);
+}
+.sidebar-brand {
+  padding-inline-start: calc(5.5px + 0.5px * var(--rail-open));
+  gap: calc(10px * var(--rail-open));
+}
 .nav-item {
   position: relative;
   display: flex;
   width: 100%;
   min-height: 38px;
   align-items: center;
-  justify-content: flex-start;
-  gap: 10px;
+  gap: calc(10px * var(--rail-open));
   border: 0;
   border-radius: 9px;
   background: transparent;
-  padding: 0 12px;
+  padding-inline-start: calc(10.5px + 1.5px * var(--rail-open));
   font-size: 0.875rem;
   font-weight: 500;
   color: rgb(var(--ts-secondary));
   transition: background-color 150ms var(--ease-out), color 150ms var(--ease-out);
   cursor: pointer;
-}
-aside[data-collapsed="true"] .nav-item {
-  justify-content: center;
-  padding: 0 8px;
 }
 .nav-item:hover:not(:disabled) {
   background: rgb(var(--ts-surface-raised));
@@ -281,15 +300,12 @@ aside[data-collapsed="true"] .nav-item {
 .nav-item-active::before {
   content: "";
   position: absolute;
-  left: -12px;
+  left: calc(-1 * var(--rail-inset));
   top: 8px;
   bottom: 8px;
   width: 3px;
   border-radius: 0 3px 3px 0;
   background: rgb(var(--ts-tide));
-}
-aside[data-collapsed="true"] .nav-item-active::before {
-  left: -10px;
 }
 
 /* Segmented Controls (Theme Toggle & Mode Switches) */
@@ -319,6 +335,36 @@ aside[data-collapsed="true"] .nav-item-active::before {
   color: rgb(var(--ts-muted));
   transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
   cursor: pointer;
+}
+/* Share one grid cell: its start, center and end form a column or a row.
+   Keep the vertical spacing until three 26px hit targets fit side by side. */
+.sidebar-footer {
+  --theme-row: clamp(0, (var(--rail-open) - 0.4) / 0.6, 1);
+}
+.sidebar-themes {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin-inline: calc(3.5px * (1 - var(--rail-open)));
+}
+.sidebar-themes .segmented-btn {
+  grid-area: 1 / 1;
+  place-self: center;
+  width: max(26px, (100% - 4px) / 3);
+  padding: 6px 0;
+  gap: calc(4px * var(--theme-row));
+  line-height: calc(14px + 5.5px * var(--theme-row));
+}
+.sidebar-themes .segmented-btn:first-child { place-self: start; }
+.sidebar-themes .segmented-btn:last-child { place-self: end; }
+.sidebar-themes .segmented-btn:nth-child(2) {
+  margin-block: calc(28px * (1 - var(--theme-row)));
+}
+.sidebar-themes svg { flex-shrink: 0; }
+.sidebar-themes .sidebar-label { max-width: calc(4em * var(--theme-row)); }
+.sidebar-footer > p {
+  height: calc(1lh * var(--theme-row));
+  margin-top: calc(8px * var(--theme-row));
+  overflow: clip visible;
 }
 .segmented-btn:hover:not(:disabled) {
   color: rgb(var(--ts-ink));
@@ -464,6 +510,8 @@ select.field-input:not([multiple]) {
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; }
+  /* Even a fractional frame of independent transitions can overlap the theme targets. */
+  .sidebar, .sidebar *, .sidebar *::before { transition-duration: 0s !important; }
 }
 
 /* Let data views use the extra height, but don't make charts taller on narrow windows. */

@@ -310,6 +310,38 @@ describe('App navigation', () => {
     expect(window.localStorage.getItem('tideseeker.sidebarCollapsed')).toBe('false');
   });
 
+  it('keeps labels and theme controls mounted through a rail reversal without losing focus or selection', () => {
+    renderApp();
+    const toggle = screen.getByRole('button', { name: '收起侧边栏' });
+    const brand = within(toggle).getByText('TideSeeker');
+    const nav = screen.getByRole('button', { name: '策略工坊' });
+    const label = within(nav).getByText('策略工坊');
+    const caption = screen.getByText('本机盘后研究 · 本地引擎');
+    const themes = within(screen.getByRole('group', { name: '界面主题' }));
+    const dark = themes.getByRole('button', { name: '深色' });
+    const darkLabel = within(dark).getByText('深色');
+
+    toggle.focus();
+    for (const collapsed of [true, false, true]) {
+      fireEvent.click(toggle);
+      expect(document.activeElement).toBe(toggle);
+      expect(toggle.getAttribute('aria-expanded')).toBe(String(!collapsed));
+      expect(within(toggle).getByText('TideSeeker')).toBe(brand);
+      expect(within(nav).getByText('策略工坊')).toBe(label);
+      expect(screen.getByText('本机盘后研究 · 本地引擎')).toBe(caption);
+      expect(caption.getAttribute('aria-hidden')).toBe(String(collapsed));
+      expect(themes.getAllByRole('button')).toHaveLength(3);
+      expect(themes.getByRole('button', { name: '深色' })).toBe(dark);
+      expect(within(dark).getByText('深色')).toBe(darkLabel);
+    }
+    fireEvent.click(dark);
+    expect(dark.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(toggle);
+    expect(dark.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(themes.getByRole('button', { name: '跟随系统' }));
+    expect(dark.getAttribute('aria-pressed')).toBe('false');
+  });
+
   it('uses the trade signal date as a one-time journal draft when crossing pages', async () => {
     renderApp();
     fireEvent.click(screen.getByRole('button', { name: '今日决策看板' }));
