@@ -793,7 +793,13 @@ describe('BacktestLab delayed responses', () => {
       expect(animate.mock.contexts).not.toContain(report);
       expect(animate.mock.contexts).not.toContain(within(report).getByText('+42%'));
       if (reduced) expect(animate).not.toHaveBeenCalled();
-      else expect(animate.mock.contexts).toContain(updated);
+      else {
+        expect(animate.mock.contexts).toContain(updated);
+        expect(animate).toHaveBeenCalledWith(
+          [{ opacity: 0.55 }, { opacity: 1 }],
+          { duration: 360, easing: 'cubic-bezier(0.33, 0, 0.67, 1)' },
+        );
+      }
       expect(chartMocks.chart.setOption).toHaveBeenCalledWith(expect.objectContaining({
         animation: !reduced,
         series: expect.arrayContaining([expect.objectContaining({ id: 'strategy-nav:run-002', data: [1.17, 1.01] })]),

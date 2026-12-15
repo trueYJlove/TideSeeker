@@ -44,7 +44,8 @@ export function ReportValue({ value }: { value: string }) {
     previous.current = value;
     if (!changed || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
     const animation = node.current?.animate?.(
-      [{ opacity: 0.45 }, { opacity: 1 }], { duration: 180, easing: 'ease-out' },
+      [{ opacity: 0.55 }, { opacity: 1 }],
+      { duration: 360, easing: 'cubic-bezier(0.33, 0, 0.67, 1)' },
     );
     return () => animation?.cancel();
   }, [value]);
