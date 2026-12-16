@@ -10,6 +10,7 @@ from quant_engine.data.ashare_rules import (
     is_a_share_code,
     normalize_code,
     validate_adjustment_continuity,
+    validate_stock_bar,
 )
 from quant_engine.data.base import (
     INDICES,
@@ -169,7 +170,13 @@ class BaoStockProvider(BaseDataProvider):
         previous: Row | None = None
         for bar in result:
             if bar["is_suspended"]:
-                continue
+                # BaoStock can flag a day with actual trades as halted. A full-day
+                # suspension has no volume or amount; never discard conflicting
+                # evidence or advance the reference price on an invalid bar.
+                if not bar["volume"] and not bar["amount"]:
+                    continue
+                validate_stock_bar(bar)
+                bar["is_suspended"] = False
             if previous is not None:
                 validate_adjustment_continuity(previous, bar)
             previous = bar

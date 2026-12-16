@@ -119,7 +119,8 @@ def _st_observation(row: Row, day: date) -> tuple[bool, bool]:
     return close in (upper, lower), abs(close / previous - 1) > 0.052 + 1e-12
 
 
-def _validate_bar(row: Row) -> None:
+def validate_stock_bar(row: Row) -> None:
+    """Validate a traded stock day before using its prices or quantities."""
     prices = {column: number(row.get(column)) for column in _PRICE_COLUMNS}
     for column, value in prices.items():
         if value is None or value < 0 or (value == 0 and column != "pre_close"):
@@ -336,13 +337,13 @@ def complete_daily_bars(
             if day < window.start:
                 continue
             if not suspended and raw is not None:
-                _validate_bar(raw)
+                validate_stock_bar(raw)
                 previous = raw
                 previous_validated = True
             if previous is None:
                 continue
             if not previous_validated:
-                _validate_bar(previous)
+                validate_stock_bar(previous)
                 previous_validated = True
 
             is_st, used_inferred = _resolve_is_st(
