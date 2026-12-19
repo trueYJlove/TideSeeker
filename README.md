@@ -140,6 +140,7 @@ pnpm --filter @tideseeker/desktop run verify
 </details>
 
 - [用户使用手册](docs/user_guide.md) —— 15 分钟首次闭环、五页操作流程与日常盘后 SOP
+- [BaoStock 失败分区修复与发布暂停说明](docs/sync-failed-partitions.md) —— 定向重试、有证据更正导入与 SQLite v8 核验流程
 - [Windows x64 便携内测版说明](docs/windows-beta.md) —— 免安装便携包启动、工作区隔离与校验步骤
 - [系统架构蓝图](ARCHITECTURE.md) —— 跨层数据流、五页交互职责与进程握手契约
 - [V0.1 后端技术规格书](docs/specs/V0.1_BACKEND_SPEC.md) —— 数据结构、PIT 对齐、状态机与回测细则

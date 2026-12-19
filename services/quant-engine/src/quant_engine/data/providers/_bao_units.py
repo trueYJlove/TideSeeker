@@ -89,7 +89,9 @@ class FactorContext:
         dates = dict(zip(calendar[1:], calendar))
         first, last = sessions[0], sessions[-1]
         following = next((d for d in calendar if d > last), None)
-        edge_days = {first, last, following} - {None}
+        edge_days: set[date] = {first, last}
+        if following is not None:
+            edge_days.add(following)
         # A pending increment can follow a suspension, so keep the last
         # actual trade available in SDK warmup, not just yesterday's row.
         anchors = (
@@ -102,13 +104,13 @@ class FactorContext:
             .collect()
         )
         edge_rows = (
-            read.scan("daily_bars")
+            read.scan("daily_bars", start=min(edge_days), end=max(edge_days))
             .filter(pl.col("trade_date").is_in(list(edge_days)))
             .select("ts_code", "trade_date", "adj_factor", "is_suspended", *_RAW)
             .collect()
         )
         later = (
-            read.scan("daily_bars")
+            read.scan("daily_bars", start=last)
             .filter(pl.col("trade_date") > last)
             .select(pl.col("ts_code").unique())
             .collect()

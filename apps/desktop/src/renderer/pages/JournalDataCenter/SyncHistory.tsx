@@ -80,7 +80,7 @@ function SyncRunRow({
         <td className="px-3 py-3 text-right tabular-nums">{formatNullableNumber(run.checkpoints.done, 0)}/{formatNullableNumber(run.checkpoints.total, 0)} 完成{run.checkpoints.failed > 0 && <span className="ml-2 text-rise">{run.checkpoints.failed} 失败</span>}</td>
         <td className="whitespace-nowrap px-3 py-2 text-right">
           <div className="flex flex-wrap items-center justify-end gap-1">
-            {resumable && (!run.publication_held || !canRepair) && (!run.publication_held || !canRepair) && (
+            {resumable && (!run.publication_held || !canRepair) && (
               <button className="button-secondary button-sm" type="button"
                 disabled={resumeDisabled || resuming} title="继续这条同步记录，复用有效的检查点"
                 onClick={() => onResume(resumable)}>

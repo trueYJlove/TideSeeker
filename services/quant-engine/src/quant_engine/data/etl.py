@@ -1274,7 +1274,7 @@ class IncrementalETL:
     def _partial(
         self, run_id: str, failures: tuple[tuple[Partition, str], ...]
     ) -> SyncResult:
-        with transaction(self._db) as db:
+        with transaction(self._db, immediate=True) as db:
             db.execute(
                 "UPDATE data_sync_runs SET status='PARTIAL' WHERE id=?", (run_id,)
             )

@@ -230,7 +230,7 @@ class WorkspaceRepository:
             if custom_ids:
                 placeholders = ",".join("?" for _ in custom_ids)
                 floors = {
-                    str(strategy_id): int(last_revision)
+                    str(strategy_id): int(last_revision) + 1
                     for strategy_id, last_revision in db.execute(
                         f"""SELECT id, last_revision
                         FROM purged_strategies WHERE id IN ({placeholders})""",

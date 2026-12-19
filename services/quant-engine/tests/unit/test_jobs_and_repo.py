@@ -327,3 +327,22 @@ def test_sqlite_locked_error_maps_to_409_conflict(workspace: Path) -> None:
     payload = json.loads(bytes(response.body))
     assert payload["error"]["code"] == "CONFLICT"
     assert payload["error"]["details"] == {"reason": "DATABASE_BUSY"}
+
+
+def test_list_strategies_applies_purged_revision_floor(workspace: Path) -> None:
+    config = initialize_workspace()
+    initialize_database(config.database_path)
+    strategy_dir = config.root / "strategies"
+    strategy_dir.mkdir(parents=True, exist_ok=True)
+    (strategy_dir / "recreated_demo.yaml").write_text(
+        "id: recreated_demo\nversion: '1.0'\n", encoding="utf-8"
+    )
+    with transaction(config.database_path, immediate=True) as db:
+        db.execute(
+            "INSERT INTO purged_strategies (id, last_revision) VALUES (?, ?)",
+            ("recreated_demo", 3),
+        )
+    repository = WorkspaceRepository(config.database_path)
+    items = {str(item["id"]): item for item in repository.list_strategies()}
+    assert items["recreated_demo"]["record_revision"] == 4
+    assert repository.file_strategy_revision("recreated_demo") == 4
