@@ -12,7 +12,7 @@ const chartMocks = vi.hoisted(() => {
   return { chart, init: vi.fn(() => chart) };
 });
 
-vi.mock('echarts', () => ({ init: chartMocks.init }));
+vi.mock('echarts/core', () => ({ init: chartMocks.init, use: vi.fn() }));
 vi.mock('../../src/renderer/lib/job-store', () => ({ useJobStore: () => ({ engine: { status: 'READY', message: null }, syncBlocked: false, jobs: [] }) }));
 
 type StockBar = components['schemas']['StockBarItem'];

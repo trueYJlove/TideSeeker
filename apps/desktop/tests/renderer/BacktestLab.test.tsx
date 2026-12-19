@@ -20,7 +20,7 @@ const chartMocks = vi.hoisted(() => {
   return { chart, quantileChart, resolveChart, init: vi.fn(resolveChart) };
 });
 
-vi.mock('echarts', () => ({ init: chartMocks.init }));
+vi.mock('echarts/core', () => ({ init: chartMocks.init, use: vi.fn() }));
 
 vi.mock('../../src/renderer/lib/job-store', () => ({
   jobStore: { trackJob: vi.fn(), cancelJob: vi.fn() },

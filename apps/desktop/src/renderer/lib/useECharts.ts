@@ -1,11 +1,33 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import * as echarts from 'echarts';
-import type { ECharts, EChartsOption } from 'echarts';
+import * as echarts from 'echarts/core';
+import { BarChart, CandlestickChart, LineChart } from 'echarts/charts';
+import {
+  AxisPointerComponent,
+  GridComponent,
+  MarkAreaComponent,
+  MarkLineComponent,
+  TooltipComponent,
+} from 'echarts/components';
+import { CanvasRenderer } from 'echarts/renderers';
+import type { EChartsType } from 'echarts/core';
+import type { EChartsOption } from 'echarts';
+
+echarts.use([
+  LineChart,
+  BarChart,
+  CandlestickChart,
+  GridComponent,
+  TooltipComponent,
+  AxisPointerComponent,
+  MarkLineComponent,
+  MarkAreaComponent,
+  CanvasRenderer,
+]);
 
 type ChartEntry = {
   run: string;
   drawing: string;
-  animate: (chart: ECharts, element: HTMLDivElement, option: EChartsOption) => (() => void) | undefined;
+  animate: (chart: EChartsType, element: HTMLDivElement, option: EChartsOption) => (() => void) | undefined;
 };
 
 /** Owns one ECharts instance and its resize/listener lifecycle. */
@@ -14,7 +36,7 @@ export function useECharts(
   options?: { synchronous?: boolean; entry?: ChartEntry },
 ): React.RefCallback<HTMLDivElement> {
   const [element, setElement] = useState<HTMLDivElement | null>(null);
-  const chartRef = useRef<ECharts | null>(null);
+  const chartRef = useRef<EChartsType | null>(null);
   const previousDrawing = useRef<{ run: string; drawing: string } | null>(null);
   const cancelEntry = useRef<(() => void) | undefined>(undefined);
   const { run, drawing, animate } = options?.entry ?? {};

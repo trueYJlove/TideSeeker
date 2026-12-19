@@ -1,4 +1,5 @@
-import type { ECharts, EChartsOption } from 'echarts';
+import type { EChartsType } from 'echarts/core';
+import type { EChartsOption } from 'echarts';
 
 export const NAV_PLOT_LAYER = 1;
 export const DRAWDOWN_PLOT_LAYER = 2;
@@ -14,7 +15,7 @@ const ENTRY_FRAMES = Array.from({ length: 33 }, (_, index) => {
 
 type PlotLayer = { level: number; axis: number; base: number };
 
-function animatePlotLayers(chart: ECharts, element: HTMLDivElement, plots: PlotLayer[]) {
+function animatePlotLayers(chart: EChartsType, element: HTMLDivElement, plots: PlotLayer[]) {
   const animations: Animation[] = [];
   for (const { level, axis, base } of plots) {
     // ZRender's canvas painter isolates these series with zlevel. Keep the
@@ -33,7 +34,7 @@ function animatePlotLayers(chart: ECharts, element: HTMLDivElement, plots: PlotL
   return () => animations.forEach((animation) => animation.cancel());
 }
 
-export function animateNavEntry(chart: ECharts, element: HTMLDivElement, option: EChartsOption) {
+export function animateNavEntry(chart: EChartsType, element: HTMLDivElement, option: EChartsOption) {
   const axis = Array.isArray(option.yAxis) ? option.yAxis[0] : option.yAxis;
   const min = typeof axis?.min === 'number' ? axis.min : 0;
   const max = typeof axis?.max === 'number' ? axis.max : 0;
@@ -43,6 +44,6 @@ export function animateNavEntry(chart: ECharts, element: HTMLDivElement, option:
   ]);
 }
 
-export function animateQuantileEntry(chart: ECharts, element: HTMLDivElement) {
+export function animateQuantileEntry(chart: EChartsType, element: HTMLDivElement) {
   return animatePlotLayers(chart, element, [{ level: QUANTILE_PLOT_LAYER, axis: 0, base: 0 }]);
 }

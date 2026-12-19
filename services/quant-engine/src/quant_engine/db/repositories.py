@@ -229,8 +229,8 @@ class WorkspaceRepository:
                 floors = {
                     str(strategy_id): int(last_revision)
                     for strategy_id, last_revision in db.execute(
-                        f"""SELECT strategy_id, last_record_revision
-                        FROM purged_strategies WHERE strategy_id IN ({placeholders})""",
+                        f"""SELECT id, last_revision
+                        FROM purged_strategies WHERE id IN ({placeholders})""",
                         custom_ids,
                     )
                 }

@@ -5,9 +5,13 @@ import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
+from threading import Lock
 from time import monotonic, sleep
 
 _BUSY_TIMEOUT_SECONDS = 5.0
+_WAL_CACHE_LIMIT = 64
+_WAL_READY: set[tuple[Path, int, int]] = set()
+_WAL_LOCK = Lock()
 
 
 # Persist only the source metadata needed by the coverage view. A non-financial
@@ -232,6 +236,30 @@ def _enable_wal(connection: sqlite3.Connection, database_path: Path) -> None:
             return
 
 
+def _ensure_wal(connection: sqlite3.Connection, database_path: Path) -> None:
+    resolved = database_path.resolve()
+    key: tuple[Path, int, int] | None = None
+    try:
+        info = resolved.stat()
+        key = (resolved, info.st_dev, info.st_ino)
+    except OSError:
+        key = None
+    if key is not None:
+        with _WAL_LOCK:
+            if key in _WAL_READY:
+                return
+    _enable_wal(connection, database_path)
+    try:
+        info = resolved.stat()
+        key = (resolved, info.st_dev, info.st_ino)
+    except OSError:
+        return
+    with _WAL_LOCK:
+        if len(_WAL_READY) >= _WAL_CACHE_LIMIT:
+            _WAL_READY.clear()
+        _WAL_READY.add(key)
+
+
 @contextmanager
 def transaction(
     database_path: Path, *, immediate: bool = False
@@ -240,7 +268,8 @@ def transaction(
     with closing(
         sqlite3.connect(database_path, timeout=_BUSY_TIMEOUT_SECONDS)
     ) as connection:
-        _enable_wal(connection, database_path)
+        _ensure_wal(connection, database_path)
+        connection.execute("PRAGMA synchronous = NORMAL")
         connection.execute("PRAGMA foreign_keys = ON")
 
         with connection:

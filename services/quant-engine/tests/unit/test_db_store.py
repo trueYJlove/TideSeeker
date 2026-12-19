@@ -47,6 +47,7 @@ def test_database_wal_and_rollback(workspace: Path) -> None:
     path = workspace / "review.sqlite3"
     with transaction(path) as connection:
         assert connection.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+        assert connection.execute("PRAGMA synchronous").fetchone() == (1,)
         assert connection.execute("PRAGMA foreign_keys").fetchone() == (1,)
         connection.execute("CREATE TABLE review (id INTEGER PRIMARY KEY)")
         connection.execute("INSERT INTO review VALUES (1)")
