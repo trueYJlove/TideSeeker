@@ -680,3 +680,20 @@ with patch.dict(worker['main'].__globals__, _handle=boom):
     assert b"adapter error: RuntimeError" in result.stderr
     assert b"secret-token-should-not-leak" not in result.stdout
     assert b"secret-token-should-not-leak" not in result.stderr
+
+
+def test_adapter_worker_disables_bytecode_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_python = tmp_path / "python.exe"
+    fake_python.write_bytes(b"")
+    recorded: list[str] = []
+
+    def fake_popen(args: list[str], **kwargs: object) -> object:
+        recorded.extend(args)
+        return object()
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    worker = AdapterWorker("baostock", python=fake_python)
+    worker._connect()
+    assert recorded[:4] == [str(fake_python), "-I", "-B", "-X"]

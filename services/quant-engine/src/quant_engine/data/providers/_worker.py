@@ -88,7 +88,7 @@ class AdapterWorker:
                 "Install the standalone services/data-adapters environment first"
             )
         self._process = subprocess.Popen(
-            [str(self._python), "-I", "-X", "utf8", "-u", str(self._script)],
+            [str(self._python), "-I", "-B", "-X", "utf8", "-u", str(self._script)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,

@@ -259,6 +259,92 @@ FunctionEnd
 !insertmacro DefineLinkHash HashLink
 !insertmacro DefineLinkHash un.HashLink
 
+; Remove only runtime-generated Python bytecode caches under resources\services
+; and empty parent directories. Never follows reparse points or removes recursively.
+!macro DefineCleanServicesPycache prefix
+Function ${prefix}CleanPycacheTree
+  Exch $0 ; current directory
+  Push $1 ; find handle
+  Push $2 ; entry name
+  Push $3 ; attributes
+  Push $4 ; child path
+
+  System::Call 'kernel32::GetFileAttributesW(w "$0") i.r3'
+  ${If} $3 == -1
+    Goto ${prefix}clean_done
+  ${EndIf}
+  IntOp $4 $3 & 0x10
+  ${If} $4 == 0
+    Goto ${prefix}clean_done
+  ${EndIf}
+  IntOp $4 $3 & 0x400
+  ${If} $4 != 0
+    Goto ${prefix}clean_done
+  ${EndIf}
+
+  ClearErrors
+  FindFirst $1 $2 "$0\*"
+  ${If} ${Errors}
+    Goto ${prefix}clean_rmdir
+  ${EndIf}
+${prefix}clean_loop:
+  StrCmp $2 "." ${prefix}clean_next
+  StrCmp $2 ".." ${prefix}clean_next
+  StrCpy $4 "$0\$2"
+  System::Call 'kernel32::GetFileAttributesW(w "$4") i.r3'
+  ${If} $3 == -1
+    Goto ${prefix}clean_next
+  ${EndIf}
+  Push $3
+  IntOp $3 $3 & 0x10
+  ${If} $3 == 0
+    Pop $3
+    Goto ${prefix}clean_next
+  ${EndIf}
+  Pop $3
+  IntOp $3 $3 & 0x400
+  ${If} $3 != 0
+    Goto ${prefix}clean_next
+  ${EndIf}
+  StrCmp $2 "__pycache__" 0 ${prefix}clean_recurse
+    Delete "$4\*.pyc"
+    Delete "$4\*.pyo"
+    RMDir "$4"
+    Goto ${prefix}clean_next
+${prefix}clean_recurse:
+  Push $4
+  Call ${prefix}CleanPycacheTree
+${prefix}clean_next:
+  ClearErrors
+  FindNext $1 $2
+  ${IfNot} ${Errors}
+    Goto ${prefix}clean_loop
+  ${EndIf}
+  FindClose $1
+
+${prefix}clean_rmdir:
+  RMDir "$0"
+
+${prefix}clean_done:
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+FunctionEnd
+
+Function ${prefix}CleanServicesPycache
+  Exch $0 ; install root
+  Push "$0\resources\services"
+  Call ${prefix}CleanPycacheTree
+  RMDir "$0\resources"
+  RMDir "$0"
+  Pop $0
+FunctionEnd
+!macroend
+!insertmacro DefineCleanServicesPycache ""
+!insertmacro DefineCleanServicesPycache "un."
+
 Function RemovePreviousVersion
   ReadRegStr $PrevInstallDir HKCU "${UNINSTALL_KEY}" "InstallLocation"
   ${If} $PrevInstallDir == ""
@@ -297,6 +383,8 @@ Function RemovePreviousVersion
     MessageBox MB_ICONSTOP|MB_OK "$(UpgradeFailed)" /SD IDOK
     Abort
   ${EndIf}
+  Push $PrevInstallDir
+  Call CleanServicesPycache
 FunctionEnd
 
 Section "$(ProgramFiles)" ProgramSection
@@ -398,6 +486,8 @@ Section "Uninstall"
 keepDesktop:
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
   !insertmacro RemoveDirectories
+  Push $INSTDIR
+  Call un.CleanServicesPycache
   RMDir "$INSTDIR"
   Goto end
 failed:
