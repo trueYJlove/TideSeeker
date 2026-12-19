@@ -26,6 +26,12 @@ from quant_engine.api.schemas import DataSyncRequest
 from quant_engine.api.sync_history import delete_sync_run
 from quant_engine.data.base import BaseDataProvider, DateRange
 from quant_engine.data.market_caps import valid_cap
+from quant_engine.data.market_repair import (
+    MarketCorrection,
+    RepairUnavailable,
+    TradeTotals,
+)
+from quant_engine.data.providers.baostock import BaoStockProvider
 from quant_engine.data.store import ParquetStore, SnapshotReader
 from quant_engine.db.repositories import WorkspaceRepository
 from quant_engine.db.sqlite import transaction
@@ -224,22 +230,86 @@ async def start_data_sync(
     if payload.end < payload.start:
         raise ApiError(400, "INVALID_ARGUMENT", "end must be on or after start")
 
+    from quant_engine.data.etl import IncrementalETL
+
+    window = DateRange(payload.start, payload.end)
+    repair = payload.repair
+    corrections: dict[str, tuple[MarketCorrection, ...]] = {}
+    if repair is not None:
+        assert payload.run_id is not None
+        by_code: dict[str, list[MarketCorrection]] = {}
+        for entry in repair.corrections:
+            if not window.warmup_start <= entry.trade_date <= window.end:
+                raise ApiError(
+                    422, "INVALID_ARGUMENT", "更正日期超出本次同步范围及预热期"
+                )
+            by_code.setdefault(entry.ts_code, []).append(
+                MarketCorrection(
+                    entry.ts_code,
+                    entry.trade_date,
+                    entry.kind,
+                    entry.previous_close,
+                    entry.reference_price,
+                    entry.source_url,
+                    TradeTotals(
+                        entry.totals.observed_volume,
+                        entry.totals.observed_amount,
+                        entry.totals.volume,
+                        entry.totals.amount,
+                    )
+                    if entry.totals is not None
+                    else None,
+                )
+            )
+        corrections = {code: tuple(items) for code, items in by_code.items()}
+
+        def check_original() -> None:
+            with context.store.read_snapshot() as read:
+                IncrementalETL(context.config).repair_candidates(
+                    window,
+                    payload.run_id or "",
+                    repair.expected_revision,
+                    read.directory,
+                    set(corrections),
+                )
+
+        try:
+            await to_thread(check_original)
+        except (RepairUnavailable, OSError) as error:
+            raise ApiError(
+                409,
+                "SYNC_REPAIR_UNAVAILABLE",
+                "原同步记录或暂存数据已变化，无法只修复失败项。请刷新同步历史。",
+            ) from error
+
     def operation(
         cancel_event: Event,
         progress: ProgressCallback,
         register_provider: ProviderRegistrar,
     ) -> Mapping[str, object]:
-        from quant_engine.data.etl import IncrementalETL
-
         provider = _provider(payload.provider, context.config.tushare_token)
         register_provider(provider)
-        result = IncrementalETL(context.config).sync(
-            DateRange(payload.start, payload.end),
-            provider,
-            run_id=payload.run_id,
-            cancel_event=cancel_event,
-            progress_callback=progress,
-        )
+        etl = IncrementalETL(context.config)
+        if repair is None:
+            result = etl.sync(
+                window,
+                provider,
+                run_id=payload.run_id,
+                cancel_event=cancel_event,
+                progress_callback=progress,
+            )
+        elif not isinstance(provider, BaoStockProvider):
+            raise ValueError("Repair requires BaoStock")
+        else:
+            provider.market_corrections = corrections
+            result = etl.sync(
+                window,
+                provider,
+                run_id=payload.run_id,
+                cancel_event=cancel_event,
+                progress_callback=progress,
+                repair_revision=repair.expected_revision,
+            )
         return {
             "run_id": result.run_id,
             "status": result.status,
@@ -249,18 +319,16 @@ async def start_data_sync(
             ],
         }
 
+    params: dict[str, object] = {
+        "provider": payload.provider,
+        "start": payload.start.isoformat(),
+        "end": payload.end.isoformat(),
+        "run_id": payload.run_id,
+    }
+    if repair is not None:
+        params["repair"] = repair.model_dump(mode="json")
     try:
-        job = await to_thread(
-            context.jobs.submit,
-            "SYNC",
-            {
-                "provider": payload.provider,
-                "start": payload.start.isoformat(),
-                "end": payload.end.isoformat(),
-                "run_id": payload.run_id,
-            },
-            operation,
-        )
+        job = await to_thread(context.jobs.submit, "SYNC", params, operation)
     except RetiredSyncRunError as error:
         raise ApiError(404, "RESOURCE_NOT_FOUND", "Data sync run not found") from error
     return {"job": job}

@@ -96,8 +96,8 @@ def test_conflicting_trade_requires_valid_prices_units_and_continuity(
     assert "600000.SH on 2024-06-13" in str(error.value)
 
 
-def test_baostock_resume_reuses_done_parts_and_publishes_only_valid_history(
-    workspace: Path,
+def test_baostock_resume_reuses_done_parts_and_stages_history(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class Sample(_RecordedBaoStock):
         def _query(self, api: str, **params: str | int) -> list[Row]:
@@ -167,9 +167,13 @@ def test_baostock_resume_reuses_done_parts_and_publishes_only_valid_history(
     # A fresh provider has no calendar, reference or index responses to re-fetch.
     resumed = _RecordedBaoStock()
     last = IncrementalETL(config).sync(_WINDOW, resumed, run_id=first.run_id)
-    assert last.status == "DONE" and last.run_id == first.run_id
+    assert last.status == "REVIEW_REQUIRED" and last.run_id == first.run_id
     assert resumed.calls == ["query_adjust_factor", "query_history_k_data_plus"]
     assert etl._checkpoints(first.run_id) == done | {_TARGET}
+    assert etl.store.read("daily_bars").is_empty()
+    monkeypatch.setenv("QUANT_WORKSPACE_DIR", str(workspace / "verified-source"))
+    etl = IncrementalETL(initialize_workspace())
+    assert etl.sync(_WINDOW, Sample()).status == "DONE"
     target = pl.col("ts_code") == _TARGET.key
     assert etl.store.read("stock_basic").filter(target)["is_delisted"].item()
     published = etl.store.read("daily_bars").sort("trade_date")

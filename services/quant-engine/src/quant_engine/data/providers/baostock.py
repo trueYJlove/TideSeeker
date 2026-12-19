@@ -1,5 +1,6 @@
 """BaoStock adapter using a serial session in the isolated SDK runtime."""
 
+import logging
 from bisect import bisect_right
 from datetime import date
 from pathlib import Path
@@ -26,14 +27,61 @@ from quant_engine.data.base import (
     number,
     required_date,
 )
+from quant_engine.data.market_repair import (
+    MarketCorrection,
+    repair_adjustments,
+    repair_suspensions,
+    repair_trade_totals,
+)
+from quant_engine.data.providers._bao_units import FactorContext
 from quant_engine.data.providers._rows import portable_row, stock_row
 from quant_engine.data.providers._worker import AdapterWorker
 from quant_engine.data.providers.akshare import AKShareIndexProvider
+from quant_engine.data.sync_errors import MarketValidationError, ValidationCode
 
 _DAILY_FIELDS = (
     "date,open,high,low,close,preclose,volume,amount,turn,tradestatus,isST,peTTM"
 )
 _INDEX_FIELDS = "date,open,high,low,close,pctChg,amount"
+
+
+def _st_only_factor_break(rows: list[Row], split: int, start: date) -> bool:
+    """Prove this break cannot feed a published return or suspension fill.
+
+    complete_daily_bars uses pre-window trades only for raw ST observations
+    and a possible opening suspension. Keep all observations, but require a
+    later traded anchor and a traded opening with an unbroken raw price chain
+    and stable factor. ETL still checks against any previously published bar.
+    """
+    boundary = rows[split]
+    if required_date(boundary["trade_date"]) >= start:
+        return False
+    prior_day: date | None = None
+    previous: Row | None = None
+    anchor = opened = False
+    for pos, row in enumerate(rows):
+        day = required_date(row["trade_date"])
+        if day > start:
+            break
+        if prior_day is not None and day <= prior_day:
+            return False
+        prior_day = day
+        if row["is_suspended"]:
+            continue
+        validate_stock_bar(row)
+        if pos >= split:
+            if (
+                previous is None
+                or row["pre_close"] != previous["close"]
+                or row["adj_factor"] != boundary["adj_factor"]
+            ):
+                return False
+            if day == start:
+                opened = True
+            elif pos > split:
+                anchor = True
+        previous = row
+    return anchor and opened
 
 
 class BaoStockProvider(BaseDataProvider):
@@ -51,6 +99,8 @@ class BaoStockProvider(BaseDataProvider):
         self._worker = worker or AdapterWorker(self.name)
         self._index_source = index_source or AKShareIndexProvider()
         self._disclosures = disclosures
+        self.factor_context = FactorContext()
+        self.market_corrections: dict[str, tuple[MarketCorrection, ...]] = {}
         self._reference: list[Row] | None = None
 
     @property
@@ -169,7 +219,10 @@ class BaoStockProvider(BaseDataProvider):
                 }
             )
         result.sort(key=lambda row: required_date(row["trade_date"]))
-        previous: Row | None = None
+        corrections = self.market_corrections.get(symbol, ())
+        if corrections:
+            repair_suspensions(result, corrections)
+            repair_trade_totals(result, corrections)
         for bar in result:
             if bar["is_suspended"]:
                 # BaoStock can flag a day with actual trades as halted. A full-day
@@ -179,10 +232,35 @@ class BaoStockProvider(BaseDataProvider):
                     continue
                 validate_stock_bar(bar)
                 bar["is_suspended"] = False
-            elif not bar["volume"] and not bar["amount"] and not bar["close"]:
+        self.factor_context.repair(normalize_code(symbol), result, actions, window)
+        if corrections:
+            native_last = result[-1].copy() if result else None
+            scale = repair_adjustments(result, corrections, frozenset(dates))
+            if scale != 1.0 and native_last is not None:
+                self.factor_context.repair_right_seam(
+                    symbol, native_last, result[-1], scale
+                )
+        previous: Row | None = None
+        for pos, bar in enumerate(result):
+            if bar["is_suspended"] or (
+                not bar["volume"] and not bar["amount"] and not bar["close"]
+            ):
                 continue
+            if required_date(bar["trade_date"]) >= window.start and bar["volume"] != 0:
+                validate_stock_bar(bar)
             if previous is not None:
-                validate_adjustment_continuity(previous, bar)
+                try:
+                    validate_adjustment_continuity(previous, bar)
+                except MarketValidationError as error:
+                    if error.code != ValidationCode.ADJUSTMENT or not (
+                        _st_only_factor_break(result, pos, window.start)
+                    ):
+                        raise
+                    logging.getLogger(__name__).warning(
+                        "BAOSTOCK_WARMUP_FACTOR_BREAK %s %s",
+                        normalize_code(symbol),
+                        bar["trade_date"],
+                    )
             previous = bar
         return result
 

@@ -32,6 +32,7 @@ const SYNC_STATUS_LABELS: Record<string, string> = {
   DONE: '已完成',
   SUCCEEDED: '已完成',
   PARTIAL: '部分完成',
+  REVIEW_REQUIRED: '待核验 · 未发布',
   FAILED: '失败',
   RUNNING: '同步中',
   QUEUED: '排队中',

@@ -992,6 +992,7 @@ export interface components {
             end: string;
             /** Run Id */
             run_id?: string | null;
+            repair?: components["schemas"]["SyncRepairRequest"] | null;
         };
         /** DataSyncRunDeleteResponse */
         DataSyncRunDeleteResponse: {
@@ -1007,6 +1008,13 @@ export interface components {
         };
         /** DataSyncRunDetailResponse */
         DataSyncRunDetailResponse: {
+            /**
+             * Publication Held
+             * @default false
+             */
+            publication_held: boolean;
+            /** Review Issues */
+            review_issues?: components["schemas"]["SyncReviewIssue"][];
             /** Record Revision */
             record_revision: number;
             /** Id */
@@ -1038,6 +1046,11 @@ export interface components {
         };
         /** DataSyncRunItem */
         DataSyncRunItem: {
+            /**
+             * Publication Held
+             * @default false
+             */
+            publication_held: boolean;
             /** Record Revision */
             record_revision: number;
             /** Id */
@@ -1375,6 +1388,28 @@ export interface components {
             removed: string[];
             /** Reclaimed Bytes */
             reclaimed_bytes: number;
+        };
+        /** MarketCorrectionRequest */
+        MarketCorrectionRequest: {
+            /** Ts Code */
+            ts_code: string;
+            /**
+             * Trade Date
+             * Format: date
+             */
+            trade_date: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "suspension" | "ex_reference" | "trade_totals";
+            /** Previous Close */
+            previous_close: number;
+            /** Reference Price */
+            reference_price: number;
+            /** Source Url */
+            source_url: string;
+            totals?: components["schemas"]["TradeTotalsRequest"] | null;
         };
         /** MarketVersion */
         MarketVersion: {
@@ -2000,6 +2035,10 @@ export interface components {
             retry_count: number;
             /** Error Message */
             error_message: string | null;
+            /** Error Date */
+            error_date?: string | null;
+            /** Error Check */
+            error_check?: string | null;
         };
         /** SyncPublication */
         SyncPublication: {
@@ -2015,6 +2054,24 @@ export interface components {
             mv_mode: string | null;
         } & {
             [key: string]: unknown;
+        };
+        /** SyncRepairRequest */
+        SyncRepairRequest: {
+            /** Expected Revision */
+            expected_revision: number;
+            /** Corrections */
+            corrections?: components["schemas"]["MarketCorrectionRequest"][];
+        };
+        /** SyncReviewIssue */
+        SyncReviewIssue: {
+            /** Partition Key */
+            partition_key: string;
+            /** Error Message */
+            error_message: string;
+            /** Error Date */
+            error_date: string | null;
+            /** Error Check */
+            error_check: string | null;
         };
         /** SystemStatusResponse */
         SystemStatusResponse: {
@@ -2041,6 +2098,17 @@ export interface components {
             coverage_pct: number;
         } & {
             [key: string]: unknown;
+        };
+        /** TradeTotalsRequest */
+        TradeTotalsRequest: {
+            /** Observed Volume */
+            observed_volume: number;
+            /** Observed Amount */
+            observed_amount: number;
+            /** Volume */
+            volume: number;
+            /** Amount */
+            amount: number;
         };
         /** UniverseFilter */
         UniverseFilter: {

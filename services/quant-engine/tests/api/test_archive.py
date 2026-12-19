@@ -50,7 +50,7 @@ def test_v5_restore_keeps_data_and_cas_blocks_replay(
     initialize_database(path)
     with monkeypatch.context() as old_client:
         old_client.setattr("quant_engine.db.sqlite._MIGRATIONS", _MIGRATIONS[:5])
-        with pytest.raises(ValueError, match="Unsupported database schema version 7"):
+        with pytest.raises(ValueError, match="Unsupported database schema version 8"):
             initialize_database(path)
     initialize_database(path)
     repository = WorkspaceRepository(path)

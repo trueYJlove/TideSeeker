@@ -217,7 +217,24 @@ _MIGRATIONS = (
         _provenance_trigger("INSERT"),
         _provenance_trigger("UPDATE"),
     ),
+    (
+        "ALTER TABLE data_sync_runs ADD COLUMN review_issues_json TEXT",
+        """UPDATE data_sync_runs SET review_issues_json='[]'
+        WHERE provider='baostock' AND status IN ('RUNNING','PARTIAL','FAILED')
+          AND EXISTS (
+            SELECT 1 FROM sync_checkpoints c
+            WHERE c.run_id=data_sync_runs.id AND c.status='FAILED'
+              AND c.sync_scope='stock'
+              AND (c.error_message GLOB 'SYNC_INVALID_PRICE*'
+                OR c.error_message GLOB 'SYNC_INVALID_UNITS*'
+                OR c.error_message GLOB 'SYNC_ADJUSTMENT_DISCONTINUITY*'
+                OR c.error_message GLOB 'SYNC_REPAIR_EVIDENCE_MISMATCH*')
+          )""",
+    ),
 )
+
+
+DB_SCHEMA_VERSION = len(_MIGRATIONS)
 
 
 def _enable_wal(connection: sqlite3.Connection, database_path: Path) -> None:

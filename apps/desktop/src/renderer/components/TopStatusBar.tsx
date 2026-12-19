@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Activity, AlertTriangle, ArrowDownToLine, Database, RotateCw } from 'lucide-react';
+import { Activity, AlertTriangle, ArrowDownToLine, Database, RotateCw, X } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { formatDateRange } from '../../shared/formatters';
 import { jobStore, useJobStore } from '../lib/job-store';
@@ -14,7 +14,7 @@ export function TopStatusBar({
 }: {
   onOpenDataCenter: () => void;
 }) {
-  const { engine, syncBlocked, notice } = useJobStore();
+  const { engine, syncBlocked, syncIssue, notice } = useJobStore();
   const [syncOpen, setSyncOpen] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const ready = engine.status === 'READY';
@@ -131,6 +131,17 @@ export function TopStatusBar({
             </button>
           </div>
         </div>
+
+        {syncIssue && (
+          <div className="flex items-center gap-3 bg-warning-soft px-6 py-2 text-xs leading-5 text-ink" role="alert">
+            <AlertTriangle size={16} className="shrink-0 text-warning" aria-hidden="true" />
+            <p className="min-w-0 flex-1">{syncIssue}</p>
+            <button className="button-secondary button-sm" type="button" onClick={onOpenDataCenter} disabled={!ready}>查看数据中心</button>
+            <button className="icon-button" type="button" aria-label="关闭同步提示" onClick={() => jobStore.dismissSyncIssue()}>
+              <X size={16} aria-hidden="true" />
+            </button>
+          </div>
+        )}
 
         {(engine.message && engine.status !== 'READY') || apiError || notice ? (
           <div className="px-6 pb-2">

@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
 from threading import Barrier
+from time import monotonic, sleep
 from uuid import uuid4
 
 import polars as pl
@@ -24,6 +25,7 @@ from quant_engine.data.base import (
 )
 from quant_engine.data.etl import IncrementalETL
 from quant_engine.data.store import ParquetStore
+from quant_engine.data.sync_errors import MarketValidationError, ValidationCode
 from quant_engine.db.repositories import WorkspaceRepository
 from quant_engine.db.sqlite import _MIGRATIONS, initialize_database, transaction
 from quant_engine.db.sync_history import RetiredSyncRunError
@@ -98,7 +100,7 @@ def test_upgrade_and_deletion_keep_publication_not_attempt_metadata(
     with _client(config) as client:
         assert client.get(_COVERAGE).json() == previous
         with transaction(config.database_path) as db:
-            assert db.execute("PRAGMA user_version").fetchone() == (7,)
+            assert db.execute("PRAGMA user_version").fetchone() == (8,)
             assert not db.execute("PRAGMA foreign_key_check").fetchall()
             latest = _insert(db, "RUNNING")
             db.execute(
@@ -139,6 +141,64 @@ class _InterruptedProvider(BaseDataProvider):
         if partition.key == "2":
             raise ProviderError("fixture interruption")
         return {"daily_bars": []}
+
+
+@pytest.mark.parametrize("status", ["PARTIAL", "FAILED"])
+def test_resume_by_id_preserves_newer_attempt_and_reports_partial_job(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    config = initialize_workspace()
+    etl = IncrementalETL(config)
+    target = etl.sync(_WINDOW, _InterruptedProvider()).run_id
+    newer = etl.sync(_WINDOW, _InterruptedProvider(), run_id=str(uuid4())).run_id
+    with transaction(config.database_path) as db:
+        db.execute("UPDATE data_sync_runs SET status=? WHERE id=?", (status, target))
+    fetched: list[str] = []
+
+    class RetryProvider(_InterruptedProvider):
+        def fetch(self, partition: Partition, window: DateRange) -> Batch:
+            fetched.append(partition.key)
+            raise MarketValidationError(ValidationCode.ADJUSTMENT, "raw provider text")
+
+    monkeypatch.setattr(
+        "quant_engine.api.routes.data._provider", lambda *_: RetryProvider()
+    )
+    with _client(config) as client:
+        untouched = client.get(f"{_RUNS}/{newer}").json()
+        submit = client.post(
+            "/api/v1/data/sync",
+            json={
+                "provider": "baostock",
+                "start": "2025-06-03",
+                "end": "2025-06-05",
+                "run_id": target,
+            },
+        )
+        assert submit.status_code == 202
+        job = submit.json()["job"]
+        deadline = monotonic() + 5
+        while job["status"] in ("QUEUED", "RUNNING"):
+            assert monotonic() < deadline
+            sleep(0.01)
+            job = client.get(f"/api/v1/jobs/{job['id']}").json()
+        assert job["status"] == "SUCCEEDED"
+        assert job["result"] == {
+            "run_id": target,
+            "status": "PARTIAL",
+            "failures": [
+                {
+                    "scope": "quotes",
+                    "key": "2",
+                    "message": "SYNC_ADJUSTMENT_DISCONTINUITY",
+                }
+            ],
+        }
+        assert fetched == ["2"]
+        assert client.get(_RUNS).json()["total"] == 2
+        assert client.get(f"{_RUNS}/{newer}").json() == untouched
+        detail = client.get(f"{_RUNS}/{target}").json()
+        assert detail["status"] == "PARTIAL"
+        assert detail["checkpoints"][0]["error_message"] == ValidationCode.ADJUSTMENT
 
 
 def test_discard_partially_downloaded_run_no_stale_retry(workspace: Path) -> None:

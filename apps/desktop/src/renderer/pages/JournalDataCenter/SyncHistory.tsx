@@ -10,6 +10,8 @@ import { useConfirmation } from '../../components/ConfirmationDialog';
 import { ApiRequestError, requireApiData, requireDeletion } from '../../lib/api-client';
 import { archiveError } from '../../lib/archive-error';
 import { jobStore, useJobStore } from '../../lib/job-store';
+import { SyncRepairPanel } from './SyncRepairPanel';
+import { formatSyncErrorMessage } from '../../lib/sync-diagnostics';
 
 type SyncRun = components['schemas']['DataSyncRunItem'];
 type SyncRunDetail = components['schemas']['DataSyncRunDetailResponse'];
@@ -27,13 +29,6 @@ const PAGE_SIZE = 20;
 const DELETABLE = new Set(['DONE', 'SUCCEEDED', 'PARTIAL', 'FAILED', 'CANCELLED']);
 const RESUMABLE_PROVIDERS: ReadonlySet<string> = new Set<SyncProvider>(['baostock', 'tushare_pro', 'akshare']);
 const SYNC_SCOPE_RANGE = /^(\d{4}-\d{2}-\d{2}):(\d{4}-\d{2}-\d{2}):/;
-const SYNC_ERROR_LABELS: Record<string, string> = {
-  SYNC_RATE_LIMITED: 'SYNC_RATE_LIMITED（数据源触发限流）',
-  SYNC_DISCONNECTED: 'SYNC_DISCONNECTED（数据源连接中断）',
-  SYNC_FETCH_FAILED: 'SYNC_FETCH_FAILED（分区拉取失败）',
-  SYNC_PLAN_FAILED: 'SYNC_PLAN_FAILED（同步规划失败）',
-  SYNC_PUBLISH_FAILED: 'SYNC_PUBLISH_FAILED（数据落库校验失败）',
-};
 
 function parseResumableSync(run: SyncRun): SyncRequest | null {
   if (run.status !== 'PARTIAL' && run.status !== 'FAILED') return null;
@@ -42,12 +37,8 @@ function parseResumableSync(run: SyncRun): SyncRequest | null {
   if (!match) return null;
   const [, start, end] = match;
   if (!start || !end || start > end) return null;
-  return { provider: run.provider as SyncProvider, start, end };
-}
-
-function formatSyncErrorMessage(value: string | null): string {
-  if (!value) return '—';
-  return SYNC_ERROR_LABELS[value] ?? value;
+  // A scope is not a run identity: multiple interrupted jobs can share it.
+  return { provider: run.provider as SyncProvider, start, end, run_id: run.id };
 }
 
 function SyncRunRow({
@@ -69,7 +60,9 @@ function SyncRunRow({
   onPage: (offset: number) => void;
 }) {
   const interval = SYNC_SCOPE_RANGE.exec(run.sync_scope);
-  const deletable = DELETABLE.has(run.status);
+  const deletable = !run.publication_held && DELETABLE.has(run.status);
+  const canRepair = resumable?.provider === 'baostock' && run.checkpoints.failed > 0
+    && run.checkpoints.done + run.checkpoints.failed === run.checkpoints.total;
   return (
     <>
       <tr className="border-t border-line/70 hover:bg-surface">
@@ -87,9 +80,9 @@ function SyncRunRow({
         <td className="px-3 py-3 text-right tabular-nums">{formatNullableNumber(run.checkpoints.done, 0)}/{formatNullableNumber(run.checkpoints.total, 0)} 完成{run.checkpoints.failed > 0 && <span className="ml-2 text-rise">{run.checkpoints.failed} 失败</span>}</td>
         <td className="whitespace-nowrap px-3 py-2 text-right">
           <div className="flex flex-wrap items-center justify-end gap-1">
-            {resumable && (
+            {resumable && (!run.publication_held || !canRepair) && (!run.publication_held || !canRepair) && (
               <button className="button-secondary button-sm" type="button"
-                disabled={resumeDisabled || resuming} title="跳过已完成分区，仅重跑失败与待处理分区"
+                disabled={resumeDisabled || resuming} title="继续这条同步记录，复用有效的检查点"
                 onClick={() => onResume(resumable)}>
                 <RotateCcw size={13} aria-hidden="true" />
                 {resuming ? '提交中…' : '继续同步'}
@@ -109,16 +102,36 @@ function SyncRunRow({
       {selected && (
         <tr className="border-t border-line/70 bg-surface">
           <td colSpan={6} className="px-4 py-4">
+            {run.publication_held && (
+              <section aria-label="行情发布状态" className="mb-3 space-y-2 rounded-lg border border-warning/40 p-3 text-xs">
+                <p className="font-semibold text-warning">发布已暂停，当前行情不受影响</p>
+                <p className="text-muted">重试只补缺项，不代表数据准确。该批数据须独立核验，不能在此强制发布。</p>
+                {!!detail?.review_issues?.length && (
+                  <ul className="max-h-36 overflow-auto text-muted" aria-label="触发核验的记录">
+                    {detail.review_issues.map((issue) => (
+                      <li key={JSON.stringify(issue)} className="py-0.5 tabular-nums">
+                        {issue.partition_key} · {issue.error_date ?? '日期待核实'} · {formatSyncErrorMessage(issue.error_message)}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            )}
+            {canRepair && resumable && <SyncRepairPanel disabled={resumeDisabled || resuming}
+              failed={run.checkpoints.failed}
+              onSubmit={(corrections) => onResume({ ...resumable, repair: {
+                expected_revision: run.record_revision, corrections,
+              } })} />}
             {resumable && (
               <p className="mb-3 text-xs text-muted">
-                点击“继续同步”将沿用原范围（{resumable.start} 至 {resumable.end}）跳过已完成分区，仅重跑失败与待处理分区。
+                点击“继续同步”将沿用原范围（{resumable.start} 至 {resumable.end}），跳过可复用的已完成分区。若本地行情版本变更或暂存数据失效，需重新下载。
               </p>
             )}
             {loading ? <p className="text-xs text-muted">读取分区明细…</p> : error ? <ErrorBanner error={error instanceof ApiRequestError ? error.apiError : { code: 'API_ERROR', message: '无法读取同步分区明细。', details: null }} /> : detail?.checkpoints.length ? (
               <div className="overflow-x-auto rounded-lg border border-line bg-panel">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-surface text-muted"><tr><th className="px-3 py-2">数据分区</th><th className="px-3 py-2">状态</th><th className="px-3 py-2 text-right">写入行数</th><th className="px-3 py-2 text-right">重试</th><th className="px-3 py-2">错误信息</th></tr></thead>
-                  <tbody>{detail.checkpoints.map((item) => <tr className="border-t border-line/70" key={`${item.sync_scope}-${item.partition_key}`}><td className="px-3 py-2">{item.sync_scope} · {item.partition_key}</td><td className="px-3 py-2">{item.status}</td><td className="px-3 py-2 text-right tabular-nums">{formatNullableNumber(item.rows_fetched, 0)}</td><td className="px-3 py-2 text-right tabular-nums">{formatNullableNumber(item.retry_count, 0)}</td><td className="max-w-[420px] px-3 py-2 text-muted">{formatSyncErrorMessage(item.error_message)}</td></tr>)}</tbody>
+                  <tbody>{detail.checkpoints.map((item) => <tr className="border-t border-line/70" key={`${item.sync_scope}-${item.partition_key}`}><td className="px-3 py-2">{item.sync_scope} · {item.partition_key}</td><td className="px-3 py-2">{item.status}</td><td className="px-3 py-2 text-right tabular-nums">{formatNullableNumber(item.rows_fetched, 0)}</td><td className="px-3 py-2 text-right tabular-nums">{formatNullableNumber(item.retry_count, 0)}</td><td className="max-w-[420px] px-3 py-2 text-muted">{formatSyncErrorMessage(item.error_message)}{item.error_date && <span className="block tabular-nums">{item.error_date}{item.error_check && ({ ohlc: ' · 开高低收', amount_volume: ' · 成交量 / 成交额', adjustment: ' · 前收 / 复权因子', repair_evidence: ' · 更正证据不匹配' } as Record<string, string>)[item.error_check]}</span>}</td></tr>)}</tbody>
                 </table>
                 {detail.total > detail.limit && <nav aria-label="检查点分页" className="flex items-center justify-end gap-2 border-t border-line px-3 py-2 text-xs tabular-nums text-secondary">
                   <span className="mr-auto text-muted">{detail.offset + 1}–{detail.offset + detail.checkpoints.length} / {detail.total}</span>
@@ -175,7 +188,7 @@ export function SyncHistory({ tushareConfigured }: { tushareConfigured: boolean 
   }, [syncRunsQuery.data, syncRunsQuery.isFetching, syncRunsQuery.isError, offset, total, selectedRunId]);
 
   const requestDelete = (run: SyncRun) => {
-    if (blocked || !DELETABLE.has(run.status)) return;
+    if (blocked || run.publication_held || !DELETABLE.has(run.status)) return;
     const range = SYNC_SCOPE_RANGE.exec(run.sync_scope);
     requestConfirmation({
       title: '删除这条同步记录？',
@@ -221,8 +234,11 @@ export function SyncHistory({ tushareConfigured }: { tushareConfigured: boolean 
     try {
       const response = await requireApiData(window.tideseeker.api.startDataSync(request));
       jobStore.trackJob(response.job);
-      changePage(0);
-      await queryClient.invalidateQueries({ queryKey: ['data-sync-runs'] });
+      if (selectedRunId === runId) setCheckpointOffset(0);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['data-sync-runs'] }),
+        queryClient.invalidateQueries({ queryKey: ['data-sync-run', runId] }),
+      ]);
     } catch (caught) {
       if (caught instanceof ApiRequestError && caught.apiError.code === 'CONFLICT') {
         jobStore.reportSyncConflict();

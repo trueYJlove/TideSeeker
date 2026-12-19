@@ -2,6 +2,7 @@
 
 from datetime import date
 from typing import Literal, Self
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -21,11 +22,61 @@ class StrategyArchiveRequest(ArchiveRequest):
     expected_content_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
+class TradeTotalsRequest(_StrictModel):
+    observed_volume: int = Field(strict=True, ge=0, le=2**53 - 1)
+    observed_amount: float = Field(strict=True, ge=0, le=1e15, allow_inf_nan=False)
+    volume: int = Field(strict=True, gt=0, le=2**53 - 1)
+    amount: float = Field(strict=True, gt=0, le=1e15, allow_inf_nan=False)
+
+
+class MarketCorrectionRequest(_StrictModel):
+    ts_code: str = Field(pattern=r"^[0-9]{6}\.(SH|SZ|BJ)$")
+    trade_date: date
+    kind: Literal["suspension", "ex_reference", "trade_totals"]
+    previous_close: float = Field(strict=True, gt=0, le=1_000_000, allow_inf_nan=False)
+    reference_price: float = Field(strict=True, gt=0, le=1_000_000, allow_inf_nan=False)
+    source_url: str = Field(strict=True, min_length=9, max_length=512)
+    totals: TradeTotalsRequest | None = None
+
+    @model_validator(mode="after")
+    def validate_totals(self) -> Self:
+        if (self.kind == "trade_totals") != (self.totals is not None):
+            raise ValueError("Trade totals are required only for trade_totals")
+        return self
+
+    @field_validator("source_url")
+    @classmethod
+    def validate_source(cls, value: str) -> str:
+        parsed = urlsplit(value)
+        if (
+            not value.isascii()
+            or any(c.isspace() or ord(c) < 32 for c in value)
+            or parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or "\\" in value
+        ):
+            raise ValueError(
+                "Use a public HTTPS source URL without credentials or query"
+            )
+        return value
+
+
+class SyncRepairRequest(_StrictModel):
+    expected_revision: int = Field(strict=True, ge=0, le=2**53 - 1)
+    corrections: list[MarketCorrectionRequest] = Field(
+        default_factory=list, max_length=100
+    )
+
+
 class DataSyncRequest(_StrictModel):
     provider: Literal["baostock", "tushare_pro", "akshare"]
     start: date
     end: date
     run_id: str | None = None
+    repair: SyncRepairRequest | None = None
 
     @field_validator("run_id")
     @classmethod
@@ -35,6 +86,17 @@ class DataSyncRequest(_StrictModel):
 
             return str(UUID(value))
         return value
+
+    @model_validator(mode="after")
+    def validate_repair(self) -> Self:
+        if self.repair is None:
+            return self
+        if self.run_id is None or self.provider != "baostock":
+            raise ValueError("Repair requires the original BaoStock sync run")
+        keys = {(item.ts_code, item.trade_date) for item in self.repair.corrections}
+        if len(keys) != len(self.repair.corrections):
+            raise ValueError("Duplicate repair item for the same stock and date")
+        return self
 
 
 class ScreeningRunRequest(_StrictModel):

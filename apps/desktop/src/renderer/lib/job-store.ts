@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import type { JobResponse } from '../../shared/ipc-contract';
 import type { ApiError, EngineLifecycleState } from '../../shared/ipc-contract';
 import { queryClient } from './query-client';
+import { syncIssueMessage, unpublishedSync } from './sync-diagnostics';
 import { requireApiData, ApiRequestError } from './api-client';
 
 const STORAGE_KEY = 'tideseeker:active-jobs:v1';
@@ -24,6 +25,7 @@ export interface JobStoreSnapshot {
   engine: EngineLifecycleState;
   windowActive: boolean;
   syncBlocked: boolean;
+  syncIssue: string | null;
   notice: ApiError | null;
 }
 
@@ -71,6 +73,7 @@ export class GlobalJobStore {
     engine: { status: 'STARTING', message: null },
     windowActive: typeof document !== 'undefined' && document.visibilityState === 'visible',
     syncBlocked: false,
+    syncIssue: null,
     notice: null,
   };
   private readonly listeners = new Set<() => void>();
@@ -113,6 +116,11 @@ export class GlobalJobStore {
 
   public dismissNotice(): void {
     this.setNotice(null);
+  }
+
+  public dismissSyncIssue(): void {
+    this.snapshot = { ...this.snapshot, syncIssue: null };
+    this.publish();
   }
 
   public reportSyncConflict(): void {
@@ -318,10 +326,10 @@ export class GlobalJobStore {
       const invalidations = [
         queryClient.invalidateQueries({ queryKey: ['data-sync-runs'] }),
         queryClient.invalidateQueries({ queryKey: ['data-sync-run'] }),
+        queryClient.invalidateQueries({ queryKey: ['system-status'] }),
       ];
-      if (job.status === 'SUCCEEDED') {
+      if (job.status === 'SUCCEEDED' && !unpublishedSync(job.result)) {
         invalidations.push(
-          queryClient.invalidateQueries({ queryKey: ['system-status'] }),
           queryClient.invalidateQueries({ queryKey: ['data-coverage'] }),
           queryClient.invalidateQueries({ queryKey: ['latest-regime'] }),
           // The first directory read may still be building its old pinyin index.
@@ -353,6 +361,8 @@ export class GlobalJobStore {
       ...this.snapshot,
       jobs: bounded,
       syncBlocked: this.syncConflictBlocked || this.hasActiveSync(bounded),
+      syncIssue: next.jobType !== 'SYNC' ? this.snapshot.syncIssue
+        : next.status === 'SUCCEEDED' ? syncIssueMessage(next.result) : null,
     };
     this.persistInFlightJobs();
     this.publish();

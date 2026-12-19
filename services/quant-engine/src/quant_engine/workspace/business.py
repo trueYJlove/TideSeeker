@@ -15,10 +15,11 @@ from quant_engine.backtest.portfolio import _NAV_SCHEMA, _TRADE_SCHEMA
 from quant_engine.backtest.quantile import _OUTPUT
 from quant_engine.config import WorkspaceConfig
 from quant_engine.data.generations import GenerationBusyError
-from quant_engine.db.sqlite import initialize_database, transaction
+from quant_engine.db.sqlite import DB_SCHEMA_VERSION, initialize_database, transaction
 from quant_engine.factors.registry import FactorRegistry
 from quant_engine.strategy.schema import BUILTIN_STRATEGIES, parse_strategy
 
+# Portable business-record layout; v8 only changes excluded sync history.
 DB_VERSION = 7
 # Foreign-key order. Job envelopes, checkpoints, paths, messages and recovery
 # intents are not business data. Keep the provenance row used by coverage.
@@ -83,7 +84,8 @@ def capture(
             sqlite3.connect(config.database_path.as_uri() + "?mode=ro", uri=True)
         ) as reader:
             reader.backup(snapshot)
-        require(snapshot.execute("PRAGMA user_version").fetchone() == (DB_VERSION,))
+        version = snapshot.execute("PRAGMA user_version").fetchone()
+        require(version == (DB_SCHEMA_VERSION,))
         require(snapshot.execute("PRAGMA integrity_check").fetchone() == ("ok",))
         for table in TABLES:
             columns = list(_columns(snapshot, table))
@@ -187,7 +189,7 @@ def rebuild(
     initialize_database(database)
     expected_artifacts: set[str] = set()
     with transaction(database, immediate=True) as db:
-        require(db.execute("PRAGMA user_version").fetchone() == (DB_VERSION,))
+        require(db.execute("PRAGMA user_version").fetchone() == (DB_SCHEMA_VERSION,))
         db.execute("DELETE FROM sync_provenance")
         for table in TABLES:
             columns = _columns(db, table)

@@ -44,7 +44,8 @@ def delete_sync_run(
 ) -> DataSyncRunDeleteResponse:
     with transaction(config.database_path, immediate=True) as db:
         row = db.execute(
-            "SELECT status, record_revision FROM data_sync_runs WHERE id=?", (run_id,)
+            "SELECT status, record_revision, review_issues_json "
+            "FROM data_sync_runs WHERE id=?", (run_id,)
         ).fetchone()
         if row is None:
             raise ApiError(404, "RESOURCE_NOT_FOUND", "Data sync run not found")
@@ -59,6 +60,11 @@ def delete_sync_run(
         ):
             raise ApiError(
                 409, "CONFLICT", "Wait for sync to finish", {"reason": "SYNC_BUSY"}
+            )
+        if row[2] is not None:
+            raise ApiError(
+                409, "CONFLICT", "Cannot delete a run awaiting market review",
+                {"reason": "SYNC_REVIEW_REQUIRED"},
             )
         if row[0] not in _DELETABLE:
             raise ApiError(

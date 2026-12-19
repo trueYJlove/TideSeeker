@@ -82,8 +82,10 @@ def check_engine(workspace: Path):
                 require(response.status == 200, f"{route}: {response.status}")
                 return json.loads(response.read())
 
+        from quant_engine.db.sqlite import DB_SCHEMA_VERSION
+
         require(get("system/health")["status"] == "ok", "Unhealthy")
-        require(get("system/status")["schema_version"] == 7, "Unexpected DB schema")
+        require(get("system/status")["schema_version"] == DB_SCHEMA_VERSION, "Unexpected DB schema")
         builtins = {item["id"] for item in get("strategies")["items"] if item["is_builtin"]}
         require(STRATEGIES <= builtins, "Missing built-in strategies")
         server.stdin.close()
@@ -98,7 +100,7 @@ def check_engine(workspace: Path):
 
 def check_upgrade(root: Path):
     # Generate a v6 fixture using the project's migrations. Never use an existing workspace.
-    from quant_engine.db.sqlite import _MIGRATIONS
+    from quant_engine.db.sqlite import DB_SCHEMA_VERSION, _MIGRATIONS
 
     before = root / "backup"
     before.mkdir()
@@ -119,7 +121,7 @@ def check_upgrade(root: Path):
     check_engine(trial)
     restored = root / "restored"
     shutil.copytree(before, restored)
-    for path, expected in ((trial, 7), (before, 6), (restored, 6)):
+    for path, expected in ((trial, DB_SCHEMA_VERSION), (before, 6), (restored, 6)):
         with closing(sqlite3.connect(path / "workspace.db")) as db:
             require(db.execute("PRAGMA user_version").fetchone() == (expected,), "Schema mismatch")
             row = db.execute("SELECT ts_code, entry_shares FROM trade_journal").fetchone()

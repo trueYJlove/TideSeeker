@@ -145,7 +145,7 @@ def test_dashboard_s1_endpoints_and_strict_errors(
             "status": "ok"
         }
         status_response = client.get("/api/v1/system/status", headers=headers)
-        assert status_response.json()["schema_version"] == 7
+        assert status_response.json()["schema_version"] == 8
         assert status_response.json()["workspace_dir"] == "<workspace>"
         assert str(workspace) not in status_response.text
         assert token not in status_response.text

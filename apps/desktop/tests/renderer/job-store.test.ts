@@ -105,6 +105,45 @@ describe('GlobalJobStore transient request handling', () => {
     }
   });
 
+  it('treats partial results as unpublished, without exposing arbitrary provider text', () => {
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue();
+    const store = new GlobalJobStore();
+    try {
+      const sync: JobResponse = { ...runningJob, job_type: 'SYNC', status: 'SUCCEEDED', result: {
+        status: 'PARTIAL', failures: [{ key: 'private-key', message: 'raw provider detail' }],
+      } };
+      store.trackJob(sync);
+      const issue = store.getSnapshot().syncIssue;
+      expect(issue).toContain('本次未更新本地行情');
+      expect(issue).not.toMatch(/private-key|raw provider detail/);
+      expect(store.getSnapshot().syncBlocked).toBe(false);
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ['data-sync-runs'] });
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ['data-sync-run'] });
+      expect(invalidate).not.toHaveBeenCalledWith({ queryKey: ['stock-bars'] });
+      store.trackJob({ ...sync, result: { status: 'DONE' } });
+      store.trackJob({ ...runningJob, id: 'unrelated', status: 'SUCCEEDED' });
+      expect(store.getSnapshot().syncIssue).toBe(issue);
+      store.trackJob({ ...sync, id: 'retry', result: { status: 'DONE' } });
+      expect(store.getSnapshot().syncIssue).toBeNull();
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ['stock-bars'] });
+    } finally {
+      store.dispose();
+    }
+  });
+
+  it('advises retrying transient failures and handles a missing failure list', () => {
+    const store = new GlobalJobStore();
+    try {
+      const sync: JobResponse = { ...runningJob, job_type: 'SYNC', status: 'SUCCEEDED' };
+      store.trackJob({ ...sync, result: { status: 'PARTIAL', failures: [{ message: 'SYNC_DISCONNECTED' }] } });
+      expect(store.getSnapshot().syncIssue).toMatch(/数据源连接中断.*稍后.*继续同步/);
+      store.trackJob({ ...sync, id: 'retry', result: { status: 'FAILED' } });
+      expect(store.getSnapshot().syncIssue).toMatch(/同步失败.*展开同步运行历史/);
+    } finally {
+      store.dispose();
+    }
+  });
+
   it('invalidates the open checkpoint and dependent quotes even for an already finished sync', async () => {
     setDesktopBridge({});
     const invalidate = vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue();
