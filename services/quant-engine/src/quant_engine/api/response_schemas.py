@@ -3,7 +3,7 @@
 from datetime import date
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from quant_engine.strategy.schema import StrategyConfig
 
@@ -388,6 +388,7 @@ class DataSyncRunDeleteResponse(StrictResponseModel):
 
 
 class DataSyncRunItem(StrictResponseModel):
+    publication_held: bool = False
     record_revision: int
     id: str
     provider: str
@@ -415,9 +416,20 @@ class SyncCheckpointItem(StrictResponseModel):
     rows_fetched: int
     retry_count: int
     error_message: str | None
+    error_date: str | None = None
+    error_check: str | None = None
+
+
+class SyncReviewIssue(StrictResponseModel):
+    partition_key: str
+    error_message: str
+    error_date: str | None
+    error_check: str | None
 
 
 class DataSyncRunDetailResponse(StrictResponseModel):
+    publication_held: bool = False
+    review_issues: list[SyncReviewIssue] = Field(default_factory=list)
     record_revision: int
     id: str
     provider: str

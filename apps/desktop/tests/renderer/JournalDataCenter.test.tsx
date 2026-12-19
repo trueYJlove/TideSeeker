@@ -364,7 +364,7 @@ describe('JournalDataCenter', () => {
   it('confirms checkpoint loss, deletes only the selected history and keeps coverage provenance', async () => {
     const api = defaultApi();
     const run = {
-      id: 'sync-partial', record_revision: 4, provider: 'baostock', sync_scope: '2025-07-01:2025-08-01:baostock',
+      id: 'sync-partial', record_revision: 4, publication_held: false, provider: 'baostock', sync_scope: '2025-07-01:2025-08-01:baostock',
       status: 'PARTIAL', pit_mode: null, st_mode: null, mv_mode: null, has_delisted: null,
       created_at: '2025-08-01T08:00:00Z', checkpoints: { total: 3, done: 1, failed: 1, pending: 1 },
     };
@@ -398,7 +398,7 @@ describe('JournalDataCenter', () => {
   it('never offers removal for unknown or active runs and retreats from an emptied last page', async () => {
     const api = defaultApi();
     let runs = Array.from({ length: 21 }, (_, i) => ({
-      id: String(i), record_revision: i, provider: 'baostock', sync_scope: 'daily',
+      id: String(i), record_revision: i, publication_held: false, provider: 'baostock', sync_scope: 'daily',
       status: i === 20 ? 'DONE' : i % 2 ? 'RUNNING' : 'UNKNOWN', pit_mode: null, st_mode: null,
       mv_mode: null, has_delisted: null, created_at: null, checkpoints: { total: 1, done: 1, failed: 0, pending: 0 },
     }));
@@ -430,13 +430,13 @@ describe('JournalDataCenter', () => {
 
   it('expands a sync run to show partition checkpoints', async () => {
     const api = defaultApi();
-    api.listDataSyncRuns.mockResolvedValue({ data: { items: [{ id: 'sync-1', record_revision: 0, provider: 'baostock', sync_scope: 'daily', status: 'FAILED', pit_mode: null, st_mode: null, mv_mode: null, has_delisted: null, created_at: '2025-08-01T08:00:00Z', checkpoints: { total: 1, done: 0, failed: 1, pending: 0 } }], total: 1, limit: 20, offset: 0 } });
-    api.getDataSyncRun.mockImplementation(async (_id, query) => ({ data: { total: 51, limit: 50, offset: query?.offset ?? 0, id: 'sync-1', record_revision: 0, provider: 'baostock', sync_scope: 'daily', status: 'FAILED', pit_mode: null, st_mode: null, mv_mode: null, has_delisted: null, created_at: '2025-08-01T08:00:00Z', checkpoints: [{ sync_scope: 'daily_bars', partition_key: query?.offset ? 'page-two' : '2025-07', status: 'FAILED', rows_fetched: 0, retry_count: 2, error_message: '临时网络错误' }] } }));
+    api.listDataSyncRuns.mockResolvedValue({ data: { items: [{ id: 'sync-1', record_revision: 0, publication_held: false, provider: 'baostock', sync_scope: 'daily', status: 'FAILED', pit_mode: null, st_mode: null, mv_mode: null, has_delisted: null, created_at: '2025-08-01T08:00:00Z', checkpoints: { total: 1, done: 0, failed: 1, pending: 0 } }], total: 1, limit: 20, offset: 0 } });
+    api.getDataSyncRun.mockImplementation(async (_id, query) => ({ data: { total: 51, limit: 50, offset: query?.offset ?? 0, id: 'sync-1', record_revision: 0, publication_held: false, provider: 'baostock', sync_scope: 'daily', status: 'FAILED', pit_mode: null, st_mode: null, mv_mode: null, has_delisted: null, created_at: '2025-08-01T08:00:00Z', checkpoints: [{ sync_scope: 'daily_bars', partition_key: query?.offset ? 'page-two' : '2025-07', status: 'FAILED', rows_fetched: 0, retry_count: 2, error_message: 'SYNC_ADJUSTMENT_DISCONTINUITY' }] } }));
     renderPage(api, { activeTab: 'data' });
     const run = (await screen.findByTitle('2025-08-01T08:00:00Z')).closest('button')!;
     fireEvent.click(run);
     expect(await screen.findByText('daily_bars · 2025-07')).toBeTruthy();
-    expect(screen.getByText('临时网络错误')).toBeTruthy();
+    expect(screen.getByText('SYNC_ADJUSTMENT_DISCONTINUITY（复权连续性校验未通过）')).toBeTruthy();
     expect(screen.getByText('2')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '下一页' }));
     expect(await screen.findByText('daily_bars · page-two')).toBeTruthy();
@@ -456,7 +456,7 @@ describe('JournalDataCenter', () => {
     expect(onConsumeDraft).toHaveBeenCalledOnce();
   });
 
-  it('resumes a partial sync run directly with its original provider and date range', async () => {
+  it.each(['PARTIAL', 'FAILED'])('resumes the selected %s run by ID, provider and date range', async (status) => {
     const api = defaultApi();
     const job = {
       id: 'job-resume-1',
@@ -475,11 +475,12 @@ describe('JournalDataCenter', () => {
       data: {
         items: [
           {
-            id: 'sync-partial',
+            id: '193ac947-2e4a-4b93-8351-517493832c58',
             record_revision: 0,
+            publication_held: false,
             provider: 'baostock',
             sync_scope: '2026-06-11:2026-12-10:baostock',
-            status: 'PARTIAL',
+            status,
             pit_mode: null,
             st_mode: null,
             mv_mode: null,
@@ -490,6 +491,7 @@ describe('JournalDataCenter', () => {
           {
             id: 'sync-tushare',
             record_revision: 0,
+            publication_held: false,
             provider: 'tushare_pro',
             sync_scope: '2026-06-11:2026-12-10:tushare_pro',
             status: 'PARTIAL',
@@ -503,6 +505,7 @@ describe('JournalDataCenter', () => {
           {
             id: 'sync-done',
             record_revision: 0,
+            publication_held: false,
             provider: 'baostock',
             sync_scope: '2026-05-01:2026-05-31:baostock',
             status: 'DONE',
@@ -528,6 +531,7 @@ describe('JournalDataCenter', () => {
     if (baostockResume) fireEvent.click(baostockResume);
     await waitFor(() => expect(api.startDataSync).toHaveBeenCalledWith({
       provider: 'baostock',
+      run_id: '193ac947-2e4a-4b93-8351-517493832c58',
       start: '2026-06-11',
       end: '2026-12-10',
     }));

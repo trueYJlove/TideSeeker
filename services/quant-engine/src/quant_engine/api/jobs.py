@@ -145,9 +145,18 @@ class JobManager:
         except Exception as error:
             from quant_engine.backtest.run import NoBacktestData
             from quant_engine.data.etl import SyncCancelled
+            from quant_engine.data.market_repair import RepairUnavailable
 
             if isinstance(error, SyncCancelled) or control.cancel_event.is_set():
                 self._finish(control, "CANCELLED", message="Job cancelled")
+                return
+            if isinstance(error, RepairUnavailable):
+                self._finish(
+                    control,
+                    "FAILED",
+                    message="原同步记录或暂存行情已变化，未重新下载行情。",
+                    error_message="SYNC_REPAIR_UNAVAILABLE",
+                )
                 return
             if isinstance(error, NoBacktestData):
                 self._finish(

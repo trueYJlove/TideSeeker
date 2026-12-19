@@ -11,7 +11,7 @@ from typing import Literal
 
 import yaml
 
-from quant_engine.data.sync_errors import public_sync_error
+from quant_engine.data.sync_errors import public_sync_diagnostic, public_sync_error
 from quant_engine.db.sqlite import transaction
 from quant_engine.db.sync_history import check_sync_run_id
 from quant_engine.strategy.router import DailyScreen
@@ -60,6 +60,7 @@ class ManualTrade:
 
 def _public_sync_run(row: sqlite3.Row) -> dict[str, object]:
     result = dict(row)
+    result["publication_held"] = result.pop("review_issues_json") is not None
     if row["provider"] == "local_parquet":
         # Older run scopes contain the absolute source path used for resume.
         result["sync_scope"] = str(row["sync_scope"]).split(":local_parquet:", 1)[0]
@@ -150,6 +151,7 @@ class WorkspaceRepository:
                 {
                     **dict(checkpoint),
                     "error_message": public_sync_error(checkpoint["error_message"]),
+                    **public_sync_diagnostic(checkpoint["error_message"]),
                 }
                 for checkpoint in db.execute(
                     """SELECT sync_scope, partition_key, status, rows_fetched,
@@ -161,6 +163,7 @@ class WorkspaceRepository:
             ]
             return {
                 **_public_sync_run(row),
+                "review_issues": json.loads(row["review_issues_json"] or "[]"),
                 "total": total,
                 "limit": limit,
                 "offset": offset,

@@ -24,6 +24,7 @@ from quant_engine.data.ashare_rules import (
     complete_daily_bars,
     validate_adjustment_continuity,
     validate_index_bar,
+    validate_stock_bar,
 )
 from quant_engine.data.base import (
     BaseDataProvider,
@@ -38,11 +39,20 @@ from quant_engine.data.base import (
     required_date,
 )
 from quant_engine.data.market_caps import reconcile_caps, valid_cap, write_mode
+from quant_engine.data.market_repair import RepairUnavailable
 from quant_engine.data.pit import build_financial_pit, join_financial_asof
+from quant_engine.data.providers._bao_units import FactorContext
 from quant_engine.data.providers._rows import portable_row
 from quant_engine.data.providers.baostock import BaoStockProvider
 from quant_engine.data.store import ParquetStore, SnapshotReader, replace_staged_file
-from quant_engine.data.sync_errors import sync_failure
+from quant_engine.data.sync_errors import (
+    MarketValidationError,
+    ValidationCode,
+    persisted_sync_error,
+    public_sync_diagnostic,
+    public_sync_error,
+    sync_failure,
+)
 from quant_engine.data.sync_staging import staged_run
 from quant_engine.data.sync_state import (
     SyncModes,
@@ -56,6 +66,12 @@ from quant_engine.db.sync_history import check_sync_run_id
 from quant_engine.regime.classifier import build_market_regime
 
 _SYNC_LOCK = Lock()
+_STOCK_ERRORS = {
+    ValidationCode.ADJUSTMENT,
+    ValidationCode.PRICE,
+    ValidationCode.UNITS,
+    ValidationCode.REPAIR_MISMATCH,
+}
 _STAGED_SCHEMA = {
     "scope": pl.String,
     "key": pl.String,
@@ -68,7 +84,7 @@ Update = tuple[str, pl.DataFrame, int | None]
 @dataclass(frozen=True)
 class SyncResult:
     run_id: str
-    status: Literal["DONE", "PARTIAL"]
+    status: Literal["DONE", "PARTIAL", "REVIEW_REQUIRED"]
     failures: tuple[tuple[Partition, str], ...] = ()
 
 
@@ -83,6 +99,8 @@ class _Fetched:
     retries: int
     error: str | None = None
     cancelled: bool = False
+    error_date: str | None = None
+    error_check: str | None = None
 
     @property
     def rows(self) -> int:
@@ -166,6 +184,7 @@ class IncrementalETL:
         provider: BaseDataProvider | None = None,
         *,
         run_id: str | None = None,
+        repair_revision: int | None = None,
         cancel_event: Event | None = None,
         progress_callback: Callable[[float, str, str], None] | None = None,
     ) -> SyncResult:
@@ -177,7 +196,12 @@ class IncrementalETL:
                     if not acquired:
                         raise RuntimeError("Another sync is using this workspace")
                     return self._sync(
-                        source, window, run_id, cancel_event, progress_callback
+                        source,
+                        window,
+                        run_id,
+                        cancel_event,
+                        progress_callback,
+                        repair_revision,
                     )
             finally:
                 source.close()
@@ -187,6 +211,8 @@ class IncrementalETL:
         source: BaseDataProvider,
         window: DateRange,
         run_id: str | None,
+        *,
+        repairing: bool,
     ) -> tuple[str, bool]:
         previous_scope = f"{window.start}:{window.end}:{source.identity}"
         scope = previous_scope
@@ -201,6 +227,17 @@ class IncrementalETL:
                     WHERE provider=? AND sync_scope=?""",
                     (scope, source.name, previous_scope),
                 )
+            held = db.execute(
+                """SELECT id FROM data_sync_runs WHERE provider=? AND sync_scope=?
+                AND review_issues_json IS NOT NULL
+                AND status NOT IN ('DONE','SUCCEEDED')
+                ORDER BY rowid DESC LIMIT 1""",
+                (source.name, scope),
+            ).fetchone()
+            if held is not None and run_id is not None and str(UUID(run_id)) != held[0]:
+                raise RepairUnavailable("This window already has a held sync")
+            if held is not None:
+                run_id = str(held[0])
             if run_id is None:
                 row = db.execute(
                     """SELECT id FROM data_sync_runs
@@ -238,6 +275,10 @@ class IncrementalETL:
                 )
             if row[2] == "DONE":
                 return run_id, True
+            if source.name == "baostock":
+                self._hold_review(db, run_id, force=repairing)
+            if row[2] == "REVIEW_REQUIRED":
+                return run_id, False
             db.execute(
                 """UPDATE data_sync_runs SET status='RUNNING',
                 created_at=COALESCE(created_at, ?) WHERE id=?""",
@@ -348,8 +389,16 @@ class IncrementalETL:
             OSError,
             pl.exceptions.PolarsError,
         ) as error:
+            diagnostic = error if isinstance(error, MarketValidationError) else None
             return _Fetched(
-                part, None, source.retry_count - previous, sync_failure("fetch", error)
+                part,
+                None,
+                source.retry_count - previous,
+                sync_failure("fetch", error),
+                error_date=diagnostic.trade_date.isoformat()
+                if diagnostic and diagnostic.trade_date
+                else None,
+                error_check=diagnostic.check if diagnostic else None,
             )
 
     def _stage(
@@ -397,11 +446,58 @@ class IncrementalETL:
                         "DONE" if item.data is not None else "FAILED",
                         item.rows,
                         item.retries,
-                        item.error,
+                        persisted_sync_error(
+                            item.error, item.error_date, item.error_check
+                        ),
                     )
                     for item in fetched
                 ],
             )
+            if any(item.error in _STOCK_ERRORS for item in fetched):
+                self._hold_review(db, run_id)
+
+    @staticmethod
+    def _hold_review(
+        db: sqlite3.Connection, run_id: str, *, force: bool = False
+    ) -> None:
+        row = db.execute(
+            "SELECT provider, review_issues_json FROM data_sync_runs WHERE id=?",
+            (run_id,),
+        ).fetchone()
+        if row is None or row[0] != "baostock":
+            return
+        previous = [] if row[1] is None else json.loads(row[1])
+        issues = {
+            (item["partition_key"], item["error_message"], item["error_date"]): item
+            for item in previous
+        }
+        for key, error in db.execute(
+            """SELECT partition_key, error_message FROM sync_checkpoints
+            WHERE run_id=? AND status='FAILED' AND sync_scope='stock'""",
+            (run_id,),
+        ):
+            code = public_sync_error(error)
+            if code not in _STOCK_ERRORS:
+                continue
+            diagnostic = public_sync_diagnostic(error)
+            issues[(key, code, diagnostic["error_date"])] = {
+                "partition_key": key,
+                "error_message": code,
+                **diagnostic,
+            }
+        if force or issues:
+            db.execute(
+                "UPDATE data_sync_runs SET review_issues_json=? WHERE id=?",
+                (json.dumps(list(issues.values())), run_id),
+            )
+
+    def _awaiting_review(self, run_id: str) -> bool:
+        with transaction(self._db) as db:
+            return db.execute(
+                """SELECT 1 FROM data_sync_runs WHERE id=?
+                AND review_issues_json IS NOT NULL""",
+                (run_id,),
+            ).fetchone() is not None
 
     def _download(
         self,
@@ -440,6 +536,7 @@ class IncrementalETL:
                     for part in group
                 ]
                 cancelled = False
+                stop_after_group = False
                 for task in tasks:
                     item = task.result()
                     if item.cancelled:
@@ -449,6 +546,13 @@ class IncrementalETL:
                     row_count += item.rows
                     if item.error is not None:
                         failures.append((item.partition, item.error))
+                        # Isolate only stock data defects. They still block publication,
+                        # but not unrelated downloads. Shared failures stop the run.
+                        if (
+                            item.partition.scope != "stock"
+                            or item.error not in _STOCK_ERRORS
+                        ):
+                            stop_after_group = True
                     if (
                         len(buffer) >= self._batch_parts
                         or row_count >= self._batch_rows
@@ -468,7 +572,7 @@ class IncrementalETL:
                         self._stage(run_id, directory, sequence, buffer)
                         buffer.clear()
                     raise SyncCancelled
-                if failures:
+                if stop_after_group:
                     break
         if buffer:
             self._stage(run_id, directory, sequence, buffer)
@@ -759,6 +863,101 @@ class IncrementalETL:
             stop.set()
             thread.join(timeout=1.0)
 
+    def repair_candidates(
+        self,
+        window: DateRange,
+        run_id: str,
+        revision: int,
+        baseline: Path,
+        corrected_codes: set[str],
+    ) -> set[Partition]:
+        """Reject stale staging instead of falling back to a full download."""
+        root = self._config.data_dir
+        generation = baseline.name if baseline != root.resolve() else "flat"
+        result = staged_run(root, run_id)
+        if result is None:
+            raise RepairUnavailable("Original staging is missing")
+        directory, files = result
+        try:
+            manifest = json.loads((directory / "manifest.json").read_text("utf-8"))
+            if manifest["generation"] != generation:
+                raise RepairUnavailable("Published data has changed since this sync")
+            parts = {Partition(*entry) for entry in manifest["partitions"]}
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            if isinstance(error, RepairUnavailable):
+                raise
+            raise RepairUnavailable("Original staging manifest is invalid") from error
+        with transaction(self._db) as db:
+            row = db.execute(
+                """SELECT provider, sync_scope, status, record_revision
+                FROM data_sync_runs WHERE id=?""",
+                (run_id,),
+            ).fetchone()
+            if (
+                row is None
+                or row[0] != "baostock"
+                or row[1] != f"{window.start}:{window.end}:baostock"
+                or row[2] not in {"PARTIAL", "FAILED"}
+                or row[3] != revision
+            ):
+                raise RepairUnavailable("Original sync record changed")
+            records = {
+                Partition(scope, key): (state, rows)
+                for scope, key, state, rows in db.execute(
+                    """SELECT sync_scope, partition_key, status, rows_fetched
+                    FROM sync_checkpoints WHERE run_id=?""",
+                    (run_id,),
+                )
+                if scope not in {"plan", "publish"}
+            }
+        pending = {part for part, (state, _) in records.items() if state == "PENDING"}
+        failed = {part for part, (state, _) in records.items() if state == "FAILED"}
+        parquet = [file for file in files if file.suffix == ".parquet"]
+        if (
+            records.keys() != parts
+            or pending
+            or not failed
+            or not all(part.scope == "stock" for part in failed)
+            or not corrected_codes.issubset({part.key for part in failed})
+            or not parquet
+        ):
+            raise RepairUnavailable(
+                "Repair requires a finished download with failed stocks only"
+            )
+        try:
+            staged_counts = (
+                pl.scan_parquet(sorted(parquet), include_file_paths="batch_path")
+                .with_columns(
+                    pl.col("batch_path")
+                    .str.extract(r"batch_(\d{8})_")
+                    .alias("sequence")
+                )
+                .group_by("scope", "key", "sequence")
+                .agg(
+                    pl.col("payload").count().alias("rows"),
+                    (pl.col("table") == "").sum().alias("markers"),
+                )
+                .sort("sequence")
+                .unique(subset=["scope", "key"], keep="last")
+                .select("scope", "key", "rows", "markers")
+                .collect()
+            )
+        except (OSError, pl.exceptions.PolarsError) as error:
+            raise RepairUnavailable(
+                "Original staging fragments cannot be read"
+            ) from error
+        stats = {
+            Partition(scope, key): (rows, markers)
+            for scope, key, rows, markers in staged_counts.iter_rows()
+        }
+        if any(
+            stats.get(part) != (rows, 1)
+            for part, (state, rows) in records.items()
+            if state == "DONE"
+        ):
+            raise RepairUnavailable("Completed staging fragments are incomplete")
+        return failed
+
     def _sync(
         self,
         source: BaseDataProvider,
@@ -766,12 +965,26 @@ class IncrementalETL:
         run_id: str | None,
         cancel_event: Event | None,
         progress_callback: Callable[[float, str, str], None] | None,
+        repair_revision: int | None,
     ) -> SyncResult:
         initialize_database(self._db)
         if cancel_event is not None and cancel_event.is_set():
             raise SyncCancelled
         baseline = reconcile_publication(self._config)
-        run_id, done = self._run(source, window, run_id)
+        repair_parts = None
+        if repair_revision is not None:
+            if run_id is None or not isinstance(source, BaoStockProvider):
+                raise RepairUnavailable("Repair requires the original BaoStock run")
+            repair_parts = self.repair_candidates(
+                window,
+                run_id,
+                repair_revision,
+                baseline,
+                set(source.market_corrections),
+            )
+        run_id, done = self._run(
+            source, window, run_id, repairing=repair_parts is not None
+        )
         if progress_callback is not None:
             progress_callback(0.0, "SYNC_PLAN", "Planning partitions")
         directory = self._staging / f"run_{run_id}"
@@ -782,12 +995,35 @@ class IncrementalETL:
         if done:
             cleanup_completed(self._config, run_id)
             return SyncResult(run_id, "DONE")
+        with transaction(self._db) as db:
+            if db.execute(
+                "SELECT status FROM data_sync_runs WHERE id=?", (run_id,)
+            ).fetchone() == ("REVIEW_REQUIRED",):
+                return SyncResult(run_id, "REVIEW_REQUIRED")
         directory.mkdir(parents=True, exist_ok=True)
         with self._bridge_cancel(source, cancel_event):
             try:
                 calendar, parts = self._plan(
                     directory, source, window, run_id, baseline
                 )
+                if isinstance(source, BaoStockProvider):
+                    with transaction(self._db) as db:
+                        trusted = (
+                            db.execute(
+                                """SELECT 1 FROM sync_provenance
+                                WHERE singleton=1 AND provider='baostock'
+                                AND NOT EXISTS (
+                                    SELECT 1 FROM data_sync_runs
+                                    WHERE status IN ('DONE', 'SUCCEEDED')
+                                    AND provider!='baostock'
+                                )"""
+                            ).fetchone()
+                            is not None
+                        )
+                    with self.store.read_snapshot() as read:
+                        source.factor_context = FactorContext.load(
+                            read, window, calendar, trusted=trusted
+                        )
             except (
                 ProviderError,
                 OSError,
@@ -821,7 +1057,15 @@ class IncrementalETL:
                     window,
                     run_id,
                     directory,
-                    (part for part in parts if part not in done_parts),
+                    (
+                        part
+                        for part in parts
+                        if (
+                            part in repair_parts
+                            if repair_parts is not None
+                            else part not in done_parts
+                        )
+                    ),
                     frozenset(
                         day for day in calendar if window.start <= day <= window.end
                     ),
@@ -845,6 +1089,25 @@ class IncrementalETL:
             return self._partial(run_id, failures)
 
         incoming = self._load(directory, parts)
+        if self._awaiting_review(run_id):
+            # Download completion is not market approval. Local validation can
+            # find more errors, but cannot clear a hold or switch CURRENT.
+            bad = self._late_stock_issues(incoming, parts, window)
+            if bad:
+                self._stage(run_id, directory, 0, bad)
+                return self._partial(
+                    run_id,
+                    tuple(
+                        (record.partition, record.error or ValidationCode.UNITS)
+                        for record in bad
+                    ),
+                )
+            with transaction(self._db, immediate=True) as db:
+                db.execute(
+                    "UPDATE data_sync_runs SET status='REVIEW_REQUIRED' WHERE id=?",
+                    (run_id,),
+                )
+            return SyncResult(run_id, "REVIEW_REQUIRED")
         modes = SyncModes(
             supplied="UNKNOWN" if source.name == "local_parquet" else "NATIVE"
         )
@@ -855,6 +1118,12 @@ class IncrementalETL:
 
         def build(read: SnapshotReader) -> Iterator[Update]:
             check_cancel()
+            if isinstance(source, BaoStockProvider):
+                for converted in source.factor_context.updates(
+                    read, incoming.get("daily_bars", [])
+                ):
+                    check_cancel()
+                    yield converted
             for update in self._updates(read, incoming, calendar, window, modes):
                 check_cancel()
                 yield update
@@ -882,6 +1151,26 @@ class IncrementalETL:
             raise
         except (ValueError, OSError, sqlite3.Error, pl.exceptions.PolarsError) as error:
             message = sync_failure("publish", error)
+            if isinstance(source, BaoStockProvider) and message in {
+                ValidationCode.PRICE,
+                ValidationCode.UNITS,
+            }:
+                bad = self._late_stock_issues(incoming, parts, window)
+                if bad:
+                    self._stage(run_id, directory, 0, bad)
+                    with transaction(self._db, immediate=True) as db:
+                        db.execute(
+                            "DELETE FROM sync_checkpoints WHERE run_id=? "
+                            "AND sync_scope='publish' AND status='FAILED'",
+                            (run_id,),
+                        )
+                    return self._partial(
+                        run_id,
+                        tuple(
+                            (record.partition, record.error or message)
+                            for record in bad
+                        ),
+                    )
             publication = Partition("publish", "workspace")
             self._stage(run_id, directory, 0, [_Fetched(publication, None, 0, message)])
             return self._partial(run_id, ((publication, message),))
@@ -889,6 +1178,40 @@ class IncrementalETL:
             self._market_updated(window)
         acknowledge(self._config, run_id, modes)
         return SyncResult(run_id, "DONE")
+
+    @staticmethod
+    def _late_stock_issues(
+        incoming: Batch,
+        parts: list[Partition],
+        window: DateRange,
+    ) -> list[_Fetched]:
+        """Localize late price/quantity errors before offering a scoped retry."""
+        known = {part.key: part for part in parts if part.scope == "stock"}
+        bad: dict[str, _Fetched] = {}
+        first, last = window.start.isoformat(), window.end.isoformat()
+        for row in incoming.get("daily_bars", ()):
+            code = str(row.get("ts_code"))
+            day = str(row.get("trade_date"))
+            if (
+                code not in known
+                or code in bad
+                or not first <= day <= last
+                or row.get("is_suspended")
+                or number(row.get("volume")) == 0
+            ):
+                continue
+            try:
+                validate_stock_bar(row)
+            except MarketValidationError as error:
+                bad[code] = _Fetched(
+                    known[code],
+                    None,
+                    0,
+                    error.code.value,
+                    error_date=day,
+                    error_check=error.check,
+                )
+        return list(bad.values())
 
     def _partial(
         self, run_id: str, failures: tuple[tuple[Partition, str], ...]

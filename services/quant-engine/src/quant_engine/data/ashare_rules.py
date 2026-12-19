@@ -127,6 +127,8 @@ def validate_stock_bar(row: Row) -> None:
             raise MarketValidationError(
                 ValidationCode.PRICE,
                 f"Invalid {column} for {row['ts_code']} on {row['trade_date']}",
+                trade_date=as_date(row.get("trade_date")),
+                check="ohlc",
             )
     opening, high, low, close = (
         prices[key] for key in ("open", "high", "low", "close")
@@ -137,6 +139,8 @@ def validate_stock_bar(row: Row) -> None:
         raise MarketValidationError(
             ValidationCode.PRICE,
             f"Invalid OHLC envelope for {row['ts_code']} on {row['trade_date']}",
+            trade_date=as_date(row.get("trade_date")),
+            check="ohlc",
         )
     volume, amount = number(row.get("volume")), number(row.get("amount"))
     if (
@@ -148,6 +152,8 @@ def validate_stock_bar(row: Row) -> None:
         raise MarketValidationError(
             ValidationCode.UNITS,
             f"Invalid amount/volume for {row['ts_code']} on {row['trade_date']}",
+            trade_date=as_date(row.get("trade_date")),
+            check="amount_volume",
         )
 
 
@@ -214,6 +220,8 @@ def validate_adjustment_continuity(previous: Row, current: Row) -> None:
             f"{current.get('ts_code')} on {current.get('trade_date')}: "
             f"adjusted pre_close is {ratio:.6g} times the previous adjusted close "
             f"({previous.get('trade_date')})",
+            trade_date=as_date(current.get("trade_date")),
+            check="adjustment",
         )
 
 
