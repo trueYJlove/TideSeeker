@@ -56,6 +56,18 @@ class InstallerInputs(unittest.TestCase):
         self.assertLess(include.index('RMDir "$INSTDIR\\a\\child"'),
                         include.index('RMDir "$INSTDIR\\a"'))
 
+    def test_setup_script_performs_safe_in_place_upgrade(self):
+        script = (Path(__file__).resolve().parent / "setup.nsi").read_text(encoding="utf-8")
+        self.assertIn("SetOverwrite off", script)
+        self.assertNotIn("RMDir /r", script)
+        self.assertIn("!insertmacro CheckBinaryNotLocked", script)
+        self.assertIn("Call RemovePreviousVersion", script)
+        release = script.index("!insertmacro ReleaseMutex")
+        exec_old = script.index('ExecWait \'"$PLUGINSDIR\\OldUninstall.exe" /S _?=$PrevInstallDir\' $0')
+        reacquire = script.index("!insertmacro AcquireMutex", exec_old)
+        self.assertLess(release, exec_old)
+        self.assertLess(exec_old, reacquire)
+
 
 if __name__ == "__main__":
     unittest.main()

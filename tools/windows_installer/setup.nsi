@@ -15,6 +15,7 @@ SetCompressor zlib
 !endif
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${QA_UNINSTALL_ID}"
 Var InstallerMutex
+Var PrevInstallDir
 
 Name "TideSeeker"
 Caption "$(SetupCaption)"
@@ -59,10 +60,10 @@ ShowUninstDetails show
 
 LangString SetupCaption ${LANG_ENGLISH} "TideSeeker Setup"
 LangString SetupCaption ${LANG_SIMPCHINESE} "TideSeeker 寻潮者 安装程序"
-LangString WelcomeIntro ${LANG_ENGLISH} "Set up TideSeeker for your Windows account.$\r$\n$\r$\nNext, choose where to install the application. Setup does not change your data or settings in the separate Beta workspace."
-LangString WelcomeIntro ${LANG_SIMPCHINESE} "为当前 Windows 账户安装 TideSeeker 寻潮者。$\r$\n$\r$\n下一步可选择安装目录。安装程序不会改动独立 Beta 工作区中的数据或设置。"
-LangString DirectoryIntro ${LANG_ENGLISH} "Use the suggested folder or click Browse to choose another. Choose a new or empty folder on a local drive."
-LangString DirectoryIntro ${LANG_SIMPCHINESE} "使用建议的安装目录，或点击「浏览」选择其他位置。请选择本地磁盘上的新文件夹或空文件夹。"
+LangString WelcomeIntro ${LANG_ENGLISH} "Set up or upgrade TideSeeker for your Windows account.$\r$\n$\r$\nIf an earlier TideSeeker version is installed, Setup cleanly removes the old program files before installing this version. Your data and settings in the separate Beta workspace are not changed."
+LangString WelcomeIntro ${LANG_SIMPCHINESE} "为当前 Windows 账户安装或覆盖升级 TideSeeker 寻潮者。$\r$\n$\r$\n如已安装旧版 TideSeeker，安装程序会先自动清理旧版程序文件再安装新版。独立 Beta 工作区中的数据与设置不会被改动。"
+LangString DirectoryIntro ${LANG_ENGLISH} "Use the suggested folder, upgrade the existing TideSeeker folder, or choose a new or empty folder on a local drive."
+LangString DirectoryIntro ${LANG_SIMPCHINESE} "使用建议目录、沿用现有 TideSeeker 目录覆盖升级，或点击「浏览」选择本地磁盘上的新文件夹或空文件夹。"
 LangString Unsupported ${LANG_ENGLISH} "TideSeeker requires 64-bit x86 Windows 10 or later."
 LangString Unsupported ${LANG_SIMPCHINESE} "TideSeeker 要求 Windows 10 或更新版本（x64）。"
 LangString Exists ${LANG_ENGLISH} "TideSeeker is already installed. Uninstall it first in Windows Settings. Your workspace will be kept."
@@ -83,6 +84,10 @@ LangString DesktopOption ${LANG_ENGLISH} "Create desktop shortcut"
 LangString DesktopOption ${LANG_SIMPCHINESE} "创建桌面快捷方式"
 LangString Busy ${LANG_ENGLISH} "TideSeeker Setup is already running. Close the other setup window and retry."
 LangString Busy ${LANG_SIMPCHINESE} "另一项 TideSeeker 安装或卸载正在进行，请完成后再试。"
+LangString CloseRunning ${LANG_ENGLISH} "TideSeeker appears to be running. Close TideSeeker and retry installation. Your workspace was not changed."
+LangString CloseRunning ${LANG_SIMPCHINESE} "检测到 TideSeeker 正在运行。请先关闭 TideSeeker 后重试安装，工作区未修改。"
+LangString UpgradeFailed ${LANG_ENGLISH} "Could not automatically remove the previous TideSeeker installation. Close TideSeeker or uninstall it in Windows Settings, then retry. Your workspace was not changed."
+LangString UpgradeFailed ${LANG_SIMPCHINESE} "无法自动卸载旧版 TideSeeker。请先关闭 TideSeeker 或在 Windows 设置中手动卸载后重试，工作区未修改。"
 
 !macro AcquireMutex
   System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\${SHELL_IDENTITY}Setup") p.s ?e'
@@ -93,6 +98,31 @@ LangString Busy ${LANG_SIMPCHINESE} "另一项 TideSeeker 安装或卸载正在�
     SetErrorLevel 1
     MessageBox MB_ICONSTOP|MB_OK "$(Busy)" /SD IDOK
     Abort
+  ${EndIf}
+!macroend
+
+!macro ReleaseMutex
+  ${If} $InstallerMutex != 0
+    System::Call 'kernel32::CloseHandle(p $InstallerMutex)'
+    StrCpy $InstallerMutex 0
+  ${EndIf}
+!macroend
+
+!macro CheckBinaryNotLocked path
+  ${If} ${FileExists} "${path}"
+    System::Call 'kernel32::CreateFileW(w "${path}", i 0x40000000, i 0, p 0, i 3, i 0x80, p 0) p.r0 ?e'
+    Pop $1
+    ${If} $0 == -1
+    ${OrIf} $0 == 0
+      ${If} $1 == 32
+      ${OrIf} $1 == 5
+        SetErrorLevel 1
+        MessageBox MB_ICONSTOP|MB_OK "$(CloseRunning)" /SD IDOK
+        Abort
+      ${EndIf}
+    ${Else}
+      System::Call 'kernel32::CloseHandle(p r0)'
+    ${EndIf}
   ${EndIf}
 !macroend
 
@@ -158,11 +188,10 @@ FunctionEnd
 Function ValidateInstallDirectory
   Call ValidateLocalInstallPath
   ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
-  StrCmp $0 $INSTDIR 0 checkContents
-  SetErrorLevel 1
-  MessageBox MB_ICONSTOP|MB_OK "$(Exists)" /SD IDOK
-  Abort
-checkContents:
+  ${If} $0 != ""
+  ${AndIf} $0 == $INSTDIR
+    Return
+  ${EndIf}
   System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR") i.r0'
   ${If} $0 == -1
     Return
@@ -230,15 +259,51 @@ FunctionEnd
 !insertmacro DefineLinkHash HashLink
 !insertmacro DefineLinkHash un.HashLink
 
-Section "$(ProgramFiles)" ProgramSection
-  SectionIn RO
-  ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
-  ${If} $0 != ""
+Function RemovePreviousVersion
+  ReadRegStr $PrevInstallDir HKCU "${UNINSTALL_KEY}" "InstallLocation"
+  ${If} $PrevInstallDir == ""
+    Return
+  ${EndIf}
+  Push $INSTDIR
+  StrCpy $INSTDIR $PrevInstallDir
+  Call ValidateLocalInstallPath
+  StrCpy $PrevInstallDir $INSTDIR
+  Pop $INSTDIR
+  ${IfNot} ${FileExists} "$PrevInstallDir\Uninstall.exe"
     SetErrorLevel 1
-    MessageBox MB_ICONSTOP|MB_OK "$(Exists)" /SD IDOK
+    MessageBox MB_ICONSTOP|MB_OK "$(UpgradeFailed)" /SD IDOK
     Abort
   ${EndIf}
+  !insertmacro RejectReparse "$PrevInstallDir\Uninstall.exe"
+  !insertmacro CheckBinaryNotLocked "$PrevInstallDir\TideSeeker.exe"
+  !insertmacro CheckBinaryNotLocked "$PrevInstallDir\resources\services\quant-engine\runtime\python.exe"
+  !insertmacro CheckBinaryNotLocked "$PrevInstallDir\resources\services\data-adapters\runtime\python.exe"
+  InitPluginsDir
+  ClearErrors
+  CopyFiles /SILENT "$PrevInstallDir\Uninstall.exe" "$PLUGINSDIR\OldUninstall.exe"
+  ${If} ${Errors}
+    SetErrorLevel 1
+    MessageBox MB_ICONSTOP|MB_OK "$(UpgradeFailed)" /SD IDOK
+    Abort
+  ${EndIf}
+  !insertmacro ReleaseMutex
+  ExecWait '"$PLUGINSDIR\OldUninstall.exe" /S _?=$PrevInstallDir' $0
+  Delete "$PLUGINSDIR\OldUninstall.exe"
+  !insertmacro AcquireMutex
+  ReadRegStr $1 HKCU "${UNINSTALL_KEY}" "InstallLocation"
+  ${If} $0 != 0
+  ${OrIf} $1 != ""
+    SetErrorLevel 1
+    MessageBox MB_ICONSTOP|MB_OK "$(UpgradeFailed)" /SD IDOK
+    Abort
+  ${EndIf}
+FunctionEnd
+
+Section "$(ProgramFiles)" ProgramSection
+  SectionIn RO
+  Call RemovePreviousVersion
   ; Silent /D= bypasses the GUI page, so enforce the same rules here.
+  ; After RemovePreviousVersion succeeds, $INSTDIR must be empty or missing.
   Call ValidateInstallDirectory
   ClearErrors
   SetOverwrite off
@@ -298,6 +363,10 @@ Function .onInit
     Abort
   ${EndIf}
   !insertmacro AcquireMutex
+  ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
+  ${If} $0 != ""
+    StrCpy $INSTDIR $0
+  ${EndIf}
   Call ReadExplicitDestination
   ${GetParameters} $8
   ClearErrors
