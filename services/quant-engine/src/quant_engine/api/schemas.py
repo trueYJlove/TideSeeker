@@ -100,7 +100,7 @@ class DataSyncRequest(_StrictModel):
 
 
 class ScreeningRunRequest(_StrictModel):
-    strategy_id: str = Field(default="a_share_regime_v1", pattern=FACTOR_ID_PATTERN)
+    strategy_id: str = Field(default="a_share_mf_core_v1", pattern=FACTOR_ID_PATTERN)
     trade_date: date | None = None
     manual_override: (
         Literal["BULL_LARGE", "BULL_SMALL", "OSC_LARGE", "OSC_SMALL", "BEAR_RISK_OFF"]
@@ -195,6 +195,7 @@ class StrategyFactorInput(_StrategyInputModel):
 
 class StrategyBranchInput(_StrategyInputModel):
     top_k: int
+    sell_rank_buffer: int | None = None
     factors: list[StrategyFactorInput] = Field(default_factory=list)
 
 

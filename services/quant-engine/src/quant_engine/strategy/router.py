@@ -138,7 +138,12 @@ class StrategyRouter:
             )
             return DailyScreen(decision, empty)
         factor_ids = [weight.id for weight in decision.sub_strategy.factors]
+        needs_med_amount_20d = any(
+            rule.field == "med_amount_20d" for rule in self._strategy.universe_filters
+        )
         window = self._registry.builtin_window(factor_ids)
+        if window is not None and needs_med_amount_20d:
+            window = max(window, 20)
         daily = (
             read.factor_history(day, window)
             if window is not None
@@ -182,7 +187,11 @@ class StrategyRouter:
         )
 
         scored_day = self._registry.compute(
-            daily, factor_ids, financial=financial, valuation=valuation
+            daily,
+            factor_ids,
+            financial=financial,
+            valuation=valuation,
+            include_med_amount_20d=needs_med_amount_20d,
         )
         scored_day = scored_day.filter(pl.col("trade_date") == day)
         if reference is not None:

@@ -1564,7 +1564,7 @@ export interface components {
         ScreeningRunRequest: {
             /**
              * Strategy Id
-             * @default a_share_regime_v1
+             * @default a_share_mf_core_v1
              */
             strategy_id: string;
             /** Trade Date */
@@ -1859,6 +1859,8 @@ export interface components {
         StrategyBranchInput: {
             /** Top K */
             top_k: number;
+            /** Sell Rank Buffer */
+            sell_rank_buffer?: number | null;
             /** Factors */
             factors?: components["schemas"]["StrategyFactorInput"][];
         };
@@ -2007,6 +2009,8 @@ export interface components {
         SubStrategy: {
             /** Top K */
             top_k: number;
+            /** Sell Rank Buffer */
+            sell_rank_buffer?: number | null;
             /** Factors */
             factors?: components["schemas"]["FactorWeight"][];
         };

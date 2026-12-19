@@ -250,6 +250,8 @@ class WorkspaceRepository:
                 current = strategies.get(str(stored["id"]))
                 if current is not None and current.get("is_builtin"):
                     continue
+                if bool(stored["is_builtin"]):
+                    continue
                 strategies[str(stored["id"])] = {
                     **stored,
                     "is_builtin": bool(stored["is_builtin"]),

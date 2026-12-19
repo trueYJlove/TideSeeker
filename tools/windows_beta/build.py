@@ -138,6 +138,8 @@ def copy_sources(resources: Path) -> None:
     )
     for rel in paths.rstrip("\0").split("\0"):
         path = ROOT / rel
+        if not path.exists():
+            continue
         if path.suffix not in {".py", ".yaml", ".yml"} or path.resolve() != path:
             raise ValueError(f"Review unexpected service resource: {rel}")
         dest = resources / rel
@@ -212,8 +214,8 @@ def inventory(home: Path) -> dict:
         "resources/app/out/preload/preload.cjs", "resources/app/out/main/main.js",
         "resources/services/quant-engine/src/quant_engine/main.py",
         "resources/services/data-adapters/worker.py",
-        "resources/strategies/builtin/a_share_price_volume_v1.yaml",
-        "resources/strategies/builtin/a_share_regime_v1.yaml",
+        "resources/strategies/builtin/a_share_mf_core_v1.yaml",
+        "resources/strategies/builtin/a_share_mf_quality_v1.yaml",
         "resources/services/quant-engine/runtime/python.exe",
         "resources/services/data-adapters/runtime/python.exe",
     ):

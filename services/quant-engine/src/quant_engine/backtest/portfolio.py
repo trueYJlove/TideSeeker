@@ -47,7 +47,46 @@ _NAV_SCHEMA = {
     "pending_sells": pl.Int32,
 }
 FactorCoverageSummary = dict[str, dict[str, float | int | None]]
-PortfolioAudit = dict[str, int | float | FactorCoverageSummary]
+RegimeAttribution = dict[str, dict[str, float | int]]
+PortfolioAudit = dict[str, int | float | FactorCoverageSummary | RegimeAttribution]
+
+
+def rebalance_interval(strategy_id: str, override: int | None = None) -> int:
+    if override is not None:
+        return override
+    return (
+        20
+        if strategy_id in ("a_share_mf_core_v1", "a_share_mf_quality_v1")
+        else 5
+    )
+
+
+def entry_regime_attribution(
+    daily: pl.DataFrame, trades: pl.DataFrame
+) -> RegimeAttribution:
+    """Pair full exits with their entry regime, including delayed and delist exits."""
+    if trades.is_empty():
+        return {}
+    regimes = dict(daily.select("trade_date", "confirmed_regime").iter_rows())
+    positions: dict[str, tuple[str, float]] = {}
+    result: RegimeAttribution = {}
+    for day, code, side, cash in trades.select(
+        "trade_date", "ts_code", "side", "cash_change"
+    ).iter_rows():
+        if side == "BUY":
+            regime = regimes.get(day) or "UNKNOWN"
+            positions[code] = (regime, cash)
+            bucket = result.setdefault(
+                regime, {"closed": 0, "open": 0, "realized_pnl": 0.0}
+            )
+            bucket["open"] += 1
+        else:
+            regime, debit = positions.pop(code)
+            bucket = result[regime]
+            bucket["open"] -= 1
+            bucket["closed"] += 1
+            bucket["realized_pnl"] += cash + debit
+    return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -360,15 +399,20 @@ def _execute_session_orders(
     day: date,
     previous: date | None,
     limit: int,
+    sell_buffer: int,
     can_rebalance: bool,
     ranked_today: list[tuple[int, str]],
 ) -> dict[str, _Quote | None]:
-    targets = {code for rank, code in ranked_today if rank <= limit}
+    keep_targets = (
+        {code for rank, code in ranked_today if rank <= sell_buffer}
+        if limit > 0
+        else set()
+    )
     quotes = {ticker: book.get(ticker, session) for ticker in portfolio.holdings}
     for ticker, held in list(portfolio.holdings.items()):
         if ticker in delisted and delisted[ticker] <= day:
             continue
-        if held.pending_sell or (can_rebalance and ticker not in targets):
+        if held.pending_sell or (can_rebalance and ticker not in keep_targets):
             reason = "PENDING" if held.pending_sell else "REBALANCE"
             portfolio.sell_open(day, previous, ticker, quotes[ticker], reason)
     if (
@@ -465,6 +509,7 @@ def _build_portfolio_audit(
         "total_stamp_duty": total_stamp_duty,
         "estimated_slippage_cost": _estimate_slippage_cost(trades, book, sessions),
         "total_turnover": total_turnover,
+        "entry_regime_attribution": entry_regime_attribution(daily, trades),
         "active_signal_days": active_signal_days,
         "empty_signal_days": empty_signal_days,
         "factor_coverage_summary": factor_coverage_summary or {},
@@ -487,14 +532,25 @@ def simulate_portfolio(
     settings = settings or PortfolioSettings()
     portfolio = _Portfolio(settings, settings.initial_cash)
     book = _QuoteBook(market)
-    routes = {
-        day: (regime, slots)
-        for day, regime, slots in plans.select(
-            "trade_date", "confirmed_regime", "top_k"
-        ).iter_rows()
-    }
-    top = max((slots for _, slots in routes.values()), default=0)
-    candidates = _candidate_lists(ranked, min(2 * top, top + 15))
+    has_buffer = "sell_rank_buffer" in plans.columns
+    if has_buffer:
+        route_buffers = {
+            day: (regime, slots, buf if buf is not None and slots > 0 else slots)
+            for day, regime, slots, buf in plans.select(
+                "trade_date", "confirmed_regime", "top_k", "sell_rank_buffer"
+            ).iter_rows()
+        }
+    else:
+        route_buffers = {
+            day: (regime, slots, slots)
+            for day, regime, slots in plans.select(
+                "trade_date", "confirmed_regime", "top_k"
+            ).iter_rows()
+        }
+    routes = {day: (regime, slots) for day, (regime, slots, _) in route_buffers.items()}
+    top = max((slots for _, slots, _ in route_buffers.values()), default=0)
+    max_buf = max((buf for _, _, buf in route_buffers.values()), default=0)
+    candidates = _candidate_lists(ranked, max(min(2 * top, top + 15), max_buf))
     delisted = (
         dict(stocks.select("ts_code", "delist_date").drop_nulls().iter_rows())
         if stocks is not None
@@ -512,7 +568,10 @@ def simulate_portfolio(
             else None
         )
         route = routes.get(previous) if previous is not None else None
-        regime, limit = route if route is not None else (None, 0)
+        full_route = route_buffers.get(previous) if previous is not None else None
+        regime, limit, sell_buffer = (
+            full_route if full_route is not None else (None, 0, 0)
+        )
         can_rebalance = _should_rebalance(
             route, last_rebalance, last_regime, session, settings
         )
@@ -529,6 +588,7 @@ def simulate_portfolio(
             day,
             previous,
             limit,
+            sell_buffer,
             can_rebalance,
             ranked_today,
         )

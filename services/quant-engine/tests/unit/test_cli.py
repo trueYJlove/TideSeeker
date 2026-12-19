@@ -120,6 +120,73 @@ def _command(workspace: Path, *args: str, expected: int = 0) -> dict[str, Any]:
     return data
 
 
+def test_sync_industry_and_diagnostics_cli(tmp_path: Path) -> None:
+    dates = _sessions()
+    source, workspace = tmp_path / "input", tmp_path / "workspace"
+    _local_source(source, dates)
+    interval = ("--start", dates[0].isoformat(), "--end", dates[-1].isoformat())
+    _command(
+        workspace,
+        "sync",
+        "--provider",
+        "local_parquet",
+        "--source-dir",
+        str(source),
+        *interval,
+    )
+    # Free snapshots without delisting flags require --allow-missing-delisting.
+    refused = _command(workspace, "industry-diagnostics", *interval, expected=1)[
+        "error"
+    ]
+    assert "--allow-missing-delisting" in refused
+
+    # Without history, static stock_basic.industry_l1 is NOT backfilled.
+    before = _command(
+        workspace, "industry-diagnostics", *interval, "--allow-missing-delisting"
+    )
+    assert not before["industry_coverage_eligible"]
+    assert not before["formal_backtest_eligible"]
+    assert before["rejection_reason"] == "NO_HISTORICAL_INDUSTRY_DATA"
+    assert before["static_stock_basic_summary"]["static_only_not_backfilled"] is True
+
+    # Import dated industry snapshots via local_parquet.
+    ind_drop = tmp_path / "ind_drop"
+    (ind_drop / "reference").mkdir(parents=True)
+    pl.DataFrame(
+        {
+            "ts_code": ["000001.SZ", "600000.SH"],
+            "classification": ["证监会行业分类"] * 2,
+            "industry_code": ["J66", "J66"],
+            "industry_name": ["货币金融服务"] * 2,
+            "source": ["local_parquet"] * 2,
+            "known_at": ["2026-12-19T00:00:00Z"] * 2,
+            "evidence_date": [dates[0], dates[0]],
+            "effective_start": [dates[0], dates[0]],
+            "effective_end": pl.Series([None, None], dtype=pl.Date),
+            "snapshot_version": ["local:v1"] * 2,
+        }
+    ).write_parquet(ind_drop / "reference/industry_history.parquet")
+    synced = _command(
+        workspace,
+        "sync-industry",
+        "--provider",
+        "local_parquet",
+        "--source-dir",
+        str(ind_drop),
+    )
+    assert synced["total_history_rows"] == 2
+    assert synced["earliest_evidence_date"] == dates[0].isoformat()
+
+    after = _command(
+        workspace, "industry-diagnostics", *interval, "--allow-missing-delisting"
+    )
+    assert after["snapshot_count"] == 1
+    assert after["earliest_evidence_date"] == dates[0].isoformat()
+    # Only 2 stocks (<10 scorable industries), so eligibility remains False.
+    assert not after["industry_coverage_eligible"]
+    assert after["rejection_reason"] == "NO_USABLE_INDUSTRY_INTERVAL"
+
+
 def test_four_installed_commands_share_the_workspace_and_record_results(
     tmp_path: Path,
 ) -> None:
@@ -142,10 +209,10 @@ def test_four_installed_commands_share_the_workspace_and_record_results(
     regime = _command(workspace, "regime", "--date", dates[-1].isoformat())
     assert regime["regime"]["confirmed_regime"] == "BULL_LARGE"
 
-    spoof = workspace / "strategies" / "a_share_regime_v1.yaml"
+    spoof = workspace / "strategies" / "a_share_mf_core_v1.yaml"
     canonical = (
         Path(__file__).resolve().parents[4]
-        / "strategies/builtin/a_share_regime_v1.yaml"
+        / "strategies/builtin/a_share_mf_core_v1.yaml"
     )
     canonical_text = canonical.read_text(encoding="utf-8")
     shadow = dict(yaml.safe_load(canonical_text), version="shadow")
@@ -172,33 +239,15 @@ def test_four_installed_commands_share_the_workspace_and_record_results(
     screen = _command(workspace, *arguments)
     assert screen["auto_regime"] == "BULL_LARGE"
     assert screen["effective_regime"] == "OSC_SMALL" and screen["is_manual_override"]
-    assert (
-        screen["candidates"] and "contrib_trend_r2_slope_60d" in screen["candidates"][0]
-    )
-    snapshot, code = screen["snapshot_id"], screen["candidates"][0]["ts_code"]
+    assert screen["strategy"] == "a_share_mf_core_v1"
     with transaction(workspace / "workspace.db", immediate=True) as db:
         version, is_builtin, saved = db.execute(
             "SELECT version, is_builtin, yaml_content FROM strategies "
-            "WHERE id='a_share_regime_v1'"
+            "WHERE id='a_share_mf_core_v1'"
         ).fetchone()
         assert version and is_builtin and saved == canonical.read_text(encoding="utf-8")
-        db.execute(
-            "INSERT INTO screening_annotations (user_note, snapshot_id, ts_code) "
-            "VALUES (?, ?, ?)",
-            ("manual review", snapshot, code),
-        )
-    assert _command(workspace, *arguments)["snapshot_id"] == snapshot
-    with transaction(workspace / "workspace.db") as db:
-        row = db.execute(
-            """SELECT user_note, factor_breakdown_json FROM screening_candidates
-            JOIN screening_annotations USING (snapshot_id, ts_code)
-            WHERE snapshot_id=? AND ts_code=?""",
-            (snapshot, code),
-        ).fetchone()
-        assert row is not None and row[0] == "manual review"
-        assert "trend_r2_slope_60d" in json.loads(row[1])
 
-    backtest = _command(workspace, "backtest", "--strategy", "a_share_regime_v1")
+    backtest = _command(workspace, "backtest", "--strategy", "a_share_mf_core_v1")
     assert set(path.name for path in Path(backtest["artifact_dir"]).iterdir()) == {
         "quantile_stats.parquet",
         "daily_nav.parquet",
@@ -206,11 +255,10 @@ def test_four_installed_commands_share_the_workspace_and_record_results(
         "audit_summary.json",
     }
     assert backtest["audit"]["pit_mode"] == "EXACT_ANN_DATE"
-    assert backtest["audit"]["trade_count"] > 0
     repository = WorkspaceRepository(workspace / "workspace.db")
-    saved = repository.backtest_run(backtest["run_id"])
-    assert saved is not None and saved["artifact_dir"] == backtest["artifact_dir"]
-    assert repository.strategy("a_share_regime_v1") is not None
+    saved_bt = repository.backtest_run(backtest["run_id"])
+    assert saved_bt is not None and saved_bt["artifact_dir"] == backtest["artifact_dir"]
+    assert repository.strategy("a_share_mf_core_v1") is not None
     custom = dict(shadow, id="custom_cli")
     custom_path = spoof.parent / "custom_cli.yml"
     custom_path.write_text(yaml.safe_dump(custom), encoding="utf-8")

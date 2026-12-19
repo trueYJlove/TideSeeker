@@ -39,6 +39,10 @@ from quant_engine.data.base import (
     number,
     required_date,
 )
+from quant_engine.data.industry_history import (
+    merge_industry_history,
+    merge_industry_snapshots,
+)
 from quant_engine.data.market_caps import reconcile_caps, valid_cap, write_mode
 from quant_engine.data.market_repair import RepairUnavailable
 from quant_engine.data.pit import build_financial_pit, join_financial_asof
@@ -137,8 +141,7 @@ def _load_daily_context(
     listed_codes = (
         set(
             stocks.filter(
-                pl.col("list_date").is_not_null()
-                & (pl.col("list_date") < window.start)
+                pl.col("list_date").is_not_null() & (pl.col("list_date") < window.start)
             )["ts_code"].to_list()
         )
         if not stocks.is_empty() and "list_date" in stocks.columns
@@ -160,9 +163,8 @@ def _load_daily_context(
         if missing_active:
             older = read.prior_factor_bars(scan_start, missing_active, 1)
             if not older.is_empty():
-                rule_history = (
-                    pl.concat([older, rule_history])
-                    .unique(subset=["ts_code", "trade_date"], keep="last")
+                rule_history = pl.concat([older, rule_history]).unique(
+                    subset=["ts_code", "trade_date"], keep="last"
                 )
     return yearly_prior, rule_history
 
@@ -545,11 +547,14 @@ class IncrementalETL:
 
     def _awaiting_review(self, run_id: str) -> bool:
         with transaction(self._db) as db:
-            return db.execute(
-                """SELECT 1 FROM data_sync_runs WHERE id=?
+            return (
+                db.execute(
+                    """SELECT 1 FROM data_sync_runs WHERE id=?
                 AND review_issues_json IS NOT NULL""",
-                (run_id,),
-            ).fetchone() is not None
+                    (run_id,),
+                ).fetchone()
+                is not None
+            )
 
     def _download(
         self,
@@ -811,6 +816,22 @@ class IncrementalETL:
         )
         if not intervals.is_empty():
             yield "st_intervals", intervals, None
+        if incoming.get("industry_history"):
+            merge_mode: Literal["snapshot", "intervals"] = (
+                "intervals" if modes.supplied == "UNKNOWN" else "snapshot"
+            )
+            merged_industry = merge_industry_history(
+                read("industry_history"),
+                self._frame("industry_history", incoming["industry_history"]),
+                mode=merge_mode,
+            )
+            yield "industry_history", merged_industry, None
+        if incoming.get("industry_snapshots"):
+            merged_snapshots = merge_industry_snapshots(
+                read("industry_snapshots"),
+                self._frame("industry_snapshots", incoming["industry_snapshots"]),
+            )
+            yield "industry_snapshots", merged_snapshots, None
         reports = read("financial_pit")
         if incoming.get("financial_reports"):
             published_sessions = tuple(merged_calendar["trade_date"].sort().to_list())

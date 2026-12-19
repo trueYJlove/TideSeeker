@@ -1,4 +1,4 @@
-import asyncio
+﻿import asyncio
 import json
 import subprocess
 import sys
@@ -23,7 +23,7 @@ from quant_engine.local_api import create_app
 
 def _strategy_yaml(strategy_id: str) -> str:
     root = Path(__file__).resolve().parents[4]
-    source = root / "strategies" / "builtin" / "a_share_regime_v1.yaml"
+    source = root / "strategies" / "builtin" / "a_share_mf_core_v1.yaml"
     document = yaml.safe_load(source.read_text(encoding="utf-8"))
     document["id"] = strategy_id
     return yaml.safe_dump(document, allow_unicode=True, sort_keys=False)
@@ -340,7 +340,7 @@ def test_strategy_create_check_allows_concurrent_health(
                 release.set()
                 responses = await asyncio.gather(first, second)
             assert sorted(response.status_code for response in responses) == [201, 409]
-            builtin_id = "a_share_regime_v1"
+            builtin_id = "a_share_mf_core_v1"
             builtin = await client.post(
                 path,
                 json={"id": builtin_id, "yaml_content": _strategy_yaml(builtin_id)},
@@ -556,7 +556,7 @@ def test_v05b_local_api_contract_and_research_endpoints(
         )
         assert cross_strategy.json()["snapshot_attribution"] is None
 
-        builtin_id = "a_share_regime_v1"
+        builtin_id = "a_share_mf_core_v1"
         builtin_yaml = _strategy_yaml(builtin_id)
         valid = client.post(
             "/api/v1/strategies/validate",
@@ -872,6 +872,9 @@ def test_cash_only_is_decided_by_the_selected_branch_not_the_regime(
     )
     store.write("daily_bars", bars, year=2025)
     strategy = yaml.safe_load(_strategy_yaml("custom_routes"))
+    strategy["universe_filters"] = [
+        {"field": "is_suspended", "op": "eq", "value": False}
+    ]
     strategy["routes"] = dict.fromkeys(strategy["routes"], "cash")
     strategy["routes"]["BEAR_RISK_OFF"] = "score"
     strategy["sub_strategies"] = {

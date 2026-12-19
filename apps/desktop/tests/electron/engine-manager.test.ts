@@ -1,4 +1,4 @@
-import { EventEmitter } from 'node:events';
+﻿import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -266,7 +266,7 @@ describe('EngineManager', () => {
     const timeoutProxy = createApiProxy(manager, async () => {
       throw new DOMException('deadline elapsed', 'TimeoutError');
     });
-    await expect(timeoutProxy.runScreening({ strategy_id: 'a_share_regime_v1', trade_date: '2025-01-02' }))
+    await expect(timeoutProxy.runScreening({ strategy_id: 'a_share_mf_core_v1', trade_date: '2025-01-02' }))
       .resolves.toMatchObject({ error: { code: 'ENGINE_TIMEOUT' } });
   });
 

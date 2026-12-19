@@ -739,7 +739,7 @@ export function TodayDashboardPage({
 
   return (
     <div>
-      <div className="mb-5 flex flex-wrap items-baseline gap-x-4 gap-y-2">
+      <div className="mb-5 flex flex-wrap items-baseline gap-x-4 gap-y-1">
         <h1 className="page-title">今日决策看板</h1>
         <p className="text-sm text-muted">确认市场状态，生成候选快照，再逐只查看因子贡献。</p>
       </div>

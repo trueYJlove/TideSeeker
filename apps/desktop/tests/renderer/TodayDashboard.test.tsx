@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+﻿import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { components } from '../../src/shared/api-types';
@@ -29,13 +29,13 @@ const candidate: components['schemas']['ScreeningSnapshotCandidate'] = {
 };
 
 const snapshot: Snapshot = {
-  id: 42, trade_date: '2025-06-30', strategy_id: 'a_share_regime_v1',
+  id: 42, trade_date: '2025-06-30', strategy_id: 'a_share_mf_core_v1',
   auto_regime: 'OSC_SMALL', effective_regime: 'BULL_SMALL', is_manual_override: true,
   active_sub_strategy: 'bull_small', universe_size: 4, candidates: [candidate],
 };
 
 const makeRun = (status: ScreeningRun['status'], snapshotId: number | null): ScreeningRun => ({
-  status, snapshot_id: snapshotId, trade_date: '2025-06-30', strategy_id: 'a_share_regime_v1',
+  status, snapshot_id: snapshotId, trade_date: '2025-06-30', strategy_id: 'a_share_mf_core_v1',
   auto_regime: null, effective_regime: status === 'cash_only' ? 'BEAR_RISK_OFF' : null,
   is_manual_override: status === 'cash_only', active_sub_strategy: null,
   universe_size: 1,
@@ -51,7 +51,7 @@ function defaultApi() {
       latest_regime: null, active_jobs_count: 0,
     } })),
     getLatestRegime: vi.fn(async () => ({ data: { regime: null } })),
-    listStrategies: vi.fn(async () => ({ data: { items: [{ id: 'a_share_regime_v1', version: '1', is_builtin: true, is_active: true, content_hash: 'local-hash' }], total: 1 } })),
+    listStrategies: vi.fn(async () => ({ data: { items: [{ id: 'a_share_mf_core_v1', version: '1', is_builtin: true, is_active: true, content_hash: 'local-hash' }], total: 1 } })),
     listScreeningSnapshots: vi.fn(async () => ({ data: { items: [], total: 0, limit: 50, offset: 0 } })),
     runScreening: vi.fn(async () => ({ data: makeRun('no_regime', null) })),
     getScreeningSnapshot: vi.fn(async () => ({ data: snapshot })),
@@ -142,7 +142,7 @@ describe('TodayDashboard', () => {
 
     await generateScreening();
     expect(await screen.findByText('请求超时 · 可稍后重试')).toBeTruthy();
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['screening-snapshots', 'a_share_regime_v1'] });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['screening-snapshots', 'a_share_mf_core_v1'] });
   });
 
   it('refreshes detail when a rerun reuses the snapshot ID', async () => {

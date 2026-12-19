@@ -38,6 +38,8 @@ _FILES = {
     "financial_pit": "fundamental/financial_pit.parquet",
     "risk_events": "events/risk_events.parquet",
     "st_intervals": "reference/st_intervals.parquet",
+    "industry_history": "reference/industry_history.parquet",
+    "industry_snapshots": "reference/industry_snapshots.parquet",
     "valuation_daily": "market/valuation_daily/part.parquet",
 }
 

@@ -1,4 +1,4 @@
-import './dialog-test-dom';
+﻿import './dialog-test-dom';
 import type { ApiMethods } from '../../src/shared/ipc-contract';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -16,7 +16,7 @@ type StrategyConfig = components['schemas']['StrategyConfig'];
 type StrategyDetail = components['schemas']['StrategyDetailResponse'];
 
 const config: StrategyConfig = {
-  id: 'a_share_regime_v1',
+  id: 'a_share_mf_core_v1',
   version: '1',
   routes: {
     BULL_LARGE: 'bull_large',
@@ -41,12 +41,12 @@ const config: StrategyConfig = {
 };
 
 const metadata: components['schemas']['StrategyMetadata'] = {
-  id: 'a_share_regime_v1', version: '1', is_builtin: true, is_active: true, content_hash: 'a'.repeat(64), updated_at: null,
+  id: 'a_share_mf_core_v1', version: '1', is_builtin: true, is_active: true, content_hash: 'a'.repeat(64), updated_at: null,
 };
 
 const detail: StrategyDetail = {
   metadata,
-  yaml_content: 'id: a_share_regime_v1\nversion: "1"\n',
+  yaml_content: 'id: a_share_mf_core_v1\nversion: "1"\n',
   parsed_config: config,
   available_factors: [
     { id: 'manual_signal', lookback_days: 20, default_direction: null, requires_fundamental: false, display_name: '人工信号', category: '情绪' },
@@ -85,7 +85,7 @@ function makeApi() {
         metadata: {
           ...metadata,
           id,
-          is_builtin: id === 'a_share_regime_v1',
+          is_builtin: id === 'a_share_mf_core_v1',
           is_active: id !== 'custom_inactive',
         },
         parsed_config: { ...config, id },
@@ -243,7 +243,7 @@ describe('StrategyStudio', () => {
   it('protects built-in configuration and creates a custom copy through engine validation', async () => {
     const api = makeApi();
     renderPage(api);
-    expect(await screen.findByRole('heading', { name: 'a_share_regime_v1' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'a_share_mf_core_v1' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '保存变更' })).toHaveProperty('disabled', true);
     expect(screen.getByRole('button', { name: '停用策略' })).toHaveProperty('disabled', true);
     expect(screen.getByLabelText('五态路由 BEAR_RISK_OFF')).toHaveProperty('disabled', true);
@@ -267,7 +267,7 @@ describe('StrategyStudio', () => {
 
   it('maps all five regimes, focuses one sub-strategy at a time, requires direction when null, and shows weight sum', async () => {
     renderPage();
-    expect(await screen.findByRole('heading', { name: 'a_share_regime_v1' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'a_share_mf_core_v1' })).toBeTruthy();
     expect(screen.getByLabelText('五态路由 BEAR_RISK_OFF')).toHaveProperty('value', 'bear_risk_off');
     const direction = screen.getByLabelText('方向 bull_large 1');
     expect(direction).toHaveProperty('required', true);
@@ -318,12 +318,12 @@ describe('StrategyStudio', () => {
   it('uses engine validation for both editor directions, keeps invalid YAML visible, and does not mark built-in as dirty', async () => {
     const api = makeApi();
     renderPage(api);
-    await screen.findByRole('heading', { name: 'a_share_regime_v1' });
+    await screen.findByRole('heading', { name: 'a_share_mf_core_v1' });
 
     fireEvent.click(screen.getByRole('tab', { name: 'YAML 源码' }));
     const editor = await screen.findByRole('textbox', { name: '策略 YAML 源码' });
     await waitFor(() => expect(api.validateStrategy).toHaveBeenCalledWith({
-      parsed_config: expect.objectContaining({ id: 'a_share_regime_v1' }),
+      parsed_config: expect.objectContaining({ id: 'a_share_mf_core_v1' }),
     }));
     expect(editor).toHaveProperty('value', 'normalized strategy yaml\n');
     expect(screen.queryByText(/有未保存草稿/)).toBeNull();
@@ -379,7 +379,7 @@ describe('StrategyStudio', () => {
       error: { code: 'CONFLICT', message: 'already exists', details: { reason: 'STRATEGY_ALREADY_EXISTS' } },
     });
     renderPage(duplicateApi);
-    await screen.findByRole('heading', { name: 'a_share_regime_v1' });
+    await screen.findByRole('heading', { name: 'a_share_mf_core_v1' });
     fireEvent.click(screen.getByRole('button', { name: '复制为自定义策略' }));
     const dialog = await screen.findByRole('dialog');
     fireEvent.change(within(dialog).getByLabelText('新策略 ID'), { target: { value: 'new_copy' } });

@@ -1,4 +1,4 @@
-import './dialog-test-dom';
+﻿import './dialog-test-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -33,7 +33,7 @@ vi.mock('../../src/renderer/pages/BacktestLab', async () => {
       onConsumeBacktestPreset?: () => void;
     }) => {
       const presetId = backtestPreset?.strategyId ?? null;
-      const [strategyId, setStrategyId] = React.useState(presetId ?? 'a_share_regime_v1');
+      const [strategyId, setStrategyId] = React.useState(presetId ?? 'a_share_mf_core_v1');
       React.useEffect(() => {
         if (!presetId) return;
         setStrategyId(presetId);
@@ -84,7 +84,7 @@ const candidate: components['schemas']['ScreeningSnapshotCandidate'] = {
   risk_tags: [], user_action: null, user_note: null, name: '合成样本甲', industry_l1: '先进制造', close: 18.52, pct_chg: 2.35,
 };
 const snapshot: Snapshot = {
-  id: 42, trade_date: '2025-06-30', strategy_id: 'a_share_regime_v1', auto_regime: 'OSC_SMALL', effective_regime: 'BULL_SMALL',
+  id: 42, trade_date: '2025-06-30', strategy_id: 'a_share_mf_core_v1', auto_regime: 'OSC_SMALL', effective_regime: 'BULL_SMALL',
   is_manual_override: false, active_sub_strategy: 'bull_small', universe_size: 1, candidates: [candidate],
 };
 const trade: Trade = {
@@ -105,9 +105,9 @@ function defaultApi() {
     getSystemHealth: vi.fn(async () => ({ data: { status: 'ok' as const } })),
     getDataCoverage: vi.fn(async () => ({ data: emptyCoverage })),
     getLatestRegime: vi.fn(async () => ({ data: { regime: null } })),
-    listStrategies: vi.fn(async () => ({ data: { items: [{ id: 'a_share_regime_v1', version: '1', is_builtin: true, is_active: true, content_hash: 'hash' }], total: 1 } })),
-    listScreeningSnapshots: vi.fn(async () => ({ data: { items: [{ id: 42, trade_date: '2025-06-30', strategy_id: 'a_share_regime_v1', auto_regime: 'OSC_SMALL', effective_regime: 'BULL_SMALL', is_manual_override: false, active_sub_strategy: 'bull_small', universe_size: 1 }], total: 1, limit: 50, offset: 0 } })),
-    runScreening: vi.fn(async () => ({ data: { status: 'ok' as const, snapshot_id: 42, trade_date: '2025-06-30', strategy_id: 'a_share_regime_v1', auto_regime: null, effective_regime: 'BULL_SMALL', is_manual_override: false, active_sub_strategy: 'bull_small', universe_size: 1, candidates: [] } })),
+    listStrategies: vi.fn(async () => ({ data: { items: [{ id: 'a_share_mf_core_v1', version: '1', is_builtin: true, is_active: true, content_hash: 'hash' }], total: 1 } })),
+    listScreeningSnapshots: vi.fn(async () => ({ data: { items: [{ id: 42, trade_date: '2025-06-30', strategy_id: 'a_share_mf_core_v1', auto_regime: 'OSC_SMALL', effective_regime: 'BULL_SMALL', is_manual_override: false, active_sub_strategy: 'bull_small', universe_size: 1 }], total: 1, limit: 50, offset: 0 } })),
+    runScreening: vi.fn(async () => ({ data: { status: 'ok' as const, snapshot_id: 42, trade_date: '2025-06-30', strategy_id: 'a_share_mf_core_v1', auto_regime: null, effective_regime: 'BULL_SMALL', is_manual_override: false, active_sub_strategy: 'bull_small', universe_size: 1, candidates: [] } })),
     getScreeningSnapshot: vi.fn(async () => ({ data: snapshot })),
     updateScreeningCandidate: vi.fn(async () => ({ data: { snapshot_id: 42, ts_code: '600001.SH', rank_no: 1, total_score: 73.4, factor_breakdown: {}, risk_tags: [], user_action: 'WATCH', user_note: 'note' } })),
     listJournalTrades: vi.fn(async () => ({ data: { items: [] as Trade[], total: 0, limit: 100, offset: 0, summary: { total_trades: 0, open_trades: 0, closed_trades: 0, win_rate: null, avg_realized_return_pct: null, avg_excess_return_pct: null } } })),
@@ -143,7 +143,7 @@ describe('App navigation', () => {
   it('keeps the strategy and second page with a selected snapshot on drilldown', async () => {
     const api = defaultApi();
     const custom = { ...snapshot, strategy_id: 'custom_alpha', active_sub_strategy: 'bull_small' };
-    api.listStrategies.mockResolvedValue({ data: { items: ['a_share_regime_v1', 'custom_alpha'].map((id) => ({
+    api.listStrategies.mockResolvedValue({ data: { items: ['a_share_mf_core_v1', 'custom_alpha'].map((id) => ({
       id, version: '1', is_builtin: id !== 'custom_alpha', is_active: true, content_hash: 'hash',
     })), total: 2 } });
     api.listScreeningSnapshots.mockImplementation(async (q?: { offset?: number }) => ({
@@ -207,7 +207,7 @@ describe('App navigation', () => {
     await waitFor(() => expect(api.getScreeningSnapshot).toHaveBeenCalledWith(42), { timeout: 5000 });
     expect(await screen.findByRole('button', { name: '个股归因' }, { timeout: 5000 })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '个股归因' }));
-    expect(screen.getByTestId('stock-context').textContent).toBe('today:600001.SH:a_share_regime_v1');
+    expect(screen.getByTestId('stock-context').textContent).toBe('today:600001.SH:a_share_mf_core_v1');
     fireEvent.click(screen.getByRole('button', { name: '返回来源页' }));
     expect(await screen.findByText('合成样本甲')).toBeTruthy();
     expect(screen.getByLabelText('历史快照')).toHaveProperty('value', '42');
@@ -252,7 +252,7 @@ describe('App navigation', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '今日决策看板' }));
     fireEvent.click(screen.getByRole('button', { name: '风格回测实验室' }));
-    expect(screen.getByTestId('selected-strategy').textContent).toBe('a_share_regime_v1');
+    expect(screen.getByTestId('selected-strategy').textContent).toBe('a_share_mf_core_v1');
   });
 
   it('stops candidate action clicks from opening the attribution drawer', async () => {
@@ -271,7 +271,7 @@ describe('App navigation', () => {
     document.addEventListener('click', docClick);
     fireEvent.click(stockButton);
     document.removeEventListener('click', docClick);
-    expect(onOpenStock).toHaveBeenCalledWith({ tsCode: '600001.SH', snapshotId: 42, strategyId: 'a_share_regime_v1', tradeDate: '2025-06-30', source: 'today', returnTo: 'today' });
+    expect(onOpenStock).toHaveBeenCalledWith({ tsCode: '600001.SH', snapshotId: 42, strategyId: 'a_share_mf_core_v1', tradeDate: '2025-06-30', source: 'today', returnTo: 'today' });
     expect(docClick).not.toHaveBeenCalled();
     expect(screen.queryByRole('dialog')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '记一笔交易' }));

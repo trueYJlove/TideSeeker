@@ -1,0 +1,27 @@
+id: a_share_mf_core_v1
+version: "1"
+
+# Mainboard all-weather 3-factor core (small implied float cap + low turnover + EP).
+# Uses 20-day rebalance and 10->40 sell rank buffer to control turnover and slippage.
+universe_filters:
+  - {field: is_suspended, op: eq, value: false}
+  - {field: is_st, op: eq, value: false}
+  - {field: board, op: eq, value: MAIN}
+  - {field: exchange, op: in, value: [SH, SZ]}
+  - {field: med_amount_20d, op: gte, value: 30000000}
+
+routes:
+  BULL_LARGE: core_all_weather
+  BULL_SMALL: core_all_weather
+  OSC_LARGE: core_all_weather
+  OSC_SMALL: core_all_weather
+  BEAR_RISK_OFF: core_all_weather
+
+sub_strategies:
+  core_all_weather:
+    top_k: 10
+    sell_rank_buffer: 40
+    factors:
+      - {id: implied_circ_mv_20d, direction: asc, weight: 0.3334}
+      - {id: turnover_20d, direction: asc, weight: 0.3333}
+      - {id: ep_ttm, direction: desc, weight: 0.3333}

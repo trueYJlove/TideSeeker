@@ -67,7 +67,7 @@ def main() -> None:
                 + 0.22 * math.sin(index / 4.5 + asset * 0.7)
             )
             opening = previous * (1 + 0.001 * math.cos(index + asset))
-            amount = (20_000_000 + asset * 2_000_000 + (index % 11) * 500_000)
+            amount = (40_000_000 + asset * 2_000_000 + (index % 11) * 500_000)
             volume = amount / close
             bar_rows.append(
                 (
@@ -133,6 +133,12 @@ def main() -> None:
                     85_000_000.0 + asset * 3_000_000,
                     95_000_000.0 + asset * 4_000_000,
                     False,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
                     None,
                 )
             )

@@ -16,7 +16,7 @@ from threading import Thread
 HOME = Path(__file__).resolve().parent
 SERVICES = HOME / "resources/services"
 FLAGS = ["-I", "-B", "-X", "utf8"]
-STRATEGIES = {"a_share_regime_v1", "a_share_price_volume_v1"}
+STRATEGIES = {"a_share_mf_core_v1", "a_share_mf_quality_v1"}
 
 
 def require(condition, message):

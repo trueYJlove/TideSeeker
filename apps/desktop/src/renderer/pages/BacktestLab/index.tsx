@@ -4,7 +4,7 @@ import { AlertTriangle, ArrowDownUp, BarChart3, ChevronDown, ChevronLeft, Chevro
 import type { components } from '../../../shared/api-types';
 import type { ApiError } from '../../../shared/ipc-contract';
 import { changeTone, formatDateRange, formatNullableNumber, formatPercent, formatRatePercent } from '../../../shared/formatters';
-import { blockedReasonLabel, formatDiagnosticWarningMessage } from '../../../shared/labels';
+import { blockedReasonLabel, formatDiagnosticWarningMessage, regimeLabel } from '../../../shared/labels';
 import type { EChartsOption } from 'echarts';
 import { ApiRequestError, requireApiData, requireDeletion } from '../../lib/api-client';
 import { archiveError } from '../../lib/archive-error';
@@ -51,6 +51,13 @@ const BOOLEAN_SETTINGS: Array<{ key: BooleanSetting; label: string }> = [
   { key: 'lot_size_100', label: '按 100 股整手买入' },
 ];
 const PAGE_SIZE = 10;
+const MF_CORE_V1 = 'a_share_mf_core_v1';
+const MF_QUALITY_V1 = 'a_share_mf_quality_v1';
+const DIAGNOSTIC_LABELS: Record<string, string> = {
+  FACTOR_UNAVAILABLE: '因子失效',
+  FACTOR_WARMUP: '预热不足',
+  EMPTY_FACTOR_UNIVERSE: '股票池为空',
+};
 const EMPTY_QUANTILES: QuantileRow[] = [];
 const EMPTY_RUNS: RunSummary[] = [];
 const EMPTY_NAV: components['schemas']['BacktestNavPoint'][] = [];
@@ -96,11 +103,13 @@ function fractionCoverage(value: unknown): number | null {
 }
 
 function SettingsFields({
+  interval,
   numbers,
   booleans,
   setNumber,
   setBoolean,
 }: {
+  interval: number;
   numbers: Record<NumberSetting, string>;
   booleans: Record<BooleanSetting, '' | 'true' | 'false'>;
   setNumber: (key: NumberSetting, value: string) => void;
@@ -111,7 +120,7 @@ function SettingsFields({
       {NUMBER_SETTINGS.map((item) => (
         <label className="field-label" key={item.key}>
           {item.label}
-          <input className="field-input" type="number" step={item.step ?? 'any'} value={numbers[item.key]} onChange={(event) => setNumber(item.key, event.target.value)} />
+          <input className="field-input" type="number" step={item.step ?? 'any'} value={numbers[item.key]} placeholder={item.key === 'rebalance_period_days' ? `默认 ${interval} 日` : undefined} onChange={(event) => setNumber(item.key, event.target.value)} />
         </label>
       ))}
       {BOOLEAN_SETTINGS.map((item) => (
@@ -139,6 +148,36 @@ function MetricCard({ label, value, tone, prominent = false }: { label: string; 
 
 function LoadingPanel({ label }: { label: string }) {
   return <div className="flex min-h-32 items-center justify-center rounded-xl border border-dashed border-line bg-panel text-sm text-muted">{label}</div>;
+}
+
+function EntryAttribution({ audit }: { audit: Audit }) {
+  const data = audit.entry_regime_attribution;
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const rows = Object.entries(data as Record<string, unknown>).flatMap(([regime, value]) => {
+    if (!value || typeof value !== 'object') return [];
+    const item = value as Audit;
+    const pnl = auditNumber(item, 'realized_pnl');
+    return pnl === null ? [] : [{ regime, pnl, closed: auditNumber(item, 'closed'), open: auditNumber(item, 'open') }];
+  }).sort((a, b) => a.pnl - b.pnl);
+  if (!rows.length) return null;
+  return (
+    <section className="border-t border-line px-5 py-4" aria-label="买入状态归因">
+      <h4 className="text-sm font-semibold text-ink">按买入时的市场状态归因</h4>
+      <div className="mt-3 overflow-x-auto">
+        <table className="w-full whitespace-nowrap text-right text-xs tabular-nums">
+          <thead className="text-muted"><tr><th className="pb-2 text-left">市场状态</th><th>已平仓</th><th>未平仓</th><th>净盈亏（元）</th></tr></thead>
+          <tbody>{rows.map(({ regime, pnl, closed, open }) => (
+            <tr key={regime} className="border-t border-line/70">
+              <th scope="row" className="py-2 text-left font-medium">{regimeLabel(regime)}</th>
+              <td>{formatNullableNumber(closed, 0)}</td><td>{formatNullableNumber(open, 0)}</td>
+              <td className={changeTone(pnl)}>{pnl > 0 ? '+' : ''}{formatNullableNumber(pnl)}</td>
+            </tr>
+          ))}</tbody>
+        </table>
+      </div>
+      <p className="mt-2 text-xs leading-5 text-muted">仅统计已平仓交易，已计入买卖费用和滑点。未平仓持仓的盈亏计入净值。</p>
+    </section>
+  );
 }
 
 function CoverageTable({ audit }: { audit: Audit }) {
@@ -388,7 +427,7 @@ export function BacktestLabPage({
   const { resolved } = useTheme();
   const queryClient = useQueryClient();
   const ready = engine.status === 'READY';
-  const [strategyId, setStrategyId] = useState(backtestPreset?.strategyId ?? 'a_share_regime_v1');
+  const [strategyId, setStrategyId] = useState(backtestPreset?.strategyId ?? MF_CORE_V1);
   const [start, setStart] = useState('');
   const [end, setEnd] = useState('');
   const [groups, setGroups] = useState<5 | 10>(5);
@@ -424,6 +463,16 @@ export function BacktestLabPage({
   const system = useQuery({ queryKey: ['system-status'], queryFn: () => requireApiData(window.tideseeker.api.getSystemStatus()), enabled: ready, retry: false });
   const strategies = useQuery({ queryKey: ['strategies'], queryFn: () => requireApiData(window.tideseeker.api.listStrategies()), enabled: ready, retry: false });
   const strategyItems = strategies.data?.items ?? [];
+  const hasMfCore = strategyItems.some((item) => item.id === MF_CORE_V1 && item.is_active && item.is_builtin);
+  const coverage = useQuery({
+    queryKey: ['data-coverage'],
+    queryFn: () => requireApiData(window.tideseeker.api.getDataCoverage()),
+    enabled: ready && hasMfCore,
+    staleTime: 30_000,
+    retry: false,
+  });
+  const noReports = coverage.data?.financial_pit?.covered_sessions === 0;
+  const isMultiFactor20d = strategyId === MF_CORE_V1 || strategyId === MF_QUALITY_V1;
   const archivedStrategies = useQuery({
     queryKey: ['strategies', 'archived'],
     queryFn: () => requireApiData(window.tideseeker.api.listStrategies({ archived: true })),
@@ -655,6 +704,9 @@ export function BacktestLabPage({
   const stampDuty = auditNumber(selectedAudit, 'total_stamp_duty');
   const slippage = auditNumber(selectedAudit, 'estimated_slippage_cost');
   const friction = commission !== null && stampDuty !== null && slippage !== null ? commission + stampDuty + slippage : null;
+  const initialCash = auditNumber(selectedAudit, 'initial_cash');
+  const settings = selectedAudit?.portfolio_settings;
+  const interval = settings && typeof settings === 'object' ? auditNumber(settings as Audit, 'rebalance_period_days') : null;
   const activeDays = auditNumber(selectedAudit, 'active_signal_days');
   const emptyDays = auditNumber(selectedAudit, 'empty_signal_days');
   const blockedEntries = selectedAudit ? Object.entries(selectedAudit).filter((entry): entry is [string, number] => entry[0].startsWith('blocked_') && typeof entry[1] === 'number' && Number.isFinite(entry[1])) : [];
@@ -728,6 +780,15 @@ export function BacktestLabPage({
                   {strategyItems.map((item) => <option value={item.id} key={item.id} disabled={!item.is_active}>{item.id}{item.is_builtin ? ' · 内置' : ''} · {item.version}{item.is_active ? '' : ' · 已停用'}</option>)}
                 </select>
               </label>
+              {hasMfCore && noReports && strategyId === MF_QUALITY_V1 && (
+                <div className="rounded-lg bg-warning-soft p-3 text-xs leading-5 text-warning" role="status">
+                  本地暂无生效财报，质量版的年化 ROE 和经营现金流/净资产无法参与选股。
+                  <button type="button" className="mt-1 block font-semibold underline underline-offset-4" onClick={() => setStrategyId(MF_CORE_V1)}>切换到核心三因子 V1</button>
+                </div>
+              )}
+              {isMultiFactor20d && <p className="text-xs leading-5 text-muted">
+                全天候多因子策略（主板，Top 10 / 40 缓冲带）。定期调仓间隔为 {numbers.rebalance_period_days || '20'} 个交易日，可在下方修改。
+              </p>}
               <div className="grid grid-cols-2 gap-3">
                 <label className="field-label">开始日期<input className="field-input" type="date" value={start} min={system.data?.market_date_bounds?.start ?? undefined} max={system.data?.market_date_bounds?.end ?? undefined} onChange={(event) => setStart(event.target.value)} /></label>
                 <label className="field-label">结束日期<input className="field-input" type="date" value={end} min={system.data?.market_date_bounds?.start ?? undefined} max={system.data?.market_date_bounds?.end ?? undefined} onChange={(event) => setEnd(event.target.value)} /></label>
@@ -736,7 +797,7 @@ export function BacktestLabPage({
                 <select className="field-input" value={groups} onChange={(event) => setGroups(Number(event.target.value) as 5 | 10)}><option value={5}>5 组</option><option value={10}>10 组</option></select>
               </label>
               <button className="flex w-full items-center justify-between rounded-lg border border-line px-3 py-2.5 text-left text-xs font-semibold text-ink transition-colors hover:bg-surface" type="button" aria-expanded={settingsOpen} onClick={() => setSettingsOpen((value) => !value)}><span className="flex items-center gap-2"><Settings2 size={15} className="text-muted" />组合成本与约束</span><ChevronDown size={15} className={`text-muted transition-transform ${settingsOpen ? 'rotate-180' : ''}`} /></button>
-              {settingsOpen && <SettingsFields numbers={numbers} booleans={booleans} setNumber={(key, value) => setNumbers((current) => ({ ...current, [key]: value }))} setBoolean={(key, value) => setBooleans((current) => ({ ...current, [key]: value }))} />}
+              {settingsOpen && <SettingsFields interval={isMultiFactor20d ? 20 : 5} numbers={numbers} booleans={booleans} setNumber={(key, value) => setNumbers((current) => ({ ...current, [key]: value }))} setBoolean={(key, value) => setBooleans((current) => ({ ...current, [key]: value }))} />}
               {formError && <ErrorBanner error={formError} onDismiss={() => setFormError(null)} />}
               {strategyError && <ErrorBanner error={strategyError} />}
               <button className="button-primary w-full" type="submit" disabled={!ready || submitting || !canRun || Boolean(activeJob && !['SUCCEEDED', 'FAILED', 'CANCELLED'].includes(activeJob.status))}><Play size={15} fill="currentColor" aria-hidden="true" />{submitting ? '正在提交…' : activeJob && !['SUCCEEDED', 'FAILED', 'CANCELLED'].includes(activeJob.status) ? '回测任务运行中' : '开始回测'}</button>
@@ -831,15 +892,15 @@ export function BacktestLabPage({
           ) : detailError || (!detail && navError) ? <ErrorBanner error={detailError ?? navError} /> : detail ? (
             <>
               {warnings.length > 0 && (
-                <section className="notice-strip" aria-label="回测诊断告警">
+                <section className="notice-strip" aria-label="回测诊断告警" aria-live="polite">
                   <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-warning">
                     <AlertTriangle size={15} aria-hidden="true" />诊断提醒 · {warnings.length} 条
                   </div>
                   <ul className="grid max-h-40 gap-x-5 gap-y-1 overflow-y-auto text-xs leading-5 text-warning focus-visible:outline-tide min-[1680px]:grid-cols-2" tabIndex={0} aria-label="诊断明细">
                     {warnings.map((warning, index) => (
                       <li className="flex min-w-0 items-start gap-2 [overflow-wrap:anywhere]" key={`${warning.code}-${index}`}>
-                        <span className="max-w-[40%] shrink-0 font-mono font-semibold text-ink">{warning.code}</span>
-                        <p>{formatDiagnosticWarningMessage(warning)}</p>
+                        <span className="max-w-[40%] shrink-0 font-semibold text-ink" title={warning.code}>{DIAGNOSTIC_LABELS[warning.code] ?? warning.code}</span>
+                        <p className={warning.severity === 'info' ? 'text-muted' : undefined}>{formatDiagnosticWarningMessage(warning)}</p>
                       </li>
                     ))}
                   </ul>
@@ -930,6 +991,16 @@ export function BacktestLabPage({
                       <span className="text-muted">估算总摩擦</span>
                       <span className="text-sm font-semibold text-warning">{friction === null ? '—' : `¥${formatNullableNumber(friction, 2)}`}</span>
                     </div>
+                    {friction !== null && initialCash !== null && initialCash > 0 && (
+                      <div className="flex items-center justify-between gap-3 py-3">
+                        <span className="text-muted">累计摩擦占初始资金</span>
+                        <span className="font-medium text-ink">{formatRatePercent(friction / initialCash)}</span>
+                      </div>
+                    )}
+                    {interval !== null && <div className="flex items-center justify-between gap-3 py-3">
+                      <span className="text-muted">定期调仓间隔</span>
+                      <span className="font-medium text-ink">{interval} 个交易日</span>
+                    </div>}
                     <div className="flex items-center justify-between gap-3 py-3">
                       <span className="text-muted">佣金</span>
                       <span className="font-medium text-ink">{commission === null ? '—' : `¥${formatNullableNumber(commission, 2)}`}</span>
@@ -966,6 +1037,7 @@ export function BacktestLabPage({
                       ))}
                     </div>
                   )}
+                  <EntryAttribution audit={detail.audit} />
                   <details className="border-t border-line px-5 py-3.5"><summary className="cursor-pointer text-xs font-semibold text-tide-ink">查看因子覆盖率明细</summary><CoverageTable audit={detail.audit} /></details>
                 </section>
 

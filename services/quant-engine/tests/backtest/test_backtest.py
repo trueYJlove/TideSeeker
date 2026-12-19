@@ -8,14 +8,26 @@ import pytest
 from polars.testing import assert_frame_equal
 
 from quant_engine.backtest.labels import build_labels, prepare_quotes
-from quant_engine.backtest.portfolio import PortfolioSettings, simulate_portfolio
-from quant_engine.backtest.run import run_backtest, validate_ranked_signals
+from quant_engine.backtest.portfolio import (
+    PortfolioSettings,
+    rebalance_interval,
+    simulate_portfolio,
+)
+from quant_engine.backtest.run import (
+    _rank_signals,
+    run_backtest,
+    validate_ranked_signals,
+)
 from quant_engine.config import WorkspaceConfig
 from quant_engine.data.store import ParquetStore
 from quant_engine.factors.registry import FactorRegistry
 from quant_engine.regime.classifier import MarketRegime, refresh_market_regime
 from quant_engine.strategy.router import StrategyRouter
-from quant_engine.strategy.schema import StrategyConfig
+from quant_engine.strategy.schema import (
+    BUILTIN_STRATEGIES,
+    StrategyConfig,
+    load_strategy,
+)
 
 _ZERO = PortfolioSettings(slippage_bps=0, commission_rate=0, stamp_duty_rate=0)
 _LARGE = "BULL_LARGE"
@@ -142,6 +154,9 @@ def test_tc04_limit_down_keeps_pending_until_an_open_above_the_limit() -> None:
     assert result.audit["blocked_sell_limit_down"] == 2
     assert result.trades["side"].to_list() == ["BUY", "SELL"]
     assert result.trades["trade_date"].to_list()[-1] == _dates(5)[4]
+    assert result.audit["entry_regime_attribution"] == {
+        _LARGE: {"closed": 1, "open": 0, "realized_pnl": 0.0}
+    }
 
 
 def test_tc05_suspension_marks_at_last_valid_close_and_realizes_gap() -> None:
@@ -193,6 +208,12 @@ def test_tc08_turnover_costs_conserve_cash_to_the_cent() -> None:
     assert sum(result.trades["cash_change"]) + settings.initial_cash == pytest.approx(
         expected, abs=0.01
     )
+    attribution = result.audit["entry_regime_attribution"][_LARGE]
+    assert attribution["realized_pnl"] == pytest.approx(
+        expected - settings.initial_cash
+    )
+    assert attribution["closed"] == 1
+    assert attribution["open"] == 0
 
 
 def test_audit_summarizes_costs_turnover_signal_days_and_factor_coverage() -> None:
@@ -328,6 +349,80 @@ def _write_workbench(root: Path, count: int) -> WorkspaceConfig:
     return config
 
 
+def test_mf_builtins_and_sell_rank_buffer(tmp_path: Path) -> None:
+    registry = FactorRegistry()
+    core = load_strategy(BUILTIN_STRATEGIES / "a_share_mf_core_v1.yaml", registry)
+    quality = load_strategy(
+        BUILTIN_STRATEGIES / "a_share_mf_quality_v1.yaml", registry
+    )
+    assert rebalance_interval(core.id) == 20
+    assert rebalance_interval(quality.id) == 20
+    assert rebalance_interval(core.id, 7) == 7
+    assert rebalance_interval("custom_alpha") == 5
+    assert all(
+        b.top_k == 10 and b.sell_rank_buffer == 40
+        for b in (*core.sub_strategies.values(), *quality.sub_strategies.values())
+    )
+    # Verify sell_rank_buffer retains a held stock ranked between top_k and buffer.
+    days = _dates(6)
+    bars_rows = []
+    for code in ("000001.SZ", "000002.SZ", "000003.SZ"):
+        for d in days:
+            bars_rows.append(
+                {
+                    "ts_code": code,
+                    "trade_date": d,
+                    "open": 10.0,
+                    "close": 10.0,
+                    "adj_factor": 1.0,
+                    "volume": 1000.0,
+                    "is_suspended": False,
+                    "up_limit": 11.0,
+                    "down_limit": 9.0,
+                }
+            )
+    market = prepare_quotes(pl.DataFrame(bars_rows), days)
+    ranked = pl.DataFrame(
+        {
+            "trade_date": [d for d in days for _ in range(3)],
+            "rank_no": pl.Series([2, 1, 3] * len(days), dtype=pl.Int32),
+            "ts_code": ["000001.SZ", "000002.SZ", "000003.SZ"] * len(days),
+            "total_score": [80.0, 90.0, 70.0] * len(days),
+        }
+    ).with_columns(
+        rank_no=pl.when(pl.col("trade_date") == days[0])
+        .then(
+            pl.when(pl.col("ts_code") == "000001.SZ")
+            .then(pl.lit(1, dtype=pl.Int32))
+            .when(pl.col("ts_code") == "000002.SZ")
+            .then(pl.lit(2, dtype=pl.Int32))
+            .otherwise(pl.lit(3, dtype=pl.Int32))
+        )
+        .otherwise(pl.col("rank_no"))
+    )
+    plans = pl.DataFrame(
+        {
+            "trade_date": days,
+            "confirmed_regime": ["BULL_LARGE"] * len(days),
+            "top_k": pl.Series([1] * len(days), dtype=pl.Int32),
+            "sell_rank_buffer": pl.Series([2] * len(days), dtype=pl.Int32),
+        }
+    )
+    sim = simulate_portfolio(
+        market,
+        ranked,
+        plans,
+        days,
+        start=days[0],
+        end=days[-1],
+        settings=PortfolioSettings(rebalance_period_days=1),
+    )
+    # 000001.SZ starts rank 1 (bought), slips to rank 2 (within buffer=2) -> NOT sold!
+    sells = sim.trades.filter(pl.col("side") == "SELL")
+    assert sells.height == 0
+    assert sim.trades["ts_code"].to_list() == ["000001.SZ"]
+
+
 def test_screen_and_backtest_keep_bull_route_through_prolonged_neutral_market(
     tmp_path: Path,
 ) -> None:
@@ -459,6 +554,19 @@ def test_tc01_prefix_consistency_and_workspace_artifacts(tmp_path: Path) -> None
     assert summary["estimated_slippage_cost"] >= 0
     assert summary["total_turnover"] > 0
     assert summary["factor_coverage_summary"]["rps_20d"]["average"] > 0
+    assert summary["factor_coverage_summary"]["rps_20d"]["warmup_low_days"] == 0
+    # Force an active branch from the first bar, before regime warmup would end.
+    _, _, coverage = _rank_signals(
+        strategy,
+        registry,
+        pl.DataFrame({"trade_date": days, "confirmed_regime": [_LARGE] * len(days)}),
+        _bars(120),
+        None,
+        None,
+        pl.DataFrame(),
+    )
+    assert coverage["rps_20d"]["warmup_low_days"] == 20
+    assert coverage["rps_20d"]["low_days"] == 20
     assert (
         summary["factor_coverage_summary"]["rps_20d"]["minimum"]
         <= summary["factor_coverage_summary"]["rps_20d"]["average"]

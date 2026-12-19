@@ -94,7 +94,14 @@ def test_annual_equity_revision_reaches_roe_only_on_effective_date(
     )
     store = ParquetStore(workspace / "data")
     financial = (
-        financial.with_columns(pl.lit(None, dtype=pl.Int64).alias("revision_seq"))
+        financial.with_columns(
+            pl.lit(None, dtype=pl.Int64).alias("revision_seq"),
+            *(
+                pl.lit(None, dtype=pl.Float64).alias(col)
+                for col in store.schema("financial_pit").names()
+                if col not in financial.columns and col != "revision_seq"
+            ),
+        )
         .select(store.schema("financial_pit").names())
         .cast(store.schema("financial_pit"))
     )

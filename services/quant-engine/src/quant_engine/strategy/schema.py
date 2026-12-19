@@ -19,7 +19,15 @@ BUILTIN_STRATEGIES = Path(__file__).resolve().parents[5] / "strategies" / "built
 _BOOL_FIELDS = {"is_st", "is_suspended"}
 REFERENCE_FILTER_FIELDS = {"board", "exchange", "industry_l1"}
 _TEXT_FIELDS = {"ts_code", *REFERENCE_FILTER_FIELDS}
-_NUMBER_FIELDS = {"close", "volume", "amount", "turnover_rate", "total_mv", "circ_mv"}
+_NUMBER_FIELDS = {
+    "close",
+    "volume",
+    "amount",
+    "turnover_rate",
+    "total_mv",
+    "circ_mv",
+    "med_amount_20d",
+}
 _COMPARISONS = {"eq", "ne", "gt", "gte", "lt", "lte"}
 _WEIGHT_TOLERANCE = 1e-6
 
@@ -97,14 +105,21 @@ class FactorWeight(_StrictModel):
 
 class SubStrategy(_StrictModel):
     top_k: int = Field(ge=0)
+    sell_rank_buffer: int | None = Field(default=None, ge=1)
     factors: list[FactorWeight] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def check_factors(self) -> Self:
         if self.top_k == 0:
+            if self.sell_rank_buffer is not None:
+                raise ValueError(
+                    "A cash-only sub-strategy must not set sell_rank_buffer"
+                )
             if self.factors:
                 raise ValueError("A cash-only sub-strategy must have no factors")
             return self
+        if self.sell_rank_buffer is not None and self.sell_rank_buffer < self.top_k:
+            raise ValueError("sell_rank_buffer must be greater than or equal to top_k")
         ids = [factor.id for factor in self.factors]
         if not ids or len(set(ids)) != len(ids):
             raise ValueError("Scoring requires a nonempty list of distinct factors")

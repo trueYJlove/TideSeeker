@@ -17,6 +17,12 @@ _FINANCIAL_COLUMNS = (
     "net_profit_cum_ly",
     "equity_begin",
     "equity_end",
+    "roe_ann",
+    "ocf_to_bv",
+    "ocf_to_eps",
+    "revenue_yoy",
+    "profit_yoy_reported",
+    "gross_margin",
 )
 _MARKET_COLUMNS = (
     "ts_code",
@@ -111,6 +117,12 @@ def _sample() -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
                     None,
                     8e7 + asset * 1e6,
                     9e7 + asset * 2e6,
+                    8.0 + asset * 1.5,
+                    0.12 + asset * 0.03,
+                    1.1 + asset * 0.1,
+                    12.0 + asset * 2.0,
+                    15.0 + asset * 3.0,
+                    25.0 + asset * 4.0,
                 )
             )
     return (
@@ -174,6 +186,14 @@ def _prepare(
     if fundamental:
         if financial is not None:
             active = join_financial_asof(active, financial).sort(KEY_COLUMNS)
+            missing_cols = [
+                name for name in _FINANCIAL_COLUMNS if name not in active.columns
+            ]
+            if missing_cols:
+                active = active.with_columns(
+                    pl.lit(None, dtype=pl.Float64).alias(name)
+                    for name in missing_cols
+                )
         else:
             active = active.with_columns(
                 pl.lit(None, dtype=pl.Float64).alias(name)
@@ -197,12 +217,24 @@ def _calculate(
     factors: tuple[BaseFactor, ...],
     financial: pl.DataFrame | None,
     valuation: pl.DataFrame | None,
+    *,
+    include_med_amount_20d: bool = False,
 ) -> pl.DataFrame:
-    if not factors:
+    if not factors and not include_med_amount_20d:
         return daily
     fundamental = any(factor.meta.requires_fundamental for factor in factors)
     active = _prepare(daily, fundamental, financial, valuation)
-    raw = active.select(*KEY_COLUMNS, *(factor.raw_expression() for factor in factors))
+    expressions = [factor.raw_expression() for factor in factors]
+    if include_med_amount_20d:
+        expressions.append(
+            pl.when(pl.col("amount").is_finite() & (pl.col("amount") > 0))
+            .then(pl.col("amount"))
+            .rolling_median(20)
+            .over("ts_code")
+            .cast(pl.Float64)
+            .alias("med_amount_20d")
+        )
+    raw = active.select(*KEY_COLUMNS, *expressions)
     return daily.join(
         raw, on=KEY_COLUMNS, how="left", validate="1:1", maintain_order="left"
     )
@@ -287,9 +319,16 @@ class FactorRegistry:
         *,
         financial: pl.DataFrame | None = None,
         valuation: pl.DataFrame | None = None,
+        include_med_amount_20d: bool = False,
     ) -> pl.DataFrame:
         """Compute requested factors on traded rows and restore suspension rows."""
         factors = tuple(
             self._factors[factor_id] for factor_id in dict.fromkeys(factor_ids)
         )
-        return _calculate(daily, factors, financial, valuation)
+        return _calculate(
+            daily,
+            factors,
+            financial,
+            valuation,
+            include_med_amount_20d=include_med_amount_20d,
+        )

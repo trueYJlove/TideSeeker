@@ -126,6 +126,12 @@ _TABLES = {
                 "equity_end": pl.Float64,
                 "equity_begin_is_derived": pl.Boolean,
                 "revision_seq": pl.Int64,
+                "roe_ann": pl.Float64,
+                "ocf_to_bv": pl.Float64,
+                "ocf_to_eps": pl.Float64,
+                "revenue_yoy": pl.Float64,
+                "profit_yoy_reported": pl.Float64,
+                "gross_margin": pl.Float64,
             }
         ),
         ("ts_code", "effective_date", "report_period"),
@@ -188,6 +194,41 @@ _TABLES = {
         ),
         ("ts_code", "start_date"),
     ),
+    "industry_history": _Table(
+        "reference/industry_history.parquet",
+        pl.Schema(
+            {
+                "ts_code": pl.String,
+                "classification": pl.String,
+                "industry_code": pl.String,
+                "industry_name": pl.String,
+                "source": pl.String,
+                "known_at": pl.String,
+                "evidence_date": pl.Date,
+                "effective_start": pl.Date,
+                "effective_end": pl.Date,
+                "snapshot_version": pl.String,
+            }
+        ),
+        ("ts_code", "classification", "effective_start", "snapshot_version"),
+    ),
+    "industry_snapshots": _Table(
+        "reference/industry_snapshots.parquet",
+        pl.Schema(
+            {
+                "snapshot_version": pl.String,
+                "source": pl.String,
+                "classification": pl.String,
+                "evidence_date": pl.Date,
+                "effective_start": pl.Date,
+                "known_at": pl.String,
+                "row_count": pl.Int64,
+                "non_empty_count": pl.Int64,
+                "duplicate_count": pl.Int64,
+            }
+        ),
+        ("classification", "effective_start", "snapshot_version"),
+    ),
 }
 
 _YEARLY_TABLES = {"daily_bars", "market_cap_sources"}
@@ -195,6 +236,12 @@ _YEARLY_TABLES = {"daily_bars", "market_cap_sources"}
 _PIT_OPTIONAL_COLUMNS = {
     "equity_begin_is_derived": pl.Boolean,
     "revision_seq": pl.Int64,
+    "roe_ann": pl.Float64,
+    "ocf_to_bv": pl.Float64,
+    "ocf_to_eps": pl.Float64,
+    "revenue_yoy": pl.Float64,
+    "profit_yoy_reported": pl.Float64,
+    "gross_margin": pl.Float64,
 }
 
 

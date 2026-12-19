@@ -31,7 +31,11 @@ from quant_engine.api.response_schemas import (
 )
 from quant_engine.api.schemas import ArchiveRequest, BacktestRequest
 from quant_engine.api.strategy_service import load_strategy, validate_strategy_id
-from quant_engine.backtest.portfolio import PortfolioSettings
+from quant_engine.backtest.portfolio import (
+    PortfolioSettings,
+    entry_regime_attribution,
+    rebalance_interval,
+)
 from quant_engine.backtest.run import run_backtest
 from quant_engine.data.store import ParquetStore
 from quant_engine.db.repositories import WorkspaceRepository
@@ -95,6 +99,48 @@ def _kpis(nav: pl.DataFrame) -> dict[str, float | None]:
     }
 
 
+def _coverage_warning(
+    factor: str, summary: dict[str, object], audit: dict[str, object]
+) -> dict[str, str]:
+    days = summary.get("sample_days")
+    low = summary.get("low_days")
+    warmup = summary.get("warmup_low_days")
+    empty = summary.get("empty_universe_days")
+    code = "LOW_FACTOR_COVERAGE"
+    severity = "warning"
+    message = f"Factor {factor} has minimum coverage below 10%."
+    if isinstance(days, int) and days > 0:
+        if empty == days:
+            code = "EMPTY_FACTOR_UNIVERSE"
+            message = f"{factor} 的 {days} 个适用日均无合格股票，请检查行情和过滤条件。"
+        elif isinstance(low, int) and low > 0 and low == warmup:
+            code = "FACTOR_WARMUP"
+            severity = "info" if low < days else "warning"
+            window = summary.get("lookback_days")
+            message = (
+                f"{factor} 仅在预热期覆盖不足 10%（{low}/{days} 日）。"
+                f"请预留 {window} 个交易日的历史行情。"
+            )
+        elif summary.get("average") == 0:
+            code = "FACTOR_UNAVAILABLE"
+            message = f"{factor} 在全部 {days} 个适用日均无有效值，无法区分股票。"
+            if (
+                factor
+                in {"roe_ttm", "profit_yoy", "roe_ann", "ocf_to_bv", "ocf_to_eps"}
+                and audit.get("pit_mode") is None
+            ):
+                message += (
+                    "本次缺少可用财报，可改用核心三因子 V1（a_share_mf_core_v1）"
+                    "或通过 sync-financials 补齐财报。"
+                )
+        elif isinstance(low, int) and low > 0:
+            message = (
+                f"{factor} 有 {low}/{days} 日覆盖不足 10%，"
+                f"其中预热不足 {warmup} 日，股票池为空 {empty} 日。"
+            )
+    return {"code": code, "severity": severity, "message": message}
+
+
 def _diagnostics(audit: dict[str, object]) -> list[dict[str, str]]:
     warnings: list[dict[str, str]] = []
     quotes = audit.get("daily_quote_coverage")
@@ -118,15 +164,7 @@ def _diagnostics(audit: dict[str, object]) -> list[dict[str, str]]:
             if isinstance(summary, dict):
                 minimum = summary.get("minimum")
                 if isinstance(minimum, (int, float)) and minimum < 0.10:
-                    warnings.append(
-                        {
-                            "code": "LOW_FACTOR_COVERAGE",
-                            "severity": "warning",
-                            "message": (
-                                f"Factor {factor} has minimum coverage below 10%."
-                            ),
-                        }
-                    )
+                    warnings.append(_coverage_warning(factor, summary, audit))
     empty_days = audit.get("empty_signal_days")
     if isinstance(empty_days, int) and empty_days > 0:
         warnings.append(
@@ -138,7 +176,7 @@ def _diagnostics(audit: dict[str, object]) -> list[dict[str, str]]:
                 ),
             }
         )
-    return warnings
+    return sorted(warnings, key=lambda item: item["severity"] == "info")
 
 
 def _detail(repository: WorkspaceRepository, run_id: str) -> dict[str, object]:
@@ -150,6 +188,17 @@ def _detail(repository: WorkspaceRepository, run_id: str) -> dict[str, object]:
     value = json.loads(audit_path.read_text(encoding="utf-8"))
     audit = value if isinstance(value, dict) else {}
     nav = _parquet(directory, "daily_nav.parquet")
+    # Older runs retain the complete fills and execution-day regimes.
+    if "entry_regime_attribution" not in audit and (
+        directory / "trades.parquet"
+    ).is_file():
+        try:
+            audit["entry_regime_attribution"] = entry_regime_attribution(
+                nav, _parquet(directory, "trades.parquet")
+            )
+        except (pl.exceptions.PolarsError, KeyError, TypeError):
+            # A partial legacy trade file must not prevent reading the NAV.
+            pass
     return {
         "run_id": run_id,
         "strategy_id": record.get("strategy_id"),
@@ -368,6 +417,9 @@ async def start_backtest(
         payload.settings.model_dump(exclude_none=True) if payload.settings else {}
     )
     try:
+        settings_values.setdefault(
+            "rebalance_period_days", rebalance_interval(payload.strategy_id)
+        )
         settings = PortfolioSettings(**settings_values)
     except (TypeError, ValueError) as error:
         raise ApiError(400, "INVALID_ARGUMENT", "Invalid portfolio settings") from error

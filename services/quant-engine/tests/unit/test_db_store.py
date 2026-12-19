@@ -271,7 +271,20 @@ def test_parquet_partition_and_views(
     path = store.published_directory(data) / "market/daily_bars/year=2025/part.parquet"
     assert pl.read_parquet_metadata(path)["schema_version"] == "1"
     assert_frame_equal(parquet.read("daily_bars"), pl.concat([daily_bars, next_year]))
-    assert_frame_equal(parquet.read("financial_pit"), financial_pit)
+    assert_frame_equal(
+        parquet.read("financial_pit"),
+        financial_pit.with_columns(
+            pl.lit(None, dtype=pl.Float64).alias(col)
+            for col in (
+                "roe_ann",
+                "ocf_to_bv",
+                "ocf_to_eps",
+                "revenue_yoy",
+                "profit_yoy_reported",
+                "gross_margin",
+            )
+        ),
+    )
     assert_frame_equal(parquet.read("stock_basic"), stock_basic)
     assert list((data / ".staging").iterdir()) == []
 

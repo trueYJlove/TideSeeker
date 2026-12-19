@@ -21,7 +21,7 @@ from quant_engine.strategy.schema import (
 )
 
 _ROOT = Path(__file__).resolve().parents[4]
-_TEMPLATE = _ROOT / "strategies/builtin/a_share_regime_v1.yaml"
+_TEMPLATE = _ROOT / "strategies/builtin/a_share_mf_quality_v1.yaml"
 _DAY = date(2024, 1, 2)
 
 
@@ -44,7 +44,9 @@ def _market(count: int = 80, code: str = "000001.SZ") -> pl.DataFrame:
             "total_mv": [200.0] * count,
             "is_suspended": [False] * count,
             "is_st": [False] * count,
-        }
+            "circ_mv": [None] * count,
+        },
+        schema_overrides={"circ_mv": pl.Float64},
     )
 
 
@@ -60,8 +62,17 @@ def _financial() -> pl.DataFrame:
             "net_profit_ttm": [4.0, 16.0],
             "equity_begin": [None, 45.0],
             "equity_end": [45.0, 55.0],
+            "roe_ann": [8.0, 24.0],
+            "ocf_to_bv": [0.15, 0.35],
+            "ocf_to_eps": [1.1, 1.8],
         },
-        schema_overrides={"equity_begin": pl.Float64, "net_profit_cum_ly": pl.Float64},
+        schema_overrides={
+            "equity_begin": pl.Float64,
+            "net_profit_cum_ly": pl.Float64,
+            "roe_ann": pl.Float64,
+            "ocf_to_bv": pl.Float64,
+            "ocf_to_eps": pl.Float64,
+        },
     )
 
 
@@ -88,6 +99,12 @@ def test_all_builtin_factors_match_independent_formulas() -> None:
         for i, peak in enumerate(prices[-60:])
         for trough in prices[-60:][i:]
     )
+    implied = sorted(
+        a / (t / 100.0)
+        for a, t in zip(
+            amounts[-20:], market["turnover_rate"].to_list()[-20:], strict=True
+        )
+    )
     expected = {
         "rps_20d": prices[-1] / prices[-21] - 1,
         "trend_r2_slope_60d": covariance
@@ -105,12 +122,16 @@ def test_all_builtin_factors_match_independent_formulas() -> None:
             a for a, r in zip(amounts[-20:], returns, strict=True) if r > 0
         )
         / sum(amounts[-20:]),
+        "implied_circ_mv_20d": (implied[9] + implied[10]) / 2,
         "vol_20d": stdev(returns) * math.sqrt(252),
         "downside_vol_20d": math.sqrt(mean([min(r, 0) ** 2 for r in returns]) * 252),
         "max_dd_60d": drawdown,
         "ep_ttm": 16 / 200,
         "roe_ttm": 16 / 50,
         "profit_yoy": (16 - 4) / 4,
+        "roe_ann": 24.0,
+        "ocf_to_bv": 0.35,
+        "ocf_to_eps": 1.8,
     }
     metadata = {item.id: item for item in registry.all_metadata()}
     assert set(metadata) == set(expected)
@@ -267,16 +288,13 @@ def test_builtin_strategy_routes_all_states_and_applies_manual_override() -> Non
     router = StrategyRouter(template, registry)
     routes = [router.route(state) for state in MarketRegime]
     assert [route.active_sub_strategy for route in routes if route is not None] == [
-        "bull_large",
-        "bull_small",
-        "osc_large",
-        "osc_small",
-        "cash_only",
-    ]
+        "quality_all_weather"
+    ] * 5
     change = router.route(MarketRegime.BULL_LARGE, MarketRegime.BEAR_RISK_OFF)
     assert change is not None
     assert change.auto_regime == MarketRegime.BULL_LARGE
-    assert change.is_manual_override and change.sub_strategy.top_k == 0
+    assert change.is_manual_override and change.sub_strategy.top_k == 10
+    assert change.sub_strategy.sell_rank_buffer == 40
     assert router.route(None) is None
 
 
@@ -286,7 +304,9 @@ def test_workspace_screen_reads_confirmed_regime_and_returns_daily_attribution(
     registry = FactorRegistry()
     template = load_strategy(_TEMPLATE, registry)
     store = ParquetStore(tmp_path)
-    bars = pl.concat([_market(), _market(code="000002.SZ")])
+    bars = pl.concat([_market(), _market(code="000002.SZ")]).with_columns(
+        amount=pl.lit(50_000_000.0)
+    )
     day = bars["trade_date"].max()
     assert isinstance(day, date)
     schema = store.schema("daily_bars")
@@ -296,6 +316,37 @@ def test_workspace_screen_reads_confirmed_regime_and_returns_daily_attribution(
         if name not in bars.columns
     )
     store.write("daily_bars", bars.select(schema.names()), year=day.year)
+    fin_schema = store.schema("financial_pit")
+    fin_both = pl.concat(
+        [_financial(), _financial().with_columns(ts_code=pl.lit("000002.SZ"))]
+    )
+    fin_both = fin_both.with_columns(
+        pl.lit("FY").alias("report_type"),
+        pl.lit(False).alias("is_statutory_fallback"),
+        pl.lit(False).alias("equity_begin_is_derived"),
+        pl.lit(0, dtype=pl.Int64).alias("revision_seq"),
+        pl.lit(None, dtype=pl.Float64).alias("revenue_yoy"),
+        pl.lit(None, dtype=pl.Float64).alias("profit_yoy_reported"),
+        pl.lit(None, dtype=pl.Float64).alias("gross_margin"),
+    ).select(fin_schema.names())
+    store.write("financial_pit", fin_both)
+    stock_schema = store.schema("stock_basic")
+    store.write(
+        "stock_basic",
+        pl.DataFrame(
+            {
+                "ts_code": ["000001.SZ", "000002.SZ"],
+                "exchange": ["SZ", "SZ"],
+                "board": ["MAIN", "MAIN"],
+            }
+        )
+        .with_columns(
+            pl.lit(None, dtype=dtype).alias(name)
+            for name, dtype in stock_schema.items()
+            if name not in ("ts_code", "exchange", "board")
+        )
+        .select(stock_schema.names()),
+    )
     schema = store.schema("market_regime_daily")
     labels = pl.DataFrame(
         [
@@ -310,12 +361,17 @@ def test_workspace_screen_reads_confirmed_regime_and_returns_daily_attribution(
     store.write("market_regime_daily", labels)
     router = StrategyRouter(template, registry)
     result = router.screen_day(store, day)
-    assert result.route is not None and result.route.active_sub_strategy == "osc_small"
+    assert (
+        result.route is not None
+        and result.route.active_sub_strategy == "quality_all_weather"
+    )
     assert result.ranking["ts_code"].to_list() == ["000001.SZ", "000002.SZ"]
     assert result.candidates["total_score"].to_list() == [50.0, 50.0]
-    assert router.screen_day(
-        store, day, manual_override="BEAR_RISK_OFF"
-    ).candidates.is_empty()
+    assert (
+        router.screen_day(store, day, manual_override="BEAR_RISK_OFF")
+        .candidates.height
+        == 2
+    )
 
 
 def test_scoring_cannot_fill_an_empty_daily_factor_from_another_date() -> None:
@@ -432,3 +488,29 @@ def test_prior_factor_bars_skips_years_before_listing_date(
         result = read.prior_factor_bars(date(2025, 6, 10), ["NEW.SZ"], 5)
     assert scanned_years == [2025]
     assert result["ts_code"].to_list() == ["NEW.SZ", "NEW.SZ"]
+
+
+def test_new_multifactor_builtins_and_med_amount_pass_truncation_guard() -> None:
+    registry = FactorRegistry()
+    ids = ("implied_circ_mv_20d", "roe_ann", "ocf_to_bv", "ocf_to_eps")
+    for fid in ids:
+        assert fid in {m.id for m in registry.all_metadata()}
+        factor_registry._assert_causal(registry._factors[fid])
+
+    # Confirm med_amount_20d and implied_circ_mv_20d use circ_mv fallback cleanly
+    daily = _market(30).with_columns(
+        circ_mv=pl.lit(None, dtype=pl.Float64),
+        pre_close=pl.col("close"),
+        up_limit=pl.col("close") * 1.1,
+        down_limit=pl.col("close") * 0.9,
+    )
+    out = registry.compute(
+        daily,
+        ["implied_circ_mv_20d"],
+        include_med_amount_20d=True,
+    )
+    assert "raw_implied_circ_mv_20d" in out.columns
+    assert "med_amount_20d" in out.columns
+    assert out["raw_implied_circ_mv_20d"][-1] is not None
+    assert out["med_amount_20d"][-1] is not None
+

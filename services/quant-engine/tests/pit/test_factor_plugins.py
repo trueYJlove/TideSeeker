@@ -65,7 +65,7 @@ def test_static_guard_blocks_future_windows(
     registry = FactorRegistry()
     with pytest.raises(PluginValidationError, match=message):
         registry.load_plugin(_plugin(tmp_path, expression))
-    assert len(registry.all_metadata()) == 15
+    assert len(registry.all_metadata()) == 19
 
 
 def test_static_guard_rejects_unapproved_imports(tmp_path: Path) -> None:
@@ -89,7 +89,7 @@ def test_truncation_rejects_full_sample_or_cross_symbol_leakage(
     registry = FactorRegistry()
     with pytest.raises(PluginValidationError, match="changed historical values"):
         registry.load_plugin(_plugin(tmp_path, expression))
-    assert len(registry.all_metadata()) == 15
+    assert len(registry.all_metadata()) == 19
 
 
 def test_truncation_detects_changed_null_masks_and_rejects_vacuous_checks(

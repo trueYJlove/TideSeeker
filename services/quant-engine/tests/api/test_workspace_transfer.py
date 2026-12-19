@@ -1,4 +1,4 @@
-"""Exercise the authenticated picker endpoints against disposable workspaces."""
+﻿"""Exercise the authenticated picker endpoints against disposable workspaces."""
 
 import hashlib
 import json
@@ -70,7 +70,7 @@ def test_roundtrip(
     store.write("stock_basic", stock_basic)
     store.write("trade_calendar", daily_bars.select("trade_date"))
     current = (config.data_dir / "CURRENT").read_text()
-    strategy_file = BUILTIN_STRATEGIES / "a_share_regime_v1.yaml"
+    strategy_file = BUILTIN_STRATEGIES / "a_share_mf_core_v1.yaml"
     registry = FactorRegistry()
     strategy = load_strategy(strategy_file, registry)
     run = run_backtest(config, strategy, registry, date(2025, 6, 3), date(2025, 6, 5))
@@ -319,8 +319,8 @@ def test_unsafe_source_link_never_exported(
     config: WorkspaceConfig, tmp_path: Path
 ) -> None:
     outside = tmp_path / "private.yaml"
-    outside.write_bytes((BUILTIN_STRATEGIES / "a_share_regime_v1.yaml").read_bytes())
-    source = config.root / "strategies" / "a_share_regime_v1.yaml"
+    outside.write_bytes((BUILTIN_STRATEGIES / "a_share_mf_core_v1.yaml").read_bytes())
+    source = config.root / "strategies" / "a_share_mf_core_v1.yaml"
     out = tmp_path / "file.tidebackup"
     try:
         source.symlink_to(outside)

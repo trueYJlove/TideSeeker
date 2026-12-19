@@ -1,4 +1,4 @@
-"""Archive operations must not destroy history, even across migration and races."""
+﻿"""Archive operations must not destroy history, even across migration and races."""
 
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -18,7 +18,7 @@ from quant_engine.local_api import create_app
 
 _RUNS = "/api/v1/backtests"
 _STRATEGIES = "/api/v1/strategies"
-_BUILTIN = "a_share_regime_v1"
+_BUILTIN = "a_share_mf_core_v1"
 _MOVE = {"archived": True, "expected_revision": 0}
 _RESTORE = {"archived": False, "expected_revision": 1}
 

@@ -15,12 +15,15 @@ import polars as pl
 
 from quant_engine.api.errors import ApiError
 from quant_engine.api.strategy_service import load_strategy
-from quant_engine.backtest.portfolio import PortfolioSettings
+from quant_engine.backtest.portfolio import PortfolioSettings, rebalance_interval
 from quant_engine.backtest.run import run_backtest
 from quant_engine.config import WorkspaceConfig, initialize_workspace
 from quant_engine.data.base import BaseDataProvider, DateRange, ProviderError
 from quant_engine.data.etl import IncrementalETL
+from quant_engine.data.financial_sync import sync_akshare_financials
 from quant_engine.data.generations import generation_access, prune_generations
+from quant_engine.data.industry_history import diagnose_industry_coverage
+from quant_engine.data.industry_sync import sync_industry_history
 from quant_engine.data.providers.akshare import AKShareIndexProvider
 from quant_engine.data.providers.baostock import BaoStockProvider
 from quant_engine.data.providers.local_parquet import LocalParquetProvider
@@ -30,7 +33,10 @@ from quant_engine.db.repositories import WorkspaceRepository
 from quant_engine.db.sqlite import initialize_database
 from quant_engine.factors.base import FACTOR_ID_PATTERN
 from quant_engine.factors.registry import FactorRegistry
-from quant_engine.regime.classifier import MarketRegime, refresh_market_regime
+from quant_engine.regime.classifier import (
+    MarketRegime,
+    refresh_market_regime,
+)
 from quant_engine.strategy.router import StrategyRouter
 from quant_engine.strategy.schema import (
     BUILTIN_STRATEGIES,
@@ -38,7 +44,7 @@ from quant_engine.strategy.schema import (
     parse_strategy,
 )
 
-_DEFAULT_STRATEGY = "a_share_regime_v1"
+_DEFAULT_STRATEGY = "a_share_mf_core_v1"
 _Command = Callable[
     [argparse.Namespace, WorkspaceConfig, WorkspaceRepository],
     tuple[int, dict[str, object]],
@@ -232,7 +238,9 @@ def _backtest(
         start, end = start or first, end or last
     settings = PortfolioSettings(
         initial_cash=args.initial_cash,
-        rebalance_period_days=args.rebalance_period_days,
+        rebalance_period_days=rebalance_interval(
+            strategy.id, args.rebalance_period_days
+        ),
         rebalance_on_regime_change=not args.no_regime_rebalance,
         delist_haircut=args.delist_haircut,
         lot_size_100=args.lot_size_100,
@@ -273,6 +281,65 @@ def _backtest(
     }
 
 
+def _sync_financials(
+    args: argparse.Namespace,
+    config: WorkspaceConfig,
+    repository: WorkspaceRepository,
+) -> tuple[int, dict[str, object]]:
+    result = sync_akshare_financials(
+        ParquetStore(config.data_dir),
+        start=args.start,
+        end=args.end,
+        yjbb_csv=args.yjbb_csv,
+        workers=args.workers,
+    )
+    return 0, result
+
+
+def _sync_industry(
+    args: argparse.Namespace,
+    config: WorkspaceConfig,
+    repository: WorkspaceRepository,
+) -> tuple[int, dict[str, object]]:
+    result = sync_industry_history(
+        config,
+        provider=args.provider,
+        start=args.start,
+        end=args.end,
+        cadence=args.cadence,
+        source_dir=args.source_dir,
+    )
+    return 0, result
+
+
+def _industry_diagnostics(
+    args: argparse.Namespace,
+    config: WorkspaceConfig,
+    repository: WorkspaceRepository,
+) -> tuple[int, dict[str, object]]:
+    if args.start > args.end:
+        raise ValueError("End date precedes start date")
+    with ParquetStore(config.data_dir).read_snapshot() as read:
+        generation = read.directory.name if read.immutable else "flat"
+        calendar = read("trade_calendar")
+        stocks = read("stock_basic")
+        history = read("industry_history")
+        snapshots = read("industry_snapshots")
+        bars = read.scan("daily_bars", end=args.end).collect()
+    diagnostics = diagnose_industry_coverage(
+        bars,
+        stocks,
+        calendar,
+        history,
+        snapshots,
+        start=args.start,
+        end=args.end,
+        classification=args.classification,
+        allow_missing_delisting=args.allow_missing_delisting,
+    )
+    return 0, {"market_generation": generation, **diagnostics.summary()}
+
+
 def _strategy_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--strategy",
@@ -301,6 +368,49 @@ def _parser() -> argparse.ArgumentParser:
         prog="quant-engine", description="TideSeeker local research engine"
     )
     commands = parser.add_subparsers(dest="command", required=True)
+    sync_fin = commands.add_parser(
+        "sync-financials",
+        help="synchronize quasi-PIT quarterly financials from AKShare EastMoney",
+    )
+    sync_fin.add_argument("--provider", choices=("akshare",), default="akshare")
+    sync_fin.add_argument("--start", type=_day, required=True)
+    sync_fin.add_argument("--end", type=_day, required=True)
+    sync_fin.add_argument(
+        "--yjbb-csv",
+        type=Path,
+        help="optional pre-fetched AKShare stock_yjbb_em CSV",
+    )
+    sync_fin.add_argument("--workers", type=int, default=1)
+    sync_fin.set_defaults(handler=_sync_financials)
+    sync_ind = commands.add_parser(
+        "sync-industry",
+        help="synchronize point-in-time historical industry snapshots",
+    )
+    sync_ind.add_argument(
+        "--provider", choices=("baostock", "local_parquet"), default="baostock"
+    )
+    sync_ind.add_argument("--start", type=_day)
+    sync_ind.add_argument("--end", type=_day)
+    sync_ind.add_argument(
+        "--cadence",
+        choices=("snapshot", "monthly", "quarterly", "weekly"),
+        default="snapshot",
+    )
+    sync_ind.add_argument("--source-dir", type=Path)
+    sync_ind.set_defaults(handler=_sync_industry)
+    ind_diag = commands.add_parser(
+        "industry-diagnostics",
+        help="audit historical industry coverage and formal backtest eligibility",
+    )
+    ind_diag.add_argument("--start", type=_day, required=True)
+    ind_diag.add_argument("--end", type=_day, required=True)
+    ind_diag.add_argument("--classification")
+    ind_diag.add_argument(
+        "--allow-missing-delisting",
+        action="store_true",
+        help="acknowledge that daily delisting-period flags are unavailable",
+    )
+    ind_diag.set_defaults(handler=_industry_diagnostics)
     sync = commands.add_parser(
         "sync", help="synchronize daily market and financial data"
     )
@@ -340,7 +450,9 @@ def _parser() -> argparse.ArgumentParser:
     defaults = PortfolioSettings()
     backtest.add_argument("--initial-cash", type=float, default=defaults.initial_cash)
     backtest.add_argument(
-        "--rebalance-period-days", type=int, default=defaults.rebalance_period_days
+        "--rebalance-period-days",
+        type=int,
+        help="Default: 20 for multi-factor built-ins, else 5",
     )
     backtest.add_argument("--no-regime-rebalance", action="store_true")
     backtest.add_argument(

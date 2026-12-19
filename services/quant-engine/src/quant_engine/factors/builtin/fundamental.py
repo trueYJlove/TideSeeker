@@ -34,4 +34,19 @@ def factors() -> tuple[BaseFactor, ...]:
             FactorMeta("profit_yoy", 1, "desc", True),
             (cumulative - prior) / (prior.abs() + EPSILON),
         ),
+        BaseFactor(
+            FactorMeta("roe_ann", 1, "desc", True),
+            pl.when(pl.col("roe_ann").is_finite())
+            .then(pl.col("roe_ann"))
+            .when(equity > 0)
+            .then((profit / equity) * 100.0),
+        ),
+        BaseFactor(
+            FactorMeta("ocf_to_bv", 1, "desc", True),
+            pl.col("ocf_to_bv"),
+        ),
+        BaseFactor(
+            FactorMeta("ocf_to_eps", 1, "desc", True),
+            pl.col("ocf_to_eps"),
+        ),
     )

@@ -122,7 +122,20 @@ def test_upgrade_and_deletion_keep_publication_not_attempt_metadata(
         assert client.get(_COVERAGE).json() == refreshed
     assert (config.data_dir / "CURRENT").read_bytes() == publication
     assert_frame_equal(store.read("daily_bars"), daily_bars)
-    assert_frame_equal(store.read("financial_pit"), financial_pit)
+    assert_frame_equal(
+        store.read("financial_pit"),
+        financial_pit.with_columns(
+            pl.lit(None, dtype=pl.Float64).alias(col)
+            for col in (
+                "roe_ann",
+                "ocf_to_bv",
+                "ocf_to_eps",
+                "revenue_yoy",
+                "profit_yoy_reported",
+                "gross_margin",
+            )
+        ),
+    )
 
 
 class _InterruptedProvider(BaseDataProvider):

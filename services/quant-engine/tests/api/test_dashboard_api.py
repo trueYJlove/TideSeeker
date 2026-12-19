@@ -1,4 +1,4 @@
-import json
+﻿import json
 from datetime import date
 from pathlib import Path
 from threading import Event
@@ -219,16 +219,37 @@ def test_dashboard_s1_endpoints_and_strict_errors(
         no_regime = client.post(
             "/api/v1/screening/run",
             headers=headers,
-            json={"strategy_id": "a_share_regime_v1", "trade_date": "2025-06-05"},
+            json={"strategy_id": "a_share_mf_core_v1", "trade_date": "2025-06-05"},
         )
         assert no_regime.status_code == 200
         assert no_regime.json()["status"] == "no_regime"
         assert no_regime.json()["snapshot_id"] is None
+        cash_strategy = {
+            "id": "cash_only_probe",
+            "version": "1",
+            "universe_filters": [],
+            "routes": dict.fromkeys(
+                ("BULL_LARGE", "BULL_SMALL", "OSC_LARGE", "OSC_SMALL", "BEAR_RISK_OFF"),
+                "cash_only",
+            ),
+            "sub_strategies": {"cash_only": {"top_k": 0, "factors": []}},
+        }
+        import yaml
+
+        created_cash = client.post(
+            "/api/v1/strategies",
+            headers=headers,
+            json={
+                "id": "cash_only_probe",
+                "yaml_content": yaml.safe_dump(cash_strategy),
+            },
+        )
+        assert created_cash.status_code == 201
         cash_only = client.post(
             "/api/v1/screening/run",
             headers=headers,
             json={
-                "strategy_id": "a_share_regime_v1",
+                "strategy_id": "cash_only_probe",
                 "trade_date": "2025-06-05",
                 "manual_override": "BEAR_RISK_OFF",
             },

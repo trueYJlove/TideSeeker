@@ -1,4 +1,4 @@
-"""Regression tests for Batch 2 scorer, job/config safety, and pure-price strategy."""
+﻿"""Regression tests for Batch 2 scorer, job/config safety, and pure-price strategy."""
 
 from datetime import date
 from pathlib import Path
@@ -107,11 +107,24 @@ def test_update_job_only_active_does_not_overwrite_terminal_status(
     assert job["stage"] == "CANCELLED"
 
 
-def test_builtin_price_volume_strategy_loads_without_fundamental_factors() -> None:
+def test_builtin_mf_core_strategy_loads_with_expected_factors() -> None:
     registry = FactorRegistry()
-    strategy_path = _ROOT / "strategies/builtin/a_share_price_volume_v1.yaml"
+    strategy_path = _ROOT / "strategies/builtin/a_share_mf_core_v1.yaml"
     config = load_strategy(strategy_path, registry)
-    assert config.id == "a_share_price_volume_v1"
+    assert config.id == "a_share_mf_core_v1"
     for branch in config.sub_strategies.values():
-        for spec in branch.factors:
-            assert not registry.metadata(spec.id).requires_fundamental
+        assert [spec.id for spec in branch.factors] == [
+            "implied_circ_mv_20d",
+            "turnover_20d",
+            "ep_ttm",
+        ]
+        assert branch.top_k == 10
+        assert branch.sell_rank_buffer == 40
+        assert {
+            spec.id: registry.metadata(spec.id).requires_fundamental
+            for spec in branch.factors
+        } == {
+            "implied_circ_mv_20d": False,
+            "turnover_20d": False,
+            "ep_ttm": True,
+        }

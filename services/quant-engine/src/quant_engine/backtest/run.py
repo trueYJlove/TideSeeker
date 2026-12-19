@@ -2,6 +2,7 @@
 
 import json
 import threading
+from bisect import bisect_right
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import date
@@ -17,6 +18,7 @@ from quant_engine.backtest.portfolio import (
     FactorCoverageSummary,
     PortfolioResult,
     PortfolioSettings,
+    rebalance_interval,
     simulate_portfolio,
 )
 from quant_engine.backtest.quantile import quantile_statistics
@@ -130,10 +132,22 @@ def _rank_signals(
 ) -> tuple[pl.DataFrame, pl.DataFrame, FactorCoverageSummary]:
     routes = pl.DataFrame(
         [
-            (state, branch, strategy.sub_strategies[branch].top_k)
+            (
+                state,
+                branch,
+                strategy.sub_strategies[branch].top_k,
+                strategy.sub_strategies[branch].sell_rank_buffer
+                if strategy.sub_strategies[branch].sell_rank_buffer is not None
+                else strategy.sub_strategies[branch].top_k,
+            )
             for state, branch in strategy.routes.items()
         ],
-        schema={"confirmed_regime": pl.String, "_branch": pl.String, "top_k": pl.Int32},
+        schema={
+            "confirmed_regime": pl.String,
+            "_branch": pl.String,
+            "top_k": pl.Int32,
+            "sell_rank_buffer": pl.Int32,
+        },
         orient="row",
     )
     plans = regimes.select("trade_date", "confirmed_regime").join(
@@ -158,8 +172,15 @@ def _rank_signals(
     ids = list(
         dict.fromkeys(factor.id for branch in branches for factor in branch.factors)
     )
+    needs_med_amount_20d = any(
+        rule.field == "med_amount_20d" for rule in strategy.universe_filters
+    )
     scored = registry.compute(
-        daily, ids, financial=financial, valuation=valuation
+        daily,
+        ids,
+        financial=financial,
+        valuation=valuation,
+        include_med_amount_20d=needs_med_amount_20d,
     ).join(
         active.select("trade_date", "_branch"),
         on="trade_date",
@@ -173,7 +194,11 @@ def _rank_signals(
         scored = scored.join(
             stocks.select("ts_code", *fields), on="ts_code", how="left", validate="m:1"
         )
+    # Count only quoted sessions up to each signal, including loaded prehistory.
+    quote_days = sorted(daily["trade_date"].unique().to_list())
     factor_coverages: dict[str, list[float]] = {}
+    warmup_lows: dict[str, int] = {}
+    no_universe: dict[str, int] = {}
     for name in sorted(active_names):
         branch = strategy.sub_strategies[name]
         count_columns = {
@@ -220,6 +245,8 @@ def _rank_signals(
                 for factor in branch.factors
             ),
         )
+        days = coverage_panel["trade_date"].to_list()
+        eligible = coverage_panel["_eligible_count"].to_list()
         for factor in branch.factors:
             ratio = coverage_panel.select(
                 pl.when(pl.col("_eligible_count") > 0)
@@ -233,6 +260,12 @@ def _rank_signals(
             factor_coverages.setdefault(factor.id, []).extend(
                 float(value) for value in ratio
             )
+            window = registry.metadata(factor.id).lookback_days
+            warmup_lows[factor.id] = warmup_lows.get(factor.id, 0) + sum(
+                count > 0 and value < 0.10 and bisect_right(quote_days, day) < window
+                for day, count, value in zip(days, eligible, ratio, strict=True)
+            )
+            no_universe[factor.id] = no_universe.get(factor.id, 0) + eligible.count(0)
         del branch_panel, daily_coverage, active_days, coverage_panel
     scorer = CrossSectionalScorer(registry)
     ranked = [
@@ -254,6 +287,10 @@ def _rank_signals(
             "average": sum(values) / len(values) if values else None,
             "minimum": min(values) if values else None,
             "sample_days": len(values),
+            "low_days": sum(value < 0.10 for value in values),
+            "warmup_low_days": warmup_lows.get(factor_id, 0),
+            "empty_universe_days": no_universe.get(factor_id, 0),
+            "lookback_days": registry.metadata(factor_id).lookback_days,
         }
     return pl.concat(ranked), plans.drop("_branch"), factor_coverage_summary
 
@@ -371,7 +408,9 @@ def run_backtest(
     _check_cancel(cancel_event)
     if progress_callback is not None:
         progress_callback(2.0, "WARMUP", "Loading warmed market snapshot")
-    settings = settings or PortfolioSettings()
+    settings = settings or PortfolioSettings(
+        rebalance_period_days=rebalance_interval(strategy.id)
+    )
     strategy.check_registry(registry)
     metadata = [
         registry.metadata(weight.id)
@@ -379,6 +418,8 @@ def run_backtest(
         for weight in branch.factors
     ]
     window = max((item.lookback_days for item in metadata), default=0)
+    if any(rule.field == "med_amount_20d" for rule in strategy.universe_filters):
+        window = max(window, 20)
     begins = warmup_start(start, window)
     needs_pit = any(item.requires_fundamental for item in metadata)
     store = ParquetStore(config.data_dir)

@@ -17,7 +17,12 @@ _BAO_APIS = {
     "query_adjust_factor",
     "query_profit_data",
 }
-_AK_APIS = {"index_hist_csindex", "calendar_trade_date_hist_sina"}
+_AK_APIS = {
+    "index_hist_csindex",
+    "calendar_trade_date_hist_sina",
+    "stock_yjbb_em",
+    "stock_yysj_em",
+}
 
 
 class BaoSession:

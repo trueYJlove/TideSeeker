@@ -1,0 +1,29 @@
+id: a_share_mf_quality_v1
+version: "1"
+
+# Mainboard all-weather 5-factor quality core (core3 + annualized ROE + OCF/BV).
+# Lower turnover (~9x/yr) with quasi-PIT financial quality confirmation.
+universe_filters:
+  - {field: is_suspended, op: eq, value: false}
+  - {field: is_st, op: eq, value: false}
+  - {field: board, op: eq, value: MAIN}
+  - {field: exchange, op: in, value: [SH, SZ]}
+  - {field: med_amount_20d, op: gte, value: 30000000}
+
+routes:
+  BULL_LARGE: quality_all_weather
+  BULL_SMALL: quality_all_weather
+  OSC_LARGE: quality_all_weather
+  OSC_SMALL: quality_all_weather
+  BEAR_RISK_OFF: quality_all_weather
+
+sub_strategies:
+  quality_all_weather:
+    top_k: 10
+    sell_rank_buffer: 40
+    factors:
+      - {id: implied_circ_mv_20d, direction: asc, weight: 0.20}
+      - {id: turnover_20d, direction: asc, weight: 0.20}
+      - {id: ep_ttm, direction: desc, weight: 0.20}
+      - {id: roe_ann, direction: desc, weight: 0.20}
+      - {id: ocf_to_bv, direction: desc, weight: 0.20}

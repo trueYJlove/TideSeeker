@@ -16,6 +16,17 @@ def factors() -> tuple[BaseFactor, ...]:
         .then(amount)
         .otherwise(0.0)
     )
+    implied_mv = (
+        pl.when(pl.col("circ_mv").is_finite() & (pl.col("circ_mv") > 0))
+        .then(pl.col("circ_mv"))
+        .when(
+            amount.is_finite()
+            & (amount > 0)
+            & pl.col("turnover_rate").is_finite()
+            & (pl.col("turnover_rate") > 0.01)
+        )
+        .then(amount / (pl.col("turnover_rate") / 100.0))
+    )
     return (
         BaseFactor(
             FactorMeta("vol_ratio_5_20", 20, None),
@@ -30,5 +41,9 @@ def factors() -> tuple[BaseFactor, ...]:
             (up_amount.rolling_sum(20) / (amount.rolling_sum(20) + EPSILON)).over(
                 ASSET
             ),
+        ),
+        BaseFactor(
+            FactorMeta("implied_circ_mv_20d", 20, "asc"),
+            implied_mv.rolling_median(20).over(ASSET),
         ),
     )

@@ -27,6 +27,7 @@ from quant_engine.data.base import (
     number,
     required_date,
 )
+from quant_engine.data.industry_history import build_baostock_industry_snapshot
 from quant_engine.data.market_repair import (
     MarketCorrection,
     repair_adjustments,
@@ -102,6 +103,7 @@ class BaoStockProvider(BaseDataProvider):
         self.factor_context = FactorContext()
         self.market_corrections: dict[str, tuple[MarketCorrection, ...]] = {}
         self._reference: list[Row] | None = None
+        self._industry_rows: list[Row] = []
 
     @property
     def retry_count(self) -> int:
@@ -112,6 +114,7 @@ class BaoStockProvider(BaseDataProvider):
 
     def calendar(self, window: DateRange) -> tuple[date, ...]:
         self._reference = None
+        self._industry_rows = []
         rows = self._query(
             "query_trade_dates",
             start_date=window.history_start.isoformat(),
@@ -129,10 +132,9 @@ class BaoStockProvider(BaseDataProvider):
 
     def _stocks(self) -> list[Row]:
         if self._reference is None:
-            industries = {
-                str(row["code"]): row["industry"]
-                for row in self._query("query_stock_industry")
-            }
+            raw_industries = self._query("query_stock_industry")
+            self._industry_rows = raw_industries
+            industries = {str(row["code"]): row["industry"] for row in raw_industries}
             self._reference = [
                 stock_row(
                     str(row["code"]),
@@ -147,6 +149,28 @@ class BaoStockProvider(BaseDataProvider):
                 and is_a_share_code(str(row["code"]))
             ]
         return self._reference
+
+    def probe_industry_update_date(
+        self, query_date: date | None = None, *, anchor_code: str = "sh.600000"
+    ) -> date | None:
+        """Probe updateDate for a target date via a single anchor stock."""
+        params: dict[str, str] = {"code": anchor_code}
+        if query_date is not None:
+            params["date"] = query_date.isoformat()
+        rows = self._query("query_stock_industry", **params)
+        if not rows:
+            return None
+        return as_date(rows[0].get("updateDate"))
+
+    def fetch_industry_snapshot(
+        self, query_date: date | None = None
+    ) -> tuple[list[Row], list[Row]]:
+        """Fetch one full-market industry snapshot and build PIT + receipt rows."""
+        params: dict[str, str] = {}
+        if query_date is not None:
+            params["date"] = query_date.isoformat()
+        raw_rows = self._query("query_stock_industry", **params)
+        return build_baostock_industry_snapshot(raw_rows)
 
     def partitions(
         self, window: DateRange, calendar: tuple[date, ...]
@@ -187,9 +211,7 @@ class BaoStockProvider(BaseDataProvider):
         for row in actions:
             factor_value = number(row.get("backAdjustFactor"))
             if factor_value is None or factor_value <= 0:
-                raise ProviderError(
-                    f"Invalid BaoStock backAdjustFactor for {symbol}"
-                )
+                raise ProviderError(f"Invalid BaoStock backAdjustFactor for {symbol}")
             factors.append((required_date(row["dividOperateDate"]), factor_value))
         factors.sort(key=lambda item: item[0])
         dates = [day for day, _ in factors]
@@ -313,7 +335,15 @@ class BaoStockProvider(BaseDataProvider):
 
     def fetch(self, partition: Partition, window: DateRange) -> Batch:
         if partition.scope == "reference":
-            return {"stock_basic": self._stocks()}
+            batch: Batch = {"stock_basic": self._stocks()}
+            if self._industry_rows:
+                history_rows, snapshot_rows = build_baostock_industry_snapshot(
+                    self._industry_rows
+                )
+                if history_rows:
+                    batch["industry_history"] = history_rows
+                    batch["industry_snapshots"] = snapshot_rows
+            return batch
         symbol = partition.key
         digits, market = symbol.split(".")
         code = f"{'sh' if market == 'CSI' else market.lower()}.{digits}"

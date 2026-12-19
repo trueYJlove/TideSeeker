@@ -1,4 +1,4 @@
-import json
+﻿import json
 from datetime import date, timedelta
 from pathlib import Path
 from threading import Event
@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from quant_engine.api.jobs import ProgressCallback
+from quant_engine.api.routes.backtest import _diagnostics
 from quant_engine.backtest.run import BacktestCancelled, run_backtest
 from quant_engine.config import WorkspaceConfig, initialize_workspace
 from quant_engine.data.store import ParquetStore
@@ -18,6 +19,32 @@ from quant_engine.db.sqlite import initialize_database
 from quant_engine.factors.registry import FactorRegistry
 from quant_engine.local_api import create_app
 from quant_engine.strategy.schema import load_strategy
+
+
+def test_distinguishes_warmup_missing_and_intermittent_coverage() -> None:
+    sample = {"sample_days": 30, "minimum": 0, "empty_universe_days": 0}
+    cold = {**sample, "average": 0.8, "warmup_low_days": 6, "lookback_days": 60}
+    warnings = _diagnostics({
+        "pit_mode": None,
+        "factor_coverage_summary": {
+            "dist_high_60d": {**cold, "low_days": 6},
+            "trend_r2_slope_60d": {**cold, "low_days": 7},
+            "roe_ttm": {**sample, "average": 0},
+            "roe_ann": {**sample, "average": 0},
+            "profit_yoy": {"sample_days": 0, "minimum": None},
+            "ret_5d": {**sample, "empty_universe_days": 30, "average": 0},
+        },
+    })
+    assert [(w["code"], w["severity"]) for w in warnings] == [
+        ("EMPTY_FACTOR_UNIVERSE", "warning"),
+        ("FACTOR_UNAVAILABLE", "warning"),
+        ("FACTOR_UNAVAILABLE", "warning"),
+        ("LOW_FACTOR_COVERAGE", "warning"),
+        ("FACTOR_WARMUP", "info"),
+    ]
+    assert "核心三因子 V1" in warnings[1]["message"]
+    assert "核心三因子 V1" in warnings[2]["message"]
+    assert "7/30" in warnings[3]["message"]
 
 
 def _artifact(directory: Path, *, start: date, count: int = 6) -> None:
@@ -67,7 +94,7 @@ def _artifact(directory: Path, *, start: date, count: int = 6) -> None:
     (directory / "audit_summary.json").write_text(
         json.dumps(
             {
-                "strategy": "a_share_regime_v1",
+                "strategy": "a_share_mf_core_v1",
                 "strategy_version": "1",
                 "strategy_hash": "test-hash",
                 "start_date": dates[0].isoformat(),
@@ -126,7 +153,7 @@ def test_backtest_endpoints_and_async_completion(
         Path(__file__).resolve().parents[4]
         / "strategies"
         / "builtin"
-        / "a_share_regime_v1.yaml",
+        / "a_share_mf_core_v1.yaml",
         registry,
     )
     cancellation = Event()
@@ -161,7 +188,7 @@ def test_backtest_endpoints_and_async_completion(
         strategies = client.get("/api/v1/strategies", headers=headers)
         assert strategies.status_code == 200
         assert any(
-            item["id"] == "a_share_regime_v1" for item in strategies.json()["items"]
+            item["id"] == "a_share_mf_core_v1" for item in strategies.json()["items"]
         )
         unknown_strategy = client.post(
             "/api/v1/backtests",
@@ -175,6 +202,12 @@ def test_backtest_endpoints_and_async_completion(
 
         detail = client.get(f"/api/v1/backtests/{run_id}", headers=headers)
         assert detail.status_code == 200
+        assert detail.json()["audit"]["entry_regime_attribution"] == {
+            "OSC_LARGE": {"open": 1, "closed": 0, "realized_pnl": 0.0}
+        }
+        assert "entry_regime_attribution" not in json.loads(
+            (directory / "audit_summary.json").read_text(encoding="utf-8")
+        )
         assert detail.json()["kpis"]["max_drawdown"] == pytest.approx(0.8 / 1.1 - 1.0)
         assert {item["code"] for item in detail.json()["diagnostic_warnings"]} == {
             "LOW_FACTOR_COVERAGE",
@@ -184,7 +217,7 @@ def test_backtest_endpoints_and_async_completion(
         repository.save_backtest(
             missing_id,
             config.root / "backtest_artifacts" / missing_id,
-            {"strategy_hash": "hash", "strategy": "a_share_regime_v1"},
+            {"strategy_hash": "hash", "strategy": "a_share_mf_core_v1"},
         )
         missing = client.get(f"/api/v1/backtests/{missing_id}", headers=headers)
         assert missing.status_code == 404
@@ -253,7 +286,7 @@ def test_backtest_endpoints_and_async_completion(
             "/api/v1/backtests",
             headers=headers,
             json={
-                "strategy_id": "a_share_regime_v1",
+                "strategy_id": "a_share_mf_core_v1",
                 "start": start.isoformat(),
                 "end": (start + timedelta(days=5)).isoformat(),
                 "groups": 5,
@@ -276,7 +309,7 @@ def test_backtest_endpoints_and_async_completion(
             "/api/v1/backtests",
             headers=headers,
             json={
-                "strategy_id": "a_share_regime_v1",
+                "strategy_id": "a_share_mf_core_v1",
                 "start": start.isoformat(),
                 "end": (start + timedelta(days=5)).isoformat(),
             },
@@ -319,8 +352,8 @@ def test_backtest_list_preserves_run_version_after_strategy_edits(
         base_url="http://127.0.0.1:8766",
         headers={"X-Session-Token": "version-test"},
     ) as client:
-        current = client.get("/api/v1/strategies/a_share_regime_v1").json()
-        content = current["yaml_content"].replace("a_share_regime_v1", "custom")
+        current = client.get("/api/v1/strategies/a_share_mf_core_v1").json()
+        content = current["yaml_content"].replace("a_share_mf_core_v1", "custom")
         content = content.replace('version: "1"', 'version: "2"')
         create = client.post(
             "/api/v1/strategies", json={"id": "custom", "yaml_content": content}
@@ -386,7 +419,7 @@ def test_invalid_financial_dates_block_only_visible_reports_and_explain_failure(
         base_url="http://127.0.0.1:8766",
         headers={"X-Session-Token": "pit-test"},
     ) as client:
-        strategy = {"strategy_id": "a_share_regime_v1"}
+        strategy = {"strategy_id": "a_share_mf_core_v1"}
         for end, expected in (("2025-06-04", "SUCCEEDED"), ("2025-06-05", "FAILED")):
             submitted = client.post(
                 "/api/v1/backtests",
@@ -440,7 +473,7 @@ def test_requested_period_distinguishes_absent_bars_from_no_trades(
             response = client.post(
                 "/api/v1/backtests",
                 json={
-                    "strategy_id": "a_share_regime_v1",
+                    "strategy_id": "a_share_mf_core_v1",
                     "start": date(2025, 6, start).isoformat(),
                     "end": date(2025, 6, end).isoformat(),
                 },
