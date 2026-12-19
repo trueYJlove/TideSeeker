@@ -35,8 +35,16 @@ uv run pytest tests/data -q
 uv run pytest tests/unit/test_regime.py -q
 uv run pytest tests/unit/test_factors.py tests/pit/ -q
 uv run pytest tests/backtest/ -q
+uv run pytest tests/api/ -q
 uv run pytest tests/unit/test_engine_lifecycle.py tests/unit/test_cli.py -q
+uv run pytest ../../tools/windows_beta/test_bundle.py -q
 uv run pytest -q
 uv run ruff check .
 uv run mypy src tests
+```
+
+涉及桌面端改动时，在仓库根目录同时运行：
+
+```bash
+pnpm --filter @tideseeker/desktop run verify
 ```

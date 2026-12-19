@@ -1,5 +1,6 @@
 """Workspace operations are authenticated; paths come from main-process pickers."""
 
+import logging
 import sqlite3
 from asyncio import to_thread
 from collections.abc import Callable
@@ -34,15 +35,21 @@ _T = TypeVar("_T")
 
 async def _perform(action: Callable[[], _T]) -> _T:
     # Neither filesystem paths nor parser/DB errors belong in the public envelope.
+    logger = logging.getLogger("quant_engine.workspace")
     try:
         return await to_thread(action)
     except GenerationBusyError as exc:
+        logger.warning("Workspace operation busy (%s)", type(exc).__name__)
         raise ApiError(
             409, "CONFLICT", "工作区正在使用，请等待任务结束后重试。"
         ) from exc
     except FileExistsError as exc:
+        logger.warning("Workspace operation target exists (%s)", type(exc).__name__)
         raise ApiError(409, "CONFLICT", "目标已存在，请另选名称。") from exc
     except (OSError, sqlite3.OperationalError) as exc:
+        logger.warning(
+            "Workspace operation I/O or lock failure (%s)", type(exc).__name__
+        )
         raise ApiError(
             409, "CONFLICT", "无法读写，请检查目录、权限和剩余空间。"
         ) from exc
@@ -55,6 +62,7 @@ async def _perform(action: Callable[[], _T]) -> _T:
         sqlite3.DatabaseError,
         pl.exceptions.PolarsError,
     ) as exc:
+        logger.warning("Workspace operation rejected (%s)", type(exc).__name__)
         raise ApiError(
             409, "CONFLICT", "数据不完整、版本不兼容或预览已变化，请检查后重试。"
         ) from exc

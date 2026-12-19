@@ -306,6 +306,20 @@ class SnapshotReader:
     ) -> pl.DataFrame:
         """Read at most count traded observations per symbol, strictly before day."""
         remaining = dict.fromkeys(codes, count)
+        listed_by_code: dict[str, date] = {}
+        if remaining and count > 0:
+            stock_frame = (
+                self.scan("stock_basic")
+                .select("ts_code", "list_date")
+                .filter(pl.col("list_date").is_not_null())
+                .collect()
+            )
+            if not stock_frame.is_empty():
+                listed_by_code = {
+                    str(code): listed
+                    for code, listed in stock_frame.iter_rows()
+                    if isinstance(listed, date)
+                }
         history: list[pl.DataFrame] = []
         for path in reversed(self._store._files("daily_bars", _TABLES["daily_bars"])):
             if not remaining or count == 0:
@@ -313,6 +327,16 @@ class SnapshotReader:
             year = int(path.parent.name[5:])
             if year > day.year:
                 continue
+            if listed_by_code:
+                year_end = date(year, 12, 31)
+                remaining = {
+                    code: left
+                    for code, left in remaining.items()
+                    if (listed := listed_by_code.get(code)) is None
+                    or listed <= year_end
+                }
+                if not remaining:
+                    break
             previous = (
                 self.scan(
                     "daily_bars",

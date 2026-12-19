@@ -107,17 +107,26 @@ def _bars_from_snapshot(
     frame = read.read_stock_bars(ts_code, start=start, end=end, limit=limit)
     if frame.is_empty():
         return []
-    rows = frame.iter_rows(named=True)
+    bar_rows = list(frame.iter_rows(named=True))
     result: list[dict[str, object]] = []
     valid_factors = [
         float(row["adj_factor"])
-        for row in frame.iter_rows(named=True)
+        for row in bar_rows
         if isinstance(row["adj_factor"], (int, float))
         and math.isfinite(float(row["adj_factor"]))
         and float(row["adj_factor"]) > 0
     ]
     anchor = valid_factors[-1] if valid_factors else None
-    regimes = read("market_regime_daily")
+    dates = [
+        row["trade_date"] for row in bar_rows if isinstance(row["trade_date"], date)
+    ]
+    regimes = (
+        read.scan("market_regime_daily", start=min(dates), end=max(dates))
+        .select("trade_date", "confirmed_regime")
+        .collect()
+        if dates
+        else pl.DataFrame(schema={"trade_date": pl.Date, "confirmed_regime": pl.String})
+    )
     regime_by_day = (
         {
             row["trade_date"]: row["confirmed_regime"]
@@ -126,7 +135,7 @@ def _bars_from_snapshot(
         if not regimes.is_empty()
         else {}
     )
-    for row in rows:
+    for row in bar_rows:
         factor = row["adj_factor"]
         scale = 1.0
         if adjust == "hfq" and isinstance(factor, (int, float)) and factor > 0:
@@ -247,18 +256,24 @@ def _resolve_context_date(
 
 
 def _collect_risk_tags(
-    read: SnapshotReader, ts_code: str, selected_date: date | None
+    read: SnapshotReader,
+    ts_code: str,
+    selected_date: date | None,
+    state_bar: dict[str, object] | None = None,
 ) -> list[dict[str, object]]:
     risk_tags: list[dict[str, object]] = []
     if selected_date is None:
         return risk_tags
-    risk_frame = read("risk_events")
-    if not risk_frame.is_empty():
-        known = risk_frame.filter(
+    known = (
+        read.scan("risk_events")
+        .filter(
             (pl.col("ts_code") == ts_code)
             & pl.col("ann_date").is_not_null()
             & (pl.col("ann_date") <= selected_date)
         )
+        .collect()
+    )
+    if not known.is_empty():
         risk_tags.extend(
             {
                 "code": str(row["event_type"]),
@@ -269,10 +284,15 @@ def _collect_risk_tags(
             }
             for row in known.iter_rows(named=True)
         )
-    at_context_date = _bars_from_snapshot(
-        read, ts_code, selected_date, selected_date, 1, "none"
-    )
-    state_bar = at_context_date[-1] if at_context_date else None
+    if state_bar is None:
+        context_frame = read.read_stock_bars(
+            ts_code, start=selected_date, end=selected_date, limit=1
+        )
+        state_bar = (
+            context_frame.tail(1).to_dicts()[0]
+            if not context_frame.is_empty()
+            else None
+        )
     if state_bar and state_bar["is_st"]:
         risk_tags.append(
             {
@@ -404,7 +424,12 @@ def _attribution(
         selected_date = _resolve_context_date(
             snapshot, trade_date, snapshot_detail, latest_bar
         )
-        risk_tags = _collect_risk_tags(read, ts_code, selected_date)
+        reused_state = (
+            latest_bar
+            if latest_bar is not None and latest_bar.get("trade_date") == selected_date
+            else None
+        )
+        risk_tags = _collect_risk_tags(read, ts_code, selected_date, reused_state)
     snapshot_value = (
         _build_snapshot_attribution(snapshot) if snapshot is not None else None
     )

@@ -744,7 +744,11 @@ export function TodayDashboardPage({
         <p className="text-sm text-muted">确认市场状态，生成候选快照，再逐只查看因子贡献。</p>
       </div>
 
-      {error && <div className="mb-4"><ErrorBanner error={error} onDismiss={() => setScreeningError(null)} /></div>}
+      {error && (
+        <div className="mb-4">
+          <ErrorBanner error={error} {...(screeningError ? { onDismiss: () => setScreeningError(null) } : {})} />
+        </div>
+      )}
       {regimeQuery.isLoading ? (
         <div className="panel-surface mb-5 flex min-h-[190px] items-center justify-center text-sm text-muted">读取最新市场状态…</div>
       ) : regimeQuery.error || !regime ? null : (
@@ -896,9 +900,6 @@ export function TodayDashboardPage({
         </div>
       )}
 
-      {screeningStatus === 'ok' && selectedSnapshotId !== null && snapshotQuery.error && (
-        <div className="mb-5"><ErrorBanner error={snapshotQuery.error instanceof ApiRequestError ? snapshotQuery.error.apiError : null} /></div>
-      )}
       {screeningStatus === 'ok' && selectedSnapshotId === null && (
         <div className="rounded-xl border border-warning/30 bg-warning-soft p-4 text-sm text-ink" role="status">
           引擎返回了有效状态，但没有快照编号，因此不会从扁平响应渲染候选行。

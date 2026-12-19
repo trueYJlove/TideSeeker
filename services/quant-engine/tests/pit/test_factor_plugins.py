@@ -102,3 +102,18 @@ def test_truncation_detects_changed_null_masks_and_rejects_vacuous_checks(
     no_prefix = 'pl.col("adj_close").rolling_mean(95).over("ts_code")'
     with pytest.raises(PluginValidationError, match="no finite values"):
         registry.load_plugin(_plugin(tmp_path, no_prefix, sessions=95))
+
+
+def test_static_and_truncation_guards_block_bypass_patterns(tmp_path: Path) -> None:
+    registry = FactorRegistry()
+    with pytest.raises(PluginValidationError, match="forward, zero or one"):
+        registry.load_plugin(
+            _plugin(tmp_path, 'pl.col("adj_close").fill_null(None, "backward")')
+        )
+    with pytest.raises(PluginValidationError, match="changed historical values"):
+        registry.load_plugin(
+            _plugin(
+                tmp_path,
+                'pl.col("adj_close") / pl.col("adj_close").min().over("ts_code")',
+            )
+        )

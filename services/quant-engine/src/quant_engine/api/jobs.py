@@ -1,10 +1,12 @@
 """Bounded in-process background jobs with cooperative cancellation."""
 
 import logging
+import sqlite3
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from threading import Event, RLock
+from time import sleep
 from typing import Callable, Mapping
 from uuid import uuid4
 
@@ -29,6 +31,17 @@ JobResultHandler = Callable[[Mapping[str, object]], Mapping[str, object]]
 JobCancelHandler = Callable[[Mapping[str, object]], None]
 
 _TERMINAL = {"SUCCEEDED", "FAILED", "CANCELLED"}
+_BUSY_RETRY_DELAYS = (0.05, 0.1, 0.2, 0.4)
+
+
+def _is_sqlite_busy(error: sqlite3.OperationalError) -> bool:
+    code = getattr(error, "sqlite_errorcode", None)
+    text = str(error).lower()
+    return (
+        code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+        or "locked" in text
+        or "busy" in text
+    )
 
 
 def _now() -> str:
@@ -105,31 +118,66 @@ class JobManager:
             control.future = executor.submit(self._execute, control)
             return self._repository.get_job(job_id) or {}
 
-    def _execute(self, control: _Control) -> None:
-        with self._lock:
-            if control.cancel_event.is_set():
-                self._finish(control, "CANCELLED", message="Cancelled before start")
+    def _update_job_resilient(self, job_id: str, **updates: object) -> None:
+        for attempt, delay in enumerate((*_BUSY_RETRY_DELAYS, None)):
+            try:
+                self._repository.update_job(job_id, **updates)  # type: ignore[arg-type]
                 return
-            self._repository.update_job(
-                control.job_id,
-                status="RUNNING",
-                stage="RUNNING",
-                message="Job started",
-                started_at=_now(),
-                only_active=True,
+            except sqlite3.OperationalError as error:
+                if not _is_sqlite_busy(error) or delay is None:
+                    raise
+                logging.getLogger("quant_engine.jobs").warning(
+                    "Retrying SQLite job update %s after lock contention (attempt %d)",
+                    job_id,
+                    attempt + 1,
+                )
+                sleep(delay)
+
+    def _execute(self, control: _Control) -> None:
+        try:
+            with self._lock:
+                if control.cancel_event.is_set():
+                    self._finish(control, "CANCELLED", message="Cancelled before start")
+                    return
+                self._update_job_resilient(
+                    control.job_id,
+                    status="RUNNING",
+                    stage="RUNNING",
+                    message="Job started",
+                    started_at=_now(),
+                    only_active=True,
+                )
+        except Exception:
+            logging.getLogger("quant_engine.jobs").exception(
+                "Failed to transition job %s to RUNNING", control.job_id
             )
+            self._finish(
+                control,
+                "FAILED",
+                message="Job failed",
+                error_message="Job failed; see engine.log",
+            )
+            return
 
         def progress(percent: float, stage: str, message: str) -> None:
             if control.cancel_event.is_set():
                 return
             bounded = min(100.0, max(0.0, float(percent)))
-            self._repository.update_job(
-                control.job_id,
-                progress_pct=bounded,
-                stage=stage,
-                message=message,
-                only_active=True,
-            )
+            try:
+                self._repository.update_job(
+                    control.job_id,
+                    progress_pct=bounded,
+                    stage=stage,
+                    message=message,
+                    only_active=True,
+                )
+            except sqlite3.OperationalError as error:
+                if not _is_sqlite_busy(error):
+                    raise
+                logging.getLogger("quant_engine.jobs").warning(
+                    "Skipping progress update for %s due to database lock",
+                    control.job_id,
+                )
 
         def register_provider(provider: object) -> None:
             with self._lock:
@@ -222,18 +270,26 @@ class JobManager:
         error_message: str | None = None,
     ) -> None:
         with self._lock:
-            self._repository.update_job(
-                control.job_id,
-                status=status,
-                stage=status,
-                message=message,
-                result=result,
-                error_message=error_message,
-                finished_at=_now(),
-                progress_pct=100.0 if status == "SUCCEEDED" else None,
-                only_active=True,
-            )
-            self._controls.pop(control.job_id, None)
+            try:
+                self._update_job_resilient(
+                    control.job_id,
+                    status=status,
+                    stage=status,
+                    message=message,
+                    result=result,
+                    error_message=error_message,
+                    finished_at=_now(),
+                    progress_pct=100.0 if status == "SUCCEEDED" else None,
+                    only_active=True,
+                )
+            except Exception:
+                logging.getLogger("quant_engine.jobs").exception(
+                    "Failed to persist terminal job state for %s (%s)",
+                    control.job_id,
+                    status,
+                )
+            finally:
+                self._controls.pop(control.job_id, None)
 
     def get(self, job_id: str) -> dict[str, object] | None:
         return self._repository.get_job(job_id)

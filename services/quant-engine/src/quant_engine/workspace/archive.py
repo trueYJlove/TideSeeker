@@ -8,7 +8,7 @@ import hashlib
 import os
 import re
 import stat
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO, Literal
@@ -158,42 +158,75 @@ def write_bundle(
         os.fsync(sink.fileno())
 
 
+def _read_manifest(
+    source: BinaryIO, size: int, token: str | None
+) -> tuple[Manifest, str]:
+    require(len(MAGIC) + _TRAILER < size <= MAX_BYTES)
+    require(source.read(len(MAGIC)) == MAGIC)
+    source.seek(-_TRAILER, os.SEEK_END)
+    digest = source.read(32)
+    length = int.from_bytes(source.read(4), "big")
+    require(0 < length <= MAX_HEADER and length + _TRAILER + len(MAGIC) <= size)
+    source.seek(-(_TRAILER + length), os.SEEK_END)
+    raw = source.read(length)
+    require(hashlib.sha256(raw).digest() == digest)
+    require(token is None or token == digest.hex())
+    header = Manifest.model_validate_json(raw)
+    require(
+        header.model_dump_json().encode() == raw
+        and header.database_version == DB_VERSION
+    )
+    require(datetime.fromisoformat(header.created_at).tzinfo is not None)
+    names = {e.path for e in header.files}
+    require(
+        _RECORDS <= names and len({n.casefold() for n in names}) == len(header.files)
+    )
+    require(all(_allowed(e.path, e.size) for e in header.files))
+    require(sum(e.size for e in header.files) == size - length - _TRAILER - len(MAGIC))
+    source.seek(len(MAGIC))
+    return header, digest.hex()
+
+
 def read_bundle(
     bundle: Path, stage: Path, token: str | None
 ) -> tuple[Manifest, str, int]:
     before = regular(bundle)
     size = before.st_size
-    require(len(MAGIC) + _TRAILER < size <= MAX_BYTES)
     with bundle.open("rb") as source:
         require(os.path.samestat(before, os.fstat(source.fileno())))
-        require(source.read(len(MAGIC)) == MAGIC)
-        source.seek(-_TRAILER, os.SEEK_END)
-        digest = source.read(32)
-        length = int.from_bytes(source.read(4), "big")
-        require(0 < length <= MAX_HEADER and length + _TRAILER + len(MAGIC) <= size)
-        source.seek(-(_TRAILER + length), os.SEEK_END)
-        raw = source.read(length)
-        require(hashlib.sha256(raw).digest() == digest)
-        require(token is None or token == digest.hex())
-        header = Manifest.model_validate_json(raw)
-        require(
-            header.model_dump_json().encode() == raw
-            and header.database_version == DB_VERSION
-        )
-        require(datetime.fromisoformat(header.created_at).tzinfo is not None)
-        names = {e.path for e in header.files}
-        require(
-            _RECORDS <= names
-            and len({n.casefold() for n in names}) == len(header.files)
-        )
-        require(all(_allowed(e.path, e.size) for e in header.files))
-        require(
-            sum(e.size for e in header.files) == size - length - _TRAILER - len(MAGIC)
-        )
-        source.seek(len(MAGIC))
+        header, digest = _read_manifest(source, size, token)
         for entry in header.files:
             target = stage / entry.path
             target.parent.mkdir(parents=True, exist_ok=True)
             with target.open("xb") as output:
                 require(_copy(source, output, entry.size) == entry.sha256)
-    return header, digest.hex(), size
+    return header, digest, size
+
+
+def inspect_bundle(
+    bundle: Path,
+    stage: Path,
+    token: str | None,
+    on_parquet: Callable[[Entry, Path], None],
+) -> tuple[Manifest, str, int]:
+    """Validate every stream without keeping extracted Parquet files on disk."""
+    before = regular(bundle)
+    size = before.st_size
+    temp_parquet = stage / ".inspect.parquet"
+    with bundle.open("rb") as source:
+        require(os.path.samestat(before, os.fstat(source.fileno())))
+        header, digest = _read_manifest(source, size, token)
+        for entry in header.files:
+            if entry.path.endswith(".parquet"):
+                try:
+                    with temp_parquet.open("xb") as output:
+                        require(_copy(source, output, entry.size) == entry.sha256)
+                    on_parquet(entry, temp_parquet)
+                finally:
+                    temp_parquet.unlink(missing_ok=True)
+            else:
+                target = stage / entry.path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with target.open("xb") as output:
+                    require(_copy(source, output, entry.size) == entry.sha256)
+    return header, digest, size

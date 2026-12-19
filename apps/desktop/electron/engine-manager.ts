@@ -115,6 +115,7 @@ export class EngineManager extends EventEmitter {
       this.attachChild(child, owner);
       this.startupTimer = setTimeout(() => {
         if (this.child !== child || this.lifecycle.status !== 'STARTING') return;
+        this.child = null;
         this.connection = null;
         this.setLifecycle({
           status: 'FAILED',
@@ -304,6 +305,7 @@ export class EngineManager extends EventEmitter {
 
   private failHandshake(child: ChildProcessWithoutNullStreams): void {
     if (this.child !== child) return;
+    this.child = null;
     this.connection = null;
     this.clearStartupTimer();
     this.setLifecycle({ status: 'FAILED', message: '引擎返回了无效的就绪信息。请查看工作区日志。' });

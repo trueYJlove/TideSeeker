@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -95,6 +96,57 @@ def _portable(frame: pl.DataFrame) -> Iterator[Row]:
 
 def _merge(old: pl.DataFrame, new: pl.DataFrame, keys: list[str]) -> pl.DataFrame:
     return pl.concat([old, new]).unique(subset=keys, keep="last")
+
+
+def _load_daily_context(
+    read: SnapshotReader,
+    calendar: tuple[date, ...],
+    window: DateRange,
+    stocks: pl.DataFrame,
+) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """Load only the affected years, ST warmup sessions, and suspended anchors."""
+    year_start = date(window.start.year, 1, 1)
+    year_end = date(window.end.year, 12, 31)
+    begin = bisect_left(calendar, window.start)
+    warmup_day = (
+        calendar[max(0, begin - 59)] if calendar and begin > 0 else window.start
+    )
+    scan_start = min(year_start, warmup_day)
+    recent = read.scan("daily_bars", start=scan_start, end=year_end).collect()
+    yearly_prior = recent.filter(pl.col("trade_date").is_between(year_start, year_end))
+    rule_history = recent.filter(pl.col("trade_date") <= window.end)
+
+    listed_codes = (
+        set(
+            stocks.filter(
+                pl.col("list_date").is_not_null()
+                & (pl.col("list_date") < window.start)
+            )["ts_code"].to_list()
+        )
+        if not stocks.is_empty() and "list_date" in stocks.columns
+        else set()
+    )
+    if listed_codes:
+        already_active = (
+            set(
+                rule_history.filter(
+                    (pl.col("trade_date") < window.start)
+                    & ~pl.col("is_suspended")
+                    & (pl.col("volume") > 0)
+                )["ts_code"].to_list()
+            )
+            if not rule_history.is_empty()
+            else set()
+        )
+        missing_active = sorted(listed_codes - already_active)
+        if missing_active:
+            older = read.prior_factor_bars(scan_start, missing_active, 1)
+            if not older.is_empty():
+                rule_history = (
+                    pl.concat([older, rule_history])
+                    .unique(subset=["ts_code", "trade_date"], keep="last")
+                )
+    return yearly_prior, rule_history
 
 
 def _valuation_updates(
@@ -513,6 +565,7 @@ class IncrementalETL:
         self,
         read: SnapshotReader,
         prior: pl.DataFrame,
+        rule_history: pl.DataFrame,
         stocks: pl.DataFrame,
         reports: pl.DataFrame,
         intervals: pl.DataFrame,
@@ -543,7 +596,7 @@ class IncrementalETL:
         rows, inferred = complete_daily_bars(
             _portable(stocks),
             # History feeds rule evaluation, not fresh market-cap observations.
-            _portable(prior.drop("total_mv", "circ_mv")),
+            _portable(rule_history.drop("total_mv", "circ_mv")),
             raw,
             _portable(intervals),
             calendar,
@@ -553,7 +606,8 @@ class IncrementalETL:
         daily = self._frame("daily_bars", rows)
         if not daily.is_empty():
             prior_rows = (
-                prior.filter(pl.col("trade_date") < window.start)
+                rule_history.filter(pl.col("trade_date") < window.start)
+                .sort(["ts_code", "trade_date"])
                 .group_by("ts_code", maintain_order=True)
                 .tail(1)
                 .select(
@@ -698,9 +752,13 @@ class IncrementalETL:
                 if covered
                 else stocks
             )
+            yearly_prior, rule_history = _load_daily_context(
+                read, calendar, window, active
+            )
             yield from self._daily_updates(
                 read,
-                read("daily_bars"),
+                yearly_prior,
+                rule_history,
                 active,
                 reports,
                 intervals,

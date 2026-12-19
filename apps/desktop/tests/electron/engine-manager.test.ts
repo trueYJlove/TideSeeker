@@ -278,4 +278,21 @@ describe('EngineManager', () => {
     const proxy = createApiProxy(manager, async () => ({ ok: true, text: async () => '{not-json' } as Response));
     await expect(proxy.getSystemHealth()).resolves.toMatchObject({ error: { code: 'API_ERROR' } });
   });
+
+  it('preserves startup timeout diagnostics when the timed-out child exits', async () => {
+    vi.useFakeTimers();
+    try {
+      const { child, manager } = createManager({ startupTimeoutMs: 500 });
+      const starting = manager.start();
+      await vi.advanceTimersByTimeAsync(500);
+      const state = await starting;
+      expect(state.status).toBe('FAILED');
+      expect(state.message).toContain('超时');
+
+      child.emit('exit', 1, null);
+      expect(manager.getLifecycleState().message).toContain('超时');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

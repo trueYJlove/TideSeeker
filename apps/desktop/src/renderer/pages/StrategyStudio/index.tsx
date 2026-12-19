@@ -104,6 +104,7 @@ export function StrategyStudioPage({
   const ready = engine.status === 'READY';
   const queryClient = useQueryClient();
   const loadedDetailKeyRef = useRef<string | null>(null);
+  const loadedStrategyIdRef = useRef<string | null>(null);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
@@ -210,18 +211,22 @@ export function StrategyStudioPage({
     if (!currentDetail) return;
     const detailKey = `${currentDetail.metadata.id}:${currentDetail.metadata.content_hash}`;
     if (loadedDetailKeyRef.current === detailKey) return;
+    const sameStrategy = loadedStrategyIdRef.current === currentDetail.metadata.id;
     loadedDetailKeyRef.current = detailKey;
+    loadedStrategyIdRef.current = currentDetail.metadata.id;
     setConfigDraft(cloneConfig(currentDetail.parsed_config));
     setSavedConfig(cloneConfig(currentDetail.parsed_config));
     setYamlDraft(currentDetail.yaml_content);
     setSavedYaml(currentDetail.yaml_content);
-    setActiveTab('regimes');
-    setFocusedRegime('BULL_LARGE');
     setValidationIssues([]);
     setValidationInvalid(false);
     setOperationError(null);
-    setStatusMessage(null);
     setYamlOverwriteNotice(false);
+    if (!sameStrategy) {
+      setActiveTab('regimes');
+      setFocusedRegime('BULL_LARGE');
+      setStatusMessage(null);
+    }
   }, [currentDetail]);
 
   const sourceDetail = templateDetail.data?.metadata.id === templateId ? templateDetail.data : undefined;

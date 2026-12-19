@@ -363,3 +363,320 @@ with patch.dict(worker['main'].__globals__, _handle=sample):
     )
     assert _worker._response(result.stdout, 1) == [{"value": 7}]
     assert b"synthetic native" in result.stderr and b"synthetic python" in result.stderr
+
+
+def test_tushare_financial_restatements_and_transport_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from quant_engine.data.pit import build_financial_pit
+
+    attempts = 0
+    queries: list[tuple[str, str]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        payload = json.loads(request.content)
+        api = payload["api_name"]
+        queries.append((api, payload["fields"]))
+        if api == "balancesheet":
+            attempts += 1
+            if attempts == 1:
+                raise httpx.ConnectError("transient disconnect")
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "fields": [
+                            "ann_date",
+                            "f_ann_date",
+                            "end_date",
+                            "report_type",
+                            "total_hldr_eqy_exc_min_int",
+                        ],
+                        "items": [
+                            ["20250420", "20250420", "20241231", "5", 100.0],
+                            ["20250515", "20250420", "20241231", "1", 120.0],
+                        ],
+                    },
+                },
+            )
+        if api == "income":
+            assert "n_income_attr_p" in payload["fields"].split(",")
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "fields": [
+                            "ann_date",
+                            "f_ann_date",
+                            "end_date",
+                            "report_type",
+                            "n_income_attr_p",
+                        ],
+                        "items": [
+                            ["20250420", "20250420", "20241231", "5", 10.0],
+                            ["20250515", "20250420", "20241231", "1", 12.0],
+                        ],
+                    },
+                },
+            )
+        if api == "namechange":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {"fields": ["name", "start_date", "end_date"], "items": []},
+                },
+            )
+        raise AssertionError(api)
+
+    _mock_https(monkeypatch, respond)
+    with closing(TushareProProvider("test-token")) as source:
+        monkeypatch.setattr(source._bucket, "acquire", lambda: None)
+        monkeypatch.setattr(source._abort_event, "wait", lambda _: False)
+        day = date(2025, 6, 4)
+        batch = source.fetch(
+            Partition("financial", "600000.SH"),
+            DateRange(date(2025, 1, 2), day),
+        )
+    assert attempts == 2
+    reports = batch["financial_reports"]
+    assert [row["ann_date"] for row in reports] == ["2025-04-20", "2025-05-15"]
+    assert [row["revision_seq"] for row in reports] == [0, 3]
+    assert [row["net_profit_cum"] for row in reports] == [10.0, 12.0]
+    pit = build_financial_pit(
+        reports,
+        [],
+        (date(2025, 4, 18), date(2025, 4, 21), date(2025, 5, 16)),
+        sample_end=day,
+    )
+    assert len(pit) == 2
+    assert [row["effective_date"] for row in pit] == ["2025-04-21", "2025-05-16"]
+
+
+def test_adapter_worker_json_cell_and_terminate_safety() -> None:
+    import runpy
+
+    worker_path = Path(__file__).resolve().parents[3] / "data-adapters" / "worker.py"
+    ns = runpy.run_path(str(worker_path))
+    json_cell = ns["_json_cell"]
+
+    class NaTType:
+        pass
+
+    class ScalarLike:
+        def item(self) -> float:
+            return 3.5
+
+    assert json_cell(NaTType()) is None
+    assert json_cell(float("nan")) is None
+    assert json_cell(ScalarLike()) == 3.5
+    assert json_cell(date(2025, 1, 2)) == "2025-01-02"
+
+    class BrokenStream:
+        def close(self) -> None:
+            raise ValueError("I/O operation on closed file")
+
+    class FakeProc:
+        pid = 999999
+        stdin = BrokenStream()
+        stdout = BrokenStream()
+
+        def poll(self) -> int:
+            return 0
+
+        def wait(self, timeout: float | None = None) -> int:
+            return 0
+
+        def kill(self) -> None:
+            pass
+
+    worker = AdapterWorker("baostock")
+    worker._process = FakeProc()  # type: ignore[assignment]
+    worker.terminate()
+    assert worker._process is None
+
+
+def test_adapter_worker_bao_error_classification() -> None:
+    import runpy
+    from types import SimpleNamespace
+
+    worker_path = Path(__file__).resolve().parents[3] / "data-adapters" / "worker.py"
+    bao_error = runpy.run_path(str(worker_path))["_bao_error"]
+
+    assert bao_error(SimpleNamespace(error_msg="请求频率过高")) == {
+        "error": "BaoStock query failed",
+        "kind": "limited",
+    }
+    assert bao_error(SimpleNamespace(error_msg="Too many requests"))["kind"] == (
+        "limited"
+    )
+    assert bao_error(SimpleNamespace(error_msg="socket timeout"))["kind"] == (
+        "disconnected"
+    )
+    assert bao_error(SimpleNamespace(error_msg="网络连接断开"))["kind"] == (
+        "disconnected"
+    )
+    assert bao_error(SimpleNamespace(error_msg="invalid parameter"))["kind"] == (
+        "permanent"
+    )
+
+
+def test_adapter_worker_bao_session_lifecycle_and_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import runpy
+    from types import SimpleNamespace
+
+    worker_path = Path(__file__).resolve().parents[3] / "data-adapters" / "worker.py"
+    ns = runpy.run_path(str(worker_path))
+    bao_cls = ns["BaoSession"]
+
+    class FakeResult:
+        def __init__(
+            self,
+            code: str,
+            msg: str,
+            fields: list[str],
+            rows: list[list[str]],
+            mid_error: str | None = None,
+        ) -> None:
+            self.error_code = code
+            self.error_msg = msg
+            self.fields = fields
+            self._rows = rows
+            self._index = -1
+            self._mid_error = mid_error
+
+        def next(self) -> bool:
+            self._index += 1
+            if self._index == 1 and self._mid_error is not None:
+                self.error_code = "10002"
+                self.error_msg = self._mid_error
+                return False
+            return self._index < len(self._rows)
+
+        def get_row_data(self) -> list[str]:
+            return self._rows[self._index]
+
+    session = bao_cls()
+    with pytest.raises(ValueError, match="Unsupported BaoStock operation"):
+        session.query("query_forbidden", {})
+
+    logout_calls = 0
+
+    def fake_logout() -> None:
+        nonlocal logout_calls
+        logout_calls += 1
+
+    # Login failure keeps connected=False.
+    session.module = SimpleNamespace(
+        login=lambda: SimpleNamespace(error_code="100", error_msg="login timeout"),
+        logout=fake_logout,
+    )
+    assert session.query("query_trade_dates", {}) == {
+        "error": "BaoStock query failed",
+        "kind": "disconnected",
+    }
+    assert session.connected is False
+
+    # Successful paging and logout.
+    session.module = SimpleNamespace(
+        login=lambda: SimpleNamespace(error_code="0", error_msg=""),
+        logout=fake_logout,
+        query_trade_dates=lambda **_: FakeResult(
+            "0", "", ["calendar_date", "is_trading_day"], [["2025-01-02", "1"]]
+        ),
+    )
+    assert session.query("query_trade_dates", {}) == {
+        "rows": [{"calendar_date": "2025-01-02", "is_trading_day": "1"}]
+    }
+    assert session.connected is True
+
+    # Mid-stream error must not return truncated rows.
+    session.module.query_trade_dates = lambda **_: FakeResult(
+        "0",
+        "",
+        ["calendar_date"],
+        [["2025-01-02"], ["2025-01-03"]],
+        mid_error="broken pipe",
+    )
+    assert session.query("query_trade_dates", {}) == {
+        "error": "BaoStock query failed",
+        "kind": "disconnected",
+    }
+    session.close()
+    assert logout_calls == 1
+
+
+def test_adapter_worker_handle_akshare_missing_and_transitive_error() -> None:
+    import runpy
+    from unittest.mock import patch
+
+    worker_path = Path(__file__).resolve().parents[3] / "data-adapters" / "worker.py"
+    ns = runpy.run_path(str(worker_path))
+    handle = ns["_handle"]
+    bao = ns["BaoSession"]()
+
+    with pytest.raises(ValueError, match="Unsupported adapter operation"):
+        handle(bao, {"provider": "unknown", "api": "foo", "params": {}})
+
+    with patch.dict(
+        handle.__globals__,
+        import_module=lambda name: (_ for _ in ()).throw(
+            ModuleNotFoundError("no akshare", name="akshare")
+        ),
+    ):
+        assert handle(
+            bao,
+            {"provider": "akshare", "api": "index_hist_csindex", "params": {}},
+        ) == {
+            "error": "Install the akshare extra in services/data-adapters",
+            "kind": "permanent",
+        }
+
+    with patch.dict(
+        handle.__globals__,
+        import_module=lambda name: (_ for _ in ()).throw(
+            ModuleNotFoundError("no dep", name="missing_dep")
+        ),
+    ):
+        with pytest.raises(ModuleNotFoundError, match="no dep"):
+            handle(
+                bao,
+                {"provider": "akshare", "api": "index_hist_csindex", "params": {}},
+            )
+
+
+def test_adapter_worker_main_logs_error_type_to_stderr_and_preserves_wire_schema(
+    tmp_path: Path,
+) -> None:
+    worker = Path(__file__).resolve().parents[3] / "data-adapters" / "worker.py"
+    program = """
+import runpy, sys
+from unittest.mock import patch
+worker = runpy.run_path(sys.argv[1])
+def boom(*args):
+    raise RuntimeError("secret-token-should-not-leak")
+with patch.dict(worker['main'].__globals__, _handle=boom):
+    worker['main']()
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", program, str(worker)],
+        input=b'{"id":1}\n',
+        capture_output=True,
+        cwd=tmp_path,
+        check=True,
+        timeout=10,
+    )
+    reply = json.loads(result.stdout.decode("utf-8"))
+    assert reply == {
+        "id": 1,
+        "error": "Adapter request failed",
+        "kind": "permanent",
+    }
+    assert b"adapter error: RuntimeError" in result.stderr
+    assert b"secret-token-should-not-leak" not in result.stdout
+    assert b"secret-token-should-not-leak" not in result.stderr

@@ -121,8 +121,13 @@ def install_service(name: str, resources: Path, python_zip: Path, tmp: Path) -> 
                 if path.is_file() and path.name.lower().startswith(("license", "copying", "notice"))
             ),
         }
-    required = {"polars", "duckdb", "fastapi", "uvicorn"} if engine else {"baostock", "akshare"}
-    if not required <= packages.keys() or (engine and {"pandas", "akshare", "baostock"} & packages.keys()):
+    required = (
+        {"polars", "duckdb", "fastapi", "uvicorn", "pydantic", "pyyaml", "httpx"}
+        if engine
+        else {"baostock", "akshare"}
+    )
+    forbidden = {"pandas", "scipy", "tushare", "akshare", "baostock"}
+    if not required <= packages.keys() or (engine and forbidden & packages.keys()):
         raise ValueError(f"Incorrect dependency closure for {name}")
     return {"uv.lock": sha(project / "uv.lock"), "packages": packages}
 
@@ -236,6 +241,9 @@ def main():
     if f"pnpm@{run(pnpm, '--version')}" != read_json(ROOT / "package.json")["packageManager"]:
         raise RuntimeError("Use the project's pinned pnpm")
     subprocess.run(["git", "diff", "--exit-code", "--quiet"], cwd=ROOT, check=True)
+    subprocess.run(
+        ["git", "diff", "--cached", "--exit-code", "--quiet"], cwd=ROOT, check=True
+    )
     if run("git", "ls-files", "--others", "--exclude-standard", "--", "apps/desktop"):
         raise ValueError("Untracked desktop files: build from a clean checkout")
     subprocess.run([pnpm, "install", "--frozen-lockfile"], cwd=ROOT, check=True)

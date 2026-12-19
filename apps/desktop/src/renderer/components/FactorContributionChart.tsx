@@ -15,10 +15,13 @@ function finiteNumber(value: number | null | undefined): number | null {
 export function FactorContributionChart({ items }: { items: Contribution[] }) {
   const { resolved } = useTheme();
   const palette = getChartPalette(resolved);
-  const validItems = items.filter((item) => item.factor_id.trim().length > 0);
-  const maxMagnitude = Math.max(
-    0.01,
-    ...validItems.map((item) => Math.abs(finiteNumber(item.excess_contribution) ?? 0)),
+  const validItems = useMemo(
+    () => items.filter((item) => item.factor_id.trim().length > 0),
+    [items],
+  );
+  const maxMagnitude = useMemo(
+    () => Math.max(0.01, ...validItems.map((item) => Math.abs(finiteNumber(item.excess_contribution) ?? 0))),
+    [validItems],
   );
   const chartOption = useMemo<EChartsOption>(() => ({
     animation: false,

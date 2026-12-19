@@ -1,7 +1,7 @@
 """Tushare Pro adapter using its HTTPS API directly."""
 
 from datetime import date
-from threading import Lock
+from threading import Lock, local
 from typing import cast
 
 import httpx
@@ -28,6 +28,7 @@ from quant_engine.data.providers._rows import stock_row
 
 _PRICES = ("open", "high", "low", "close", "pre_close")
 _CONSOLIDATED = {"1", "4", "5", "11"}
+_REVISION_ORDER: dict[str, int] = {"5": 0, "4": 1, "11": 2, "1": 3}
 
 
 class TushareProProvider(BaseDataProvider):
@@ -39,17 +40,33 @@ class TushareProProvider(BaseDataProvider):
         if not token.strip():
             raise ValueError("TUSHARE_TOKEN is required")
         self._token = token
-        self._client: httpx.Client | None = None
+        self._local = local()
+        self._clients: set[httpx.Client] = set()
         self._client_lock = Lock()
         self._reference: list[Row] | None = None
 
-    def _query(self, api: str, fields: str, **params: str) -> list[Row]:
+    def _get_client(self) -> httpx.Client:
+        client = getattr(self._local, "client", None)
+        if client is not None and not getattr(client, "is_closed", False):
+            return cast("httpx.Client", client)
+        created = httpx.Client(timeout=30.0, verify=True, trust_env=False)
+        self._local.client = created
         with self._client_lock:
-            if self._client is None:
-                self._client = httpx.Client(timeout=30.0, verify=True, trust_env=False)
-            client = self._client
+            self._clients.add(created)
+        return created
 
+    def _drop_thread_client(self) -> None:
+        client = getattr(self._local, "client", None)
+        self._local.client = None
+        if client is None:
+            return
+        with self._client_lock:
+            self._clients.discard(cast("httpx.Client", client))
+        cast("httpx.Client", client).close()
+
+    def _query(self, api: str, fields: str, **params: str) -> list[Row]:
         def fetch() -> list[Row]:
+            client = self._get_client()
             try:
                 response = client.post(
                     "https://api.tushare.pro",
@@ -62,8 +79,9 @@ class TushareProProvider(BaseDataProvider):
                     },
                 )
             except (httpx.TransportError, RuntimeError) as error:
+                self._drop_thread_client()
                 raise TransientProviderError(
-                    f"Tushare transport error for {api}", disconnected=True
+                    f"Tushare transport error for {api}", disconnected=False
                 ) from error
             status = response.status_code
             if status == 429 or status >= 500:
@@ -232,10 +250,11 @@ class TushareProProvider(BaseDataProvider):
         for row in balance:
             if str(row["report_type"]) not in _CONSOLIDATED:
                 continue
+            ann = row["ann_date"] or row["f_ann_date"]
             key = (
                 row["end_date"],
-                row["f_ann_date"] or row["ann_date"],
-                row["report_type"],
+                ann,
+                str(row["report_type"]),
             )
             value = number(row["total_hldr_eqy_exc_min_int"])
             if equity.setdefault(key, value) != value:
@@ -243,19 +262,22 @@ class TushareProProvider(BaseDataProvider):
                     f"Conflicting Tushare balance disclosures for {code}"
                 )
         income = self._query(
-            "income", "ann_date,f_ann_date,end_date,report_type,n_income_attr", **params
+            "income",
+            "ann_date,f_ann_date,end_date,report_type,n_income_attr_p",
+            **params,
         )
         reports = [
             {
                 "ts_code": code,
                 "report_period": date_text(row["end_date"]),
-                "ann_date": date_text(row["f_ann_date"] or row["ann_date"]),
-                "net_profit_cum": number(row["n_income_attr"]),
+                "ann_date": date_text(row["ann_date"] or row["f_ann_date"]),
+                "revision_seq": _REVISION_ORDER[str(row["report_type"])],
+                "net_profit_cum": number(row["n_income_attr_p"]),
                 "equity_end": equity.get(
                     (
                         row["end_date"],
-                        row["f_ann_date"] or row["ann_date"],
-                        row["report_type"],
+                        row["ann_date"] or row["f_ann_date"],
+                        str(row["report_type"]),
                     )
                 ),
             }
@@ -305,8 +327,9 @@ class TushareProProvider(BaseDataProvider):
         raise ProviderError(f"Unsupported Tushare partition: {partition}")
 
     def close(self) -> None:
+        self._local.client = None
         with self._client_lock:
-            client = self._client
-            self._client = None
-        if client is not None:
+            clients = list(self._clients)
+            self._clients.clear()
+        for client in clients:
             client.close()

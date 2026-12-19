@@ -208,13 +208,15 @@ def _nav(
     benchmark_by_day: dict[date, float] = {}
     if days:
         with store.read_snapshot() as read:
-            index_frame = read("index_daily").filter(
-                (pl.col("index_code") == benchmark)
-                & pl.col("trade_date").is_between(days[0], days[-1])
+            index_frame = (
+                read.scan("index_daily", start=days[0], end=days[-1])
+                .filter(pl.col("index_code") == benchmark)
+                .select("trade_date", "close")
+                .collect()
             )
         raw = {
             row["trade_date"]: row["close"]
-            for row in index_frame.select("trade_date", "close").iter_rows(named=True)
+            for row in index_frame.iter_rows(named=True)
         }
         base = raw.get(days[0])
         if isinstance(base, (int, float)) and isfinite(base) and base > 0:
@@ -298,20 +300,33 @@ def _trades(
     limit: int,
     offset: int,
 ) -> dict[str, object]:
-    frame = _parquet(directory, "trades.parquet")
-    for column, value in (("ts_code", ts_code), ("side", side), ("reason", reason)):
-        if value is not None:
-            frame = frame.filter(pl.col(column) == value)
-    total = frame.height
-    page = frame.slice(offset, limit)
+    path = directory / "trades.parquet"
+    if not path.is_file():
+        raise ApiError(404, "ARTIFACT_MISSING", "Backtest artifacts are missing")
+    try:
+        lazy = pl.scan_parquet(path)
+        for column, value in (("ts_code", ts_code), ("side", side), ("reason", reason)):
+            if value is not None:
+                lazy = lazy.filter(pl.col(column) == value)
+        total = int(lazy.select(pl.len()).collect().item())
+        page = lazy.slice(offset, limit).collect()
+    except pl.exceptions.PolarsError as error:
+        raise ApiError(
+            404, "ARTIFACT_MISSING", "Backtest artifacts are missing"
+        ) from error
     codes = page.get_column("ts_code").unique().to_list() if page.height else []
     names: dict[str, str | None] = {}
     if codes:
         with store.read_snapshot() as read:
-            stocks = read("stock_basic").filter(pl.col("ts_code").is_in(codes))
+            stocks = (
+                read.scan("stock_basic")
+                .filter(pl.col("ts_code").is_in(codes))
+                .select("ts_code", "name")
+                .collect()
+            )
         names = {
             row["ts_code"]: row["name"]
-            for row in stocks.select("ts_code", "name").iter_rows(named=True)
+            for row in stocks.iter_rows(named=True)
         }
     items = [{**item, "name": names.get(item["ts_code"])} for item in page.to_dicts()]
     return {"items": items, "total": total, "limit": limit, "offset": offset}
@@ -377,9 +392,18 @@ async def start_backtest(
             cancel_event=cancel_event,
             progress_callback=progress,
         )
-        audit = json.loads(
-            (outcome.artifact_dir / "audit_summary.json").read_text(encoding="utf-8")
-        )
+        try:
+            audit = json.loads(
+                (outcome.artifact_dir / "audit_summary.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+        except Exception:
+            _cleanup(
+                {"artifact_dir": str(outcome.artifact_dir)},
+                context.config.root / "backtest_artifacts",
+            )
+            raise
         return {
             "run_id": outcome.run_id,
             "artifact_dir": str(outcome.artifact_dir),

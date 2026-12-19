@@ -374,3 +374,61 @@ def test_factor_history_crosses_year_and_long_suspension(tmp_path: Path) -> None
         actual = read.factor_history(day, 60)
         full = read("daily_bars").filter(~pl.col("is_suspended")).tail(60)
         assert_frame_equal(actual, full)
+
+
+def test_ep_ttm_falls_back_to_pe_ttm_when_net_profit_is_missing() -> None:
+    registry = FactorRegistry()
+    market = _market(5).with_columns(pl.lit(100.0).alias("total_mv"))
+    valuation = market.select(
+        "ts_code", "trade_date", pl.lit(20.0).alias("pe_ttm")
+    )
+    calculated = registry.compute(
+        market, ["ep_ttm"], financial=None, valuation=valuation
+    )
+    assert calculated["raw_ep_ttm"][-1] == pytest.approx(0.05)
+
+
+def test_prior_factor_bars_skips_years_before_listing_date(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = ParquetStore(tmp_path)
+    schema = store.schema("daily_bars")
+    for year, code in ((2023, "OLD.SZ"), (2024, "OLD.SZ"), (2025, "NEW.SZ")):
+        frame = _market(2, code=code).with_columns(
+            pl.Series("trade_date", [date(year, 6, 2), date(year, 6, 3)])
+        )
+        filled = frame.with_columns(
+            pl.lit(None, dtype=dtype).alias(name)
+            for name, dtype in schema.items()
+            if name not in frame.columns
+        ).select(schema.names())
+        store.write("daily_bars", filled, year=year)
+    stock_schema = store.schema("stock_basic")
+    stocks = pl.DataFrame(
+        {
+            "ts_code": ["NEW.SZ"],
+            "list_date": [date(2025, 1, 2)],
+        }
+    )
+    stocks = stocks.with_columns(
+        pl.lit(None, dtype=dtype).alias(name)
+        for name, dtype in stock_schema.items()
+        if name not in stocks.columns
+    ).select(stock_schema.names())
+    store.write("stock_basic", stocks)
+
+    scanned_years: list[int] = []
+    with store.read_snapshot() as read:
+        real_scan = read.scan
+
+        def tracking_scan(
+            name: str, *, start: date | None = None, end: date | None = None
+        ) -> pl.LazyFrame:
+            if name == "daily_bars" and start is not None:
+                scanned_years.append(start.year)
+            return real_scan(name, start=start, end=end)
+
+        monkeypatch.setattr(read, "scan", tracking_scan)
+        result = read.prior_factor_bars(date(2025, 6, 10), ["NEW.SZ"], 5)
+    assert scanned_years == [2025]
+    assert result["ts_code"].to_list() == ["NEW.SZ", "NEW.SZ"]

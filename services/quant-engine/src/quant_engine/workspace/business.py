@@ -120,7 +120,11 @@ def _strategy(name: str, content: str, registry: FactorRegistry) -> str:
 
 
 def _verify_business(
-    db: sqlite3.Connection, stage: Path, file_strategies: set[str]
+    db: sqlite3.Connection,
+    stage: Path,
+    file_strategies: set[str],
+    *,
+    verify_artifact_schemas: bool = True,
 ) -> tuple[int, int, int]:
     registry = FactorRegistry()
     ids: set[str] = set()
@@ -147,8 +151,9 @@ def _verify_business(
         require(
             audit.get("run_id", run) == run and audit.get("strategy_hash") == digest
         )
-        for filename, schema in _ARTIFACT_SCHEMAS.items():
-            require(pl.read_parquet_schema(root / filename) == pl.Schema(schema))
+        if verify_artifact_schemas:
+            for filename, schema in _ARTIFACT_SCHEMAS.items():
+                require(pl.read_parquet_schema(root / filename) == pl.Schema(schema))
         expected.add(run)
     require(db.execute("SELECT count(*) FROM sync_provenance").fetchone() == (1,))
     require(db.execute("PRAGMA foreign_key_check").fetchone() is None)
@@ -170,7 +175,13 @@ def _valid_cell(value: object, kind: str) -> bool:
     return kind == "REAL" and isinstance(value, float) and math.isfinite(value)
 
 
-def rebuild(stage: Path, root: Path, paths: set[str]) -> tuple[int, int, int]:
+def rebuild(
+    stage: Path,
+    root: Path,
+    paths: set[str],
+    *,
+    verify_artifact_schemas: bool = True,
+) -> tuple[int, int, int]:
     """Build a new local database and bind every path to the eventual workspace."""
     database = stage / "workspace.db"
     initialize_database(database)
@@ -223,5 +234,8 @@ def rebuild(stage: Path, root: Path, paths: set[str]) -> tuple[int, int, int]:
         )
         (stage / "records").rmdir()
         return _verify_business(
-            db, stage, {p for p in paths if p.startswith("strategies/")}
+            db,
+            stage,
+            {p for p in paths if p.startswith("strategies/")},
+            verify_artifact_schemas=verify_artifact_schemas,
         )

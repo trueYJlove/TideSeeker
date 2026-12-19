@@ -392,7 +392,11 @@ def run_backtest(
         calendar = read("trade_calendar", start=begins)
         stocks = read("stock_basic")
         financial = read.scan("financial_pit", end=end).collect() if needs_pit else None
-        valuation = read("valuation_daily") if needs_pit else None
+        valuation = (
+            read.scan("valuation_daily", start=begins, end=end).collect()
+            if needs_pit
+            else None
+        )
         warm_bars = _supplement_warmup(
             read, _clip_window(bars, begins, end), stocks, begins, start, window
         )
@@ -445,6 +449,7 @@ def run_backtest(
         .join(delisted, on="ts_code", how="semi")
         .is_empty()
     )
+    del warm_bars, financial, valuation
     if progress_callback is not None:
         progress_callback(52.0, "QUANTILES", "Calculating quantile statistics")
     market = prepare_quotes(bars, sessions)

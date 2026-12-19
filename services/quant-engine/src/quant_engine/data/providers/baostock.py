@@ -133,13 +133,15 @@ class BaoStockProvider(BaseDataProvider):
             start_date="1990-12-19",
             end_date=window.end.isoformat(),
         )
-        factors = sorted(
-            (
-                required_date(row["dividOperateDate"]),
-                float(str(row["backAdjustFactor"])),
-            )
-            for row in actions
-        )
+        factors: list[tuple[date, float]] = []
+        for row in actions:
+            factor_value = number(row.get("backAdjustFactor"))
+            if factor_value is None or factor_value <= 0:
+                raise ProviderError(
+                    f"Invalid BaoStock backAdjustFactor for {symbol}"
+                )
+            factors.append((required_date(row["dividOperateDate"]), factor_value))
+        factors.sort(key=lambda item: item[0])
         dates = [day for day, _ in factors]
         result: list[Row] = []
         for row in self._history(
@@ -177,6 +179,8 @@ class BaoStockProvider(BaseDataProvider):
                     continue
                 validate_stock_bar(bar)
                 bar["is_suspended"] = False
+            elif not bar["volume"] and not bar["amount"] and not bar["close"]:
+                continue
             if previous is not None:
                 validate_adjustment_continuity(previous, bar)
             previous = bar

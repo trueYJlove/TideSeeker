@@ -253,3 +253,77 @@ def test_etl_cancellation_keeps_completed_partition_checkpoint(
         assert db.execute("SELECT status FROM data_sync_runs").fetchone() == (
             "PARTIAL",
         )
+
+
+def test_job_manager_releases_controls_on_sqlite_busy_and_progress_survives(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+    from threading import Event
+
+    from quant_engine.api.jobs import JobManager, ProgressCallback, ProviderRegistrar
+    from quant_engine.data.store import ParquetStore
+    from quant_engine.db.repositories import WorkspaceRepository
+
+    config = initialize_workspace()
+    initialize_database(config.database_path)
+    store = ParquetStore(config.data_dir)
+    repo = WorkspaceRepository(config.database_path)
+    manager = JobManager(config, store, repo)
+    real_update = repo.update_job
+    monkeypatch.setattr("quant_engine.api.jobs._BUSY_RETRY_DELAYS", ())
+
+    def flaky_update(job_id: str, **kwargs: object) -> None:
+        if kwargs.get("stage") == "PROGRESS_BUSY":
+            raise sqlite3.OperationalError("database is locked")
+        if kwargs.get("status") == "SUCCEEDED":
+            raise sqlite3.OperationalError("database is locked")
+        real_update(job_id, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(repo, "update_job", flaky_update)
+    try:
+        done = Event()
+
+        def op(
+            _cancel: Event,
+            progress: ProgressCallback,
+            _register_provider: ProviderRegistrar,
+        ) -> dict[str, object]:
+            progress(50.0, "PROGRESS_BUSY", "busy tick ignored")
+            done.set()
+            return {"ok": True}
+
+        submitted = manager.submit("SYNC", {"scope": "test"}, op)
+        assert done.wait(5)
+        manager.shutdown()
+        manager._sync_executor.shutdown(wait=True)
+        assert manager._controls == {}
+        assert manager.get(str(submitted["id"])) is not None
+    finally:
+        manager.shutdown()
+        manager._sync_executor.shutdown(wait=True)
+
+
+def test_sqlite_locked_error_maps_to_409_conflict(workspace: Path) -> None:
+    import json
+    import sqlite3
+    from typing import Any, cast
+
+    from fastapi import FastAPI
+
+    from quant_engine.api.errors import install_error_handlers
+
+    app = FastAPI()
+    install_error_handlers(app)
+    handler = cast(Any, app.exception_handlers[sqlite3.OperationalError])
+    coro = handler(None, sqlite3.OperationalError("database is locked"))
+    try:
+        coro.send(None)
+    except StopIteration as done:
+        response = done.value
+    else:
+        raise AssertionError("Expected error handler to return immediately")
+    assert response.status_code == 409
+    payload = json.loads(bytes(response.body))
+    assert payload["error"]["code"] == "CONFLICT"
+    assert payload["error"]["details"] == {"reason": "DATABASE_BUSY"}

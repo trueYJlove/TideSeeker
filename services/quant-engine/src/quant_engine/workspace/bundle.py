@@ -1,10 +1,13 @@
 """Create a verified data-only backup or restore it into an isolated sibling."""
 
+import logging
 import os
 import re
+import shutil
 from datetime import UTC, datetime
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
+from time import sleep
 from uuid import uuid4
 
 from quant_engine.config import WorkspaceConfig, _initialize_workspace
@@ -22,12 +25,15 @@ from quant_engine.data.store import (
 from quant_engine.data.sync_state import sync_writer
 from quant_engine.db.sqlite import transaction
 from quant_engine.workspace.archive import (
+    Entry,
     directory,
+    inspect_bundle,
     read_bundle,
     regular,
     write_bundle,
 )
 from quant_engine.workspace.business import (
+    _ARTIFACT_SCHEMAS,
     ARTIFACTS,
     TABLES,
     capture,
@@ -209,13 +215,28 @@ def _materialize(
     )
 
 
+def _rename_with_retry(src: Path, dst: Path) -> None:
+    if os.name != "nt":
+        src.rename(dst)
+        return
+    for attempt in range(5):
+        try:
+            src.rename(dst)
+            return
+        except PermissionError:
+            if attempt == 4:
+                raise
+            sleep(0.02 * (2**attempt))
+
+
 def export_backup(config: WorkspaceConfig, path: Path) -> WorkspaceBackupPreview:
     _backup_path(path)
     _outside(config, path.parent)
     if os.path.lexists(path):
         raise FileExistsError()
-    with TemporaryDirectory(dir=path.parent, prefix=".tide-export-") as tmp:
-        scratch = Path(tmp)
+    scratch = Path(mkdtemp(dir=path.parent, prefix=".tide-export-"))
+    published = False
+    try:
         bundle = scratch / path.name
         _capture(config, scratch, bundle)
         # Export is not successful until the result passes the same full restore
@@ -224,17 +245,94 @@ def export_backup(config: WorkspaceConfig, path: Path) -> WorkspaceBackupPreview
         preview = _materialize(bundle, check, check)
         bundle.chmod(0o600)
         if os.name == "nt":
-            bundle.rename(path)  # MoveFile fails if the chosen file exists.
+            _rename_with_retry(
+                bundle, path
+            )  # MoveFile fails if the chosen file exists.
         else:
             path.hardlink_to(bundle)  # atomic and no-replace on POSIX
+        published = True
         return preview
+    finally:
+        try:
+            shutil.rmtree(scratch, ignore_errors=published)
+        except OSError:
+            if not published:
+                raise
+            logging.getLogger("quant_engine.workspace").warning(
+                "Could not remove export scratch directory after backup publish"
+            )
+
+
+def _market_table_for_entry(entry_path: str) -> str:
+    for name, table in _TABLES.items():
+        base = "market/" + table.path
+        if name in _YEARLY_TABLES:
+            pattern = re.escape(base) + r"/year=[0-9]{4}/part\.parquet"
+            if re.fullmatch(pattern, entry_path):
+                return name
+        elif entry_path == base:
+            return name
+    raise ValueError(f"Unexpected market entry: {entry_path}")
+
+
+def _preview_stream(
+    bundle: Path, stage: Path, token: str | None = None
+) -> WorkspaceBackupPreview:
+    import polars as pl
+
+    stage.mkdir(mode=0o700)
+    low_date = None
+    high_date = None
+
+    def check_parquet(entry: Entry, temp_path: Path) -> None:
+        nonlocal low_date, high_date
+        if entry.path.startswith("market/"):
+            name = _market_table_for_entry(entry.path)
+            _check_parquet(temp_path, _TABLES[name])
+            if name == "daily_bars":
+                part_bounds = _daily_bar_date_bounds([temp_path])
+                if part_bounds is not None:
+                    start, end = part_bounds
+                    low_date = start if low_date is None else min(low_date, start)
+                    high_date = end if high_date is None else max(high_date, end)
+            return
+        parts = entry.path.split("/")
+        require(len(parts) == 3 and parts[0] == "backtest_artifacts")
+        schema = _ARTIFACT_SCHEMAS.get(parts[2])
+        require(schema is not None)
+        assert schema is not None
+        require(pl.read_parquet_schema(temp_path) == pl.Schema(schema))
+
+    header, digest, size = inspect_bundle(bundle, stage, token, check_parquet)
+    paths = {entry.path for entry in header.files}
+    _initialize_workspace(stage)
+    strategies, backtests, trades = rebuild(
+        stage, stage, paths, verify_artifact_schemas=False
+    )
+    return WorkspaceBackupPreview(
+        file_name=bundle.name,
+        preview_token=digest,
+        created_at=header.created_at,
+        format_version=header.format_version,
+        database_version=header.database_version,
+        start_date=low_date.isoformat() if low_date is not None else None,
+        end_date=high_date.isoformat() if high_date is not None else None,
+        file_count=len(paths),
+        size_bytes=size,
+        strategies=strategies,
+        backtests=backtests,
+        journal_trades=trades,
+    )
 
 
 def preview_backup(path: Path) -> WorkspaceBackupPreview:
     _backup_path(path)
-    with TemporaryDirectory(prefix="tide-preview-") as tmp:
-        check = Path(tmp) / "check"
-        return _materialize(path, check, check)
+    try:
+        ctx = TemporaryDirectory(dir=path.parent, prefix=".tide-preview-")
+    except OSError:
+        ctx = TemporaryDirectory(prefix="tide-preview-")
+    with ctx as tmp:
+        return _preview_stream(path, Path(tmp) / "check")
 
 
 def restore_backup(
@@ -250,5 +348,5 @@ def restore_backup(
         _materialize(path, stage, destination, token)
         if os.path.lexists(destination):
             raise FileExistsError()
-        stage.rename(destination)
+        _rename_with_retry(stage, destination)
     return WorkspaceRestored(folder_name=destination.name)

@@ -74,6 +74,14 @@ def _bao_error(result: Any) -> dict[str, object]:
 
 
 def _json_cell(value: Any) -> Any:
+    if value is None or type(value).__name__ in ("NaTType", "NAType"):
+        return None
+    item = getattr(value, "item", None)
+    if callable(item) and not isinstance(value, (bytes, bytearray, str)):
+        try:
+            value = item()
+        except (TypeError, ValueError):
+            pass
     if isinstance(value, date):
         return value.isoformat()
     if isinstance(value, float) and not math.isfinite(value):
@@ -130,7 +138,12 @@ def main() -> None:
                             "kind": "disconnected",
                         }
                     )
-                except Exception:
+                except Exception as exc:
+                    print(
+                        f"adapter error: {type(exc).__name__}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
                     encoded = json.dumps(
                         {
                             "id": request_id,

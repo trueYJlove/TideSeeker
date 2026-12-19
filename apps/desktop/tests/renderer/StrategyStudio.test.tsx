@@ -399,4 +399,58 @@ describe('StrategyStudio', () => {
     await waitFor(() => expect(immutableApi.updateStrategy).toHaveBeenCalledWith('custom_alpha', { yaml_content: 'normalized strategy yaml\n' }));
     expect(await screen.findByText('内置策略受保护，请先复制为自定义策略后再编辑。')).toBeTruthy();
   });
+
+  it('keeps active tab, focused regime, save notice, and trailing commas in list filters', async () => {
+    const base = makeApi();
+    let saved = false;
+    const api = {
+      ...base,
+      getStrategyDetail: vi.fn(async (id: string) => {
+        const current = await base.getStrategyDetail(id);
+        if (saved && id === 'custom_alpha') {
+          return {
+            data: {
+              ...current.data,
+              metadata: {
+                ...current.data.metadata,
+                content_hash: 'b'.repeat(64),
+              },
+            },
+          };
+        }
+        return current;
+      }),
+      updateStrategy: vi.fn<ApiMethods['updateStrategy']>(async () => {
+        saved = true;
+        return {
+          data: {
+            metadata: {
+              ...metadata,
+              id: 'custom_alpha',
+              is_builtin: false,
+              content_hash: 'b'.repeat(64),
+            },
+          },
+        };
+      }),
+    };
+    renderPage(api);
+    fireEvent.click(await screen.findByRole('button', { name: /custom_alpha/ }));
+    await screen.findByRole('heading', { name: 'custom_alpha' });
+
+    fireEvent.click(screen.getByRole('tab', { name: /^股票池过滤/ }));
+    fireEvent.click(screen.getByRole('button', { name: '添加过滤条件' }));
+    const fieldSelect = screen.getAllByLabelText(/^筛选字段/).at(-1)!;
+    fireEvent.change(fieldSelect, { target: { value: 'industry_l1' } });
+    fireEvent.change(screen.getAllByLabelText(/^筛选操作/).at(-1)!, { target: { value: 'in' } });
+    const valueInput = screen.getAllByLabelText(/^筛选值/).at(-1)!;
+    fireEvent.change(valueInput, { target: { value: '银行,' } });
+    expect(valueInput).toHaveProperty('value', '银行,');
+    fireEvent.change(valueInput, { target: { value: '银行, 医药' } });
+    expect(valueInput).toHaveProperty('value', '银行, 医药');
+
+    fireEvent.click(screen.getByRole('button', { name: '保存变更' }));
+    expect(await screen.findByText('策略变更已保存。')).toBeTruthy();
+    expect(screen.getByRole('tab', { name: /^股票池过滤/ }).getAttribute('aria-selected')).toBe('true');
+  });
 });

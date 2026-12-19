@@ -55,11 +55,18 @@ def _sample() -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
             adjusted = (
                 12.0 + 4 * asset + index * (0.04 - 0.02 * asset) + (index % 7) * 0.12
             )
-            if index >= _GUARD_PREFIX:
-                adjusted *= 1.25 + 0.15 * asset
+            if _GUARD_PREFIX <= index < 105:
+                adjusted *= 0.45
+            elif index >= 105:
+                adjusted *= 1.55 + 0.15 * asset
             factor = 1.5 if index >= 35 else 1.0
             price = adjusted / factor
             amount = (15.0 + index % 9 + asset) * 100_000
+            if index >= _GUARD_PREFIX:
+                amount *= 1.7
+            turnover = 1 + (index % 5) / 4
+            if index >= _GUARD_PREFIX:
+                turnover += 0.37
             bars.append(
                 (
                     code,
@@ -72,7 +79,7 @@ def _sample() -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
                     factor,
                     amount / price,
                     amount,
-                    1 + (index % 5) / 4,
+                    turnover,
                     10e8 + index * 10e6,
                     8e8 + index * 5e6,
                     price * 1.1,
@@ -81,7 +88,13 @@ def _sample() -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
                     False,
                 )
             )
-            values.append((code, day, 12.0 + asset + index / 100))
+            values.append(
+                (
+                    code,
+                    day,
+                    None if index == _GUARD_PREFIX - 1 else 12.0 + asset + index / 100,
+                )
+            )
         for report_day, period, profit in (
             (sessions[5], date(2022, 12, 31), 1e7 + asset * 1e6),
             (sessions[30], date(2023, 12, 31), 1.3e7 + asset * 2e6),

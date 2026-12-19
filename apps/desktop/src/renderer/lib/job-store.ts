@@ -76,6 +76,8 @@ export class GlobalJobStore {
   private readonly listeners = new Set<() => void>();
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private conflictTimer: ReturnType<typeof setTimeout> | null = null;
+  private polling = false;
+  private repollRequested = false;
   private disposed = false;
   private syncConflictBlocked = false;
   private removeLifecycleListener: () => void = () => undefined;
@@ -246,38 +248,52 @@ export class GlobalJobStore {
   private async pollOnce(): Promise<void> {
     this.clearPollTimer();
     if (this.disposed || this.snapshot.engine.status !== 'READY') return;
+    if (this.polling) {
+      this.repollRequested = true;
+      return;
+    }
     const api = desktopApi();
     if (!api) return;
     const activeJobs = this.snapshot.jobs.filter((job) => !terminal(job.status));
     if (activeJobs.length === 0) return;
-    await Promise.all(activeJobs.map(async (job) => {
-      try {
-        const response = await queryClient.fetchQuery({
-          queryKey: ['job', job.jobId],
-          queryFn: () => requireApiData(api.getJob(job.jobId)),
-          staleTime: 0,
-          retry: false,
-        });
-        this.applyJobResponse(response);
-      } catch (error) {
-        // An engine lifecycle event will stop polling while unavailable.
-        if (error instanceof ApiRequestError && error.apiError.code === 'RESOURCE_NOT_FOUND') {
-          if (this.snapshot.jobs.some((item) => item.jobId === job.jobId && terminal(item.status))) return;
-          this.updateJob({
-            ...job,
-            status: 'FAILED',
-            cancelling: false,
-            errorMessage: '本地引擎未找到该作业，已停止状态恢复。',
+    this.polling = true;
+    try {
+      await Promise.all(activeJobs.map(async (job) => {
+        try {
+          const response = await queryClient.fetchQuery({
+            queryKey: ['job', job.jobId],
+            queryFn: () => requireApiData(api.getJob(job.jobId)),
+            staleTime: 0,
+            retry: false,
           });
-          this.setNotice({
-            code: 'RESOURCE_NOT_FOUND',
-            message: '有一项此前保存的作业无法从本地引擎恢复，已停止对该作业轮询。',
-            details: null,
-          });
+          this.applyJobResponse(response);
+        } catch (error) {
+          // An engine lifecycle event will stop polling while unavailable.
+          if (error instanceof ApiRequestError && error.apiError.code === 'RESOURCE_NOT_FOUND') {
+            if (this.snapshot.jobs.some((item) => item.jobId === job.jobId && terminal(item.status))) return;
+            this.updateJob({
+              ...job,
+              status: 'FAILED',
+              cancelling: false,
+              errorMessage: '本地引擎未找到该作业，已停止状态恢复。',
+            });
+            this.setNotice({
+              code: 'RESOURCE_NOT_FOUND',
+              message: '有一项此前保存的作业无法从本地引擎恢复，已停止对该作业轮询。',
+              details: null,
+            });
+          }
+          // Timeout and transient connection errors leave the job in flight; the next poll reconciles its state.
         }
-        // Timeout and transient connection errors leave the job in flight; the next poll reconciles its state.
-      }
-    }));
+      }));
+    } finally {
+      this.polling = false;
+    }
+    if (this.repollRequested) {
+      this.repollRequested = false;
+      void this.pollOnce();
+      return;
+    }
     this.scheduleNextPoll();
     void this.checkSyncConflict();
   }
@@ -330,10 +346,13 @@ export class GlobalJobStore {
     const index = jobs.findIndex((item) => item.jobId === next.jobId);
     if (index === -1) jobs.push(next);
     else jobs[index] = next;
+    const active = jobs.filter((item) => !terminal(item.status));
+    const finished = jobs.filter((item) => terminal(item.status)).slice(-50);
+    const bounded = [...active, ...finished];
     this.snapshot = {
       ...this.snapshot,
-      jobs,
-      syncBlocked: this.syncConflictBlocked || this.hasActiveSync(jobs),
+      jobs: bounded,
+      syncBlocked: this.syncConflictBlocked || this.hasActiveSync(bounded),
     };
     this.persistInFlightJobs();
     this.publish();
@@ -350,11 +369,12 @@ export class GlobalJobStore {
   }
 
   private async checkSyncConflict(): Promise<void> {
-    if (!this.syncConflictBlocked || this.snapshot.engine.status !== 'READY') return;
+    if (this.disposed || !this.syncConflictBlocked || this.snapshot.engine.status !== 'READY') return;
     const api = desktopApi();
     if (!api) return;
     try {
       const status = await requireApiData(api.getSystemStatus());
+      if (this.disposed || !this.syncConflictBlocked || this.snapshot.engine.status !== 'READY') return;
       if (status.active_jobs_count === 0) {
         this.syncConflictBlocked = false;
         this.snapshot = {
@@ -369,6 +389,7 @@ export class GlobalJobStore {
     } catch {
       // Do not reopen submission while the authoritative active-job count is unavailable.
     }
+    if (this.disposed || !this.syncConflictBlocked || this.snapshot.engine.status !== 'READY') return;
     if (this.conflictTimer) clearTimeout(this.conflictTimer);
     this.conflictTimer = setTimeout(
       () => void this.checkSyncConflict(),

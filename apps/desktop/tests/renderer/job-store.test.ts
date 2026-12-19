@@ -175,4 +175,53 @@ describe('GlobalJobStore transient request handling', () => {
       store.dispose();
     },
   );
+
+  it('does not schedule conflict timers after dispose and coalesces concurrent pollOnce calls', async () => {
+    const syncRunning: JobResponse = { ...runningJob, id: 'sync-dispose', job_type: 'SYNC', status: 'RUNNING' };
+    const statusTemplate = {
+      workspace_dir: '<workspace>',
+      schema_version: 7,
+      tushare_configured: false,
+      market_date_bounds: null,
+      latest_regime_date: null,
+      latest_regime: null,
+      active_jobs_count: 1,
+    };
+    let resolveStatus!: (value: { data: typeof statusTemplate }) => void;
+    const getSystemStatus = vi.fn(() => new Promise<{ data: typeof statusTemplate }>((resolve) => {
+      resolveStatus = resolve;
+    }));
+    const getJob = vi.fn(async () => ({ data: syncRunning }));
+    setDesktopBridge({ getSystemStatus, getJob });
+    const store = new GlobalJobStore();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const timerSpy = vi.spyOn(globalThis, 'setTimeout');
+    store.reportSyncConflict();
+    store.dispose();
+    const callsBeforeResolve = timerSpy.mock.calls.length;
+    resolveStatus({ data: statusTemplate });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(timerSpy.mock.calls.length).toBe(callsBeforeResolve);
+    timerSpy.mockRestore();
+
+    let releaseJob!: (value: { data: JobResponse }) => void;
+    const controlledGetJob = vi.fn(() => new Promise<{ data: JobResponse }>((resolve) => {
+      releaseJob = resolve;
+    }));
+    setDesktopBridge({
+      getJob: controlledGetJob,
+      getSystemStatus: vi.fn(async () => ({ data: { ...statusTemplate, active_jobs_count: 0 } })),
+    });
+    const store2 = new GlobalJobStore();
+    await new Promise((resolve) => setImmediate(resolve));
+    store2.trackJob(syncRunning);
+    window.dispatchEvent(new Event('blur'));
+    window.dispatchEvent(new Event('focus'));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(controlledGetJob).toHaveBeenCalledTimes(1);
+    releaseJob({ data: { ...syncRunning, status: 'SUCCEEDED', progress_pct: 100 } });
+    await new Promise((resolve) => setImmediate(resolve));
+    store2.dispose();
+  });
 });

@@ -138,7 +138,7 @@ class AdapterWorker:
         try:
             if process.stdin is not None:
                 process.stdin.close()
-        except OSError:
+        except (OSError, ValueError):
             pass
         try:
             process.wait(timeout=2)
@@ -146,7 +146,10 @@ class AdapterWorker:
             process.kill()
             process.wait()
         if process.stdout is not None:
-            process.stdout.close()
+            try:
+                process.stdout.close()
+            except (OSError, ValueError):
+                pass
 
     def terminate(self) -> None:
         """Terminate an in-flight adapter without waiting for graceful shutdown."""
@@ -185,7 +188,10 @@ class AdapterWorker:
         if process.stdin is not None:
             try:
                 process.stdin.close()
-            except OSError:
+            except (OSError, ValueError):
                 pass
         if process.stdout is not None:
-            process.stdout.close()
+            try:
+                process.stdout.close()
+            except (OSError, ValueError):
+                pass

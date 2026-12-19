@@ -206,9 +206,30 @@ def classify_market(observations: pl.DataFrame) -> pl.DataFrame:
     )
 
 
+_REGIME_BAR_COLUMNS = (
+    "ts_code",
+    "trade_date",
+    "close",
+    "pre_close",
+    "adj_factor",
+    "down_limit",
+    "amount",
+    "is_st",
+    "is_suspended",
+)
+
+
 def build_market_regime(read: Callable[[str], pl.DataFrame]) -> pl.DataFrame:
+    scan = getattr(read, "scan", None)
+    if callable(scan):
+        lazy = scan("daily_bars")
+        schema = lazy.collect_schema()
+        selected = [col for col in _REGIME_BAR_COLUMNS if col in schema]
+        bars = lazy.select(selected).collect() if selected else lazy.collect()
+    else:
+        bars = read("daily_bars")
     observations = compute_indicators(
-        read("daily_bars"), read("index_daily"), read("trade_calendar")
+        bars, read("index_daily"), read("trade_calendar")
     )
     return classify_market(observations)
 

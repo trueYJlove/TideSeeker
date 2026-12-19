@@ -13,9 +13,11 @@ def factors() -> tuple[BaseFactor, ...]:
     )
     equity = (pl.col("equity_begin") + pl.col("equity_end")) / 2
     cumulative, prior = pl.col("net_profit_cum"), pl.col("net_profit_cum_ly")
-    valid_value = market_value.is_finite().fill_null(False) & (
-        market_value > 0
-    ).fill_null(False)
+    valid_value = (
+        profit.is_finite().fill_null(False)
+        & market_value.is_finite().fill_null(False)
+        & (market_value > 0).fill_null(False)
+    )
     earnings_yield = (
         pl.when(valid_value)
         .then(profit / market_value)

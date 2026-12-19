@@ -284,3 +284,7 @@ def initialize_database(database_path: Path) -> None:
                         ),
                     )
             connection.execute(f"PRAGMA user_version = {next_version}")
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_screening_candidates_code "
+            "ON screening_candidates(ts_code)"
+        )

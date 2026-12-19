@@ -541,3 +541,29 @@ def test_resumed_stock_ranks_like_same_day_screen_after_long_suspension(
     if not offset:
         trades = run.validation.portfolio.trades
         assert trades.select("trade_date", "ts_code").rows() == [(days[-1], "A")]
+
+
+def test_long_suspension_to_later_delisting_settles_short_horizon_labels() -> None:
+    from quant_engine.backtest.labels import build_labels, prepare_quotes
+
+    days = _dates(16)
+    overrides: dict[tuple[int, str], dict[str, object]] = {
+        (i, "A"): {
+            "open": 10.0,
+            "close": 8.0 if i == 1 else 10.0,
+            "is_suspended": i >= 2,
+            "volume": 0.0 if i >= 2 else 1000.0,
+        }
+        for i in range(16)
+    }
+    bars = _bars(16, "A", overrides)
+    stocks = pl.DataFrame(
+        {"ts_code": ["A"], "delist_date": [days[12]], "is_delisted": [True]}
+    )
+    market = prepare_quotes(bars, days)
+    labels = build_labels(market, days, stocks)
+    day0 = labels.filter(pl.col("trade_date") == days[0])
+    # Entered at day 1 (open=10.0, last close=8.0), suspended until delist at day 12.
+    # Horizon 3/5 must settle at last valid close (8.0 -> -20%), not null.
+    assert day0["return_3"][0] == pytest.approx(-0.2)
+    assert day0["return_5"][0] == pytest.approx(-0.2)

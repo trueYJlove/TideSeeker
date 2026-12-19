@@ -251,7 +251,21 @@ export function StockDetailPage({ context, onContextChange, onReturn, onCreateJo
         {context && selectedCode && <p className="mt-2 text-xs text-muted">来源：{sourceLabel}{markDate ? ` · 信号日 ${markDate}` : ''}</p>}
       </section>
 
-      {displayError && <div className="mb-5"><ErrorBanner error={displayError instanceof ApiRequestError ? displayError.apiError : null} /></div>}
+      {displayError && (
+        <div className="mb-5">
+          <ErrorBanner
+            error={
+              displayError instanceof ApiRequestError
+                ? displayError.apiError
+                : {
+                    code: 'INTERNAL_ERROR',
+                    message: displayError instanceof Error ? displayError.message : '加载个股数据失败，请重试。',
+                    details: null,
+                  }
+            }
+          />
+        </div>
+      )}
       {!selectedCode && <div className="panel-surface mb-5 flex min-h-48 flex-col items-center justify-center px-6 text-center" role="status"><div className="flex size-12 items-center justify-center rounded-2xl bg-tide-soft text-tide-ink"><Search size={21} aria-hidden="true" /></div><h2 className="mt-3 text-base font-semibold text-ink">搜索个股开始查看</h2><p className="mt-1 max-w-md text-xs leading-5 text-muted">输入代码、名称或拼音，例如 600000、浦发、pfyh。仅查询本地沪深京 A 股。</p></div>}
 
       {selectedCode && (
@@ -314,7 +328,7 @@ export function StockDetailPage({ context, onContextChange, onReturn, onCreateJo
                   <div className="meta-row mt-4 border-t border-line pt-3 tabular-nums">
                     <span>排名 <strong className="font-mono font-semibold text-ink">#{snapshot.rank_no}</strong></span>
                     <span className="h-3.5 w-px bg-line" aria-hidden="true" />
-                    <span>{snapshot.regime}</span>
+                    <span>{regimeLabel(snapshot.regime)}</span>
                     <span className="h-3.5 w-px bg-line" aria-hidden="true" />
                     <span>总分 <strong className="font-mono font-semibold text-ink">{formatNullableNumber(snapshot.total_score, 3)}</strong></span>
                     {snapshot.strategy_version && (

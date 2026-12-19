@@ -2,6 +2,7 @@
 
 import json
 import logging
+import sqlite3
 from datetime import date, datetime
 from enum import Enum
 from math import isfinite
@@ -122,6 +123,27 @@ def install_error_handlers(app: FastAPI) -> None:
             ),
             status_code=409,
         )
+
+    @app.exception_handler(sqlite3.OperationalError)
+    async def sqlite_operational_handler(
+        _: Request, error: sqlite3.OperationalError
+    ) -> StrictJSONResponse:
+        text = str(error).lower()
+        code = getattr(error, "sqlite_errorcode", None)
+        if (
+            code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+            or "locked" in text
+            or "busy" in text
+        ):
+            return StrictJSONResponse(
+                error_body(
+                    "CONFLICT",
+                    "Workspace database is temporarily busy; retry shortly",
+                    {"reason": "DATABASE_BUSY"},
+                ),
+                status_code=409,
+            )
+        return await internal_error_handler(_, error)
 
     @app.exception_handler(Exception)
     async def internal_error_handler(

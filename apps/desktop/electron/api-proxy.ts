@@ -229,8 +229,12 @@ export function createApiProxy(
     },
     getSystemHealth: () => apiRequest(engine, fetcher, 'GET', '/api/v1/system/health'),
     getSystemStatus: () => apiRequest(engine, fetcher, 'GET', '/api/v1/system/status'),
-    getJob: (jobId) => apiRequest(engine, fetcher, 'GET', `/api/v1/jobs/${encodeURIComponent(jobId)}`),
-    cancelJob: (jobId) => apiRequest(engine, fetcher, 'POST', `/api/v1/jobs/${encodeURIComponent(jobId)}/cancel`),
+    getJob: (jobId) => isRunId(jobId)
+      ? apiRequest(engine, fetcher, 'GET', `/api/v1/jobs/${encodeURIComponent(jobId)}`)
+      : Promise.resolve(invalidArgument()),
+    cancelJob: (jobId) => isRunId(jobId)
+      ? apiRequest(engine, fetcher, 'POST', `/api/v1/jobs/${encodeURIComponent(jobId)}/cancel`)
+      : Promise.resolve(invalidArgument()),
     getDataCoverage: () => apiRequest(engine, fetcher, 'GET', '/api/v1/data/coverage', undefined, 60_000),
     startDataSync: (body) => apiRequest(engine, fetcher, 'POST', '/api/v1/data/sync', body),
     getLatestRegime: () => apiRequest(engine, fetcher, 'GET', '/api/v1/regime/latest'),
@@ -265,12 +269,22 @@ export function createApiProxy(
       : Promise.resolve(invalidArgument()),
     startBacktest: (body) => apiRequest(engine, fetcher, 'POST', '/api/v1/backtests', body),
     listBacktests: (query) => apiRequest(engine, fetcher, 'GET', `/api/v1/backtests${queryString(query)}`),
-    getBacktestDetail: (runId) => apiRequest(engine, fetcher, 'GET', `/api/v1/backtests/${encodeURIComponent(runId)}`, undefined, 60_000),
-    getBacktestNav: (runId, query) => apiRequest(engine, fetcher, 'GET', `/api/v1/backtests/${encodeURIComponent(runId)}/nav${queryString(query)}`, undefined, 60_000),
-    getBacktestQuantiles: (runId, query) => apiRequest(engine, fetcher, 'GET', `/api/v1/backtests/${encodeURIComponent(runId)}/quantiles${queryString(query)}`),
-    listBacktestTrades: (runId, query) => apiRequest(engine, fetcher, 'GET', `/api/v1/backtests/${encodeURIComponent(runId)}/trades${queryString(query)}`, undefined, 60_000),
+    getBacktestDetail: (runId) => isRunId(runId)
+      ? apiRequest(engine, fetcher, 'GET', `/api/v1/backtests/${encodeURIComponent(runId)}`, undefined, 60_000)
+      : Promise.resolve(invalidArgument()),
+    getBacktestNav: (runId, query) => isRunId(runId)
+      ? apiRequest(engine, fetcher, 'GET', `/api/v1/backtests/${encodeURIComponent(runId)}/nav${queryString(query)}`, undefined, 60_000)
+      : Promise.resolve(invalidArgument()),
+    getBacktestQuantiles: (runId, query) => isRunId(runId)
+      ? apiRequest(engine, fetcher, 'GET', `/api/v1/backtests/${encodeURIComponent(runId)}/quantiles${queryString(query)}`)
+      : Promise.resolve(invalidArgument()),
+    listBacktestTrades: (runId, query) => isRunId(runId)
+      ? apiRequest(engine, fetcher, 'GET', `/api/v1/backtests/${encodeURIComponent(runId)}/trades${queryString(query)}`, undefined, 60_000)
+      : Promise.resolve(invalidArgument()),
     listDataSyncRuns: (query) => apiRequest(engine, fetcher, 'GET', `/api/v1/data/sync-runs${queryString(query)}`),
-    getDataSyncRun: (runId, query) => apiRequest(engine, fetcher, 'GET', `/api/v1/data/sync-runs/${encodeURIComponent(runId)}${queryString(query)}`, undefined, 60_000),
+    getDataSyncRun: (runId, query) => isRunId(runId)
+      ? apiRequest(engine, fetcher, 'GET', `/api/v1/data/sync-runs/${encodeURIComponent(runId)}${queryString(query)}`, undefined, 60_000)
+      : Promise.resolve(invalidArgument()),
     listJournalTrades: (query) => apiRequest(engine, fetcher, 'GET', `/api/v1/journal/trades${queryString(query)}`),
     createJournalTrade: (body) => apiRequest(engine, fetcher, 'POST', '/api/v1/journal/trades', body),
     updateJournalTrade: (tradeId, body) => isPositiveInteger(tradeId)

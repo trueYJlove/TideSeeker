@@ -110,11 +110,13 @@ def _check_call(node: ast.Call, locals_: set[str]) -> None:
             isinstance(option, ast.Constant) and option.value is False
         ):
             raise _error(node, f"{keyword}=True may read future observations")
-    if method == "fill_null" and (strategy := keywords.get("strategy")) is not None:
-        if not isinstance(strategy, ast.Constant) or strategy.value not in (
-            "forward",
-            "zero",
-            "one",
+    if method == "fill_null":
+        if len(node.args) >= 2 and "strategy" in keywords:
+            raise _error(node, "fill_null strategy specified multiple times")
+        strategy = node.args[1] if len(node.args) >= 2 else keywords.get("strategy")
+        if strategy is not None and (
+            not isinstance(strategy, ast.Constant)
+            or strategy.value not in ("forward", "zero", "one")
         ):
             raise _error(node, "fill_null strategy must be forward, zero or one")
     for arg in node.args:

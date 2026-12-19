@@ -100,22 +100,27 @@ class WorkspaceRepository:
                     f"SELECT COUNT(*) FROM data_sync_runs{where}", parameters
                 ).fetchone()[0]
             )
-            rows = db.execute(
-                f"""SELECT * FROM data_sync_runs{where}
-                ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?""",
-                [*parameters, limit, offset],
+            rows = list(
+                db.execute(
+                    f"""SELECT * FROM data_sync_runs{where}
+                    ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?""",
+                    [*parameters, limit, offset],
+                )
             )
+            counts_by_run: dict[str, dict[str, int]] = {}
+            if rows:
+                run_ids = [str(row["id"]) for row in rows]
+                placeholders = ",".join("?" for _ in run_ids)
+                for run_id, state, count in db.execute(
+                    f"""SELECT run_id, status, COUNT(*) FROM sync_checkpoints
+                    WHERE run_id IN ({placeholders}) GROUP BY run_id, status""",
+                    run_ids,
+                ):
+                    counts_by_run.setdefault(str(run_id), {})[str(state)] = int(count)
             items: list[dict[str, object]] = []
             for row in rows:
                 item = _public_sync_run(row)
-                counts = {
-                    str(state): int(count)
-                    for state, count in db.execute(
-                        """SELECT status, COUNT(*) FROM sync_checkpoints
-                        WHERE run_id=? GROUP BY status""",
-                        (item["id"],),
-                    )
-                }
+                counts = counts_by_run.get(str(item["id"]), {})
                 total_checkpoints = sum(counts.values())
                 items.append(
                     {
@@ -180,7 +185,7 @@ class WorkspaceRepository:
     def list_strategies(self, archived: bool = False) -> list[dict[str, object]]:
         """Merge database records with builtin and workspace YAML metadata."""
         strategies: dict[str, dict[str, object]] = {}
-        builtin_dir = Path(__file__).resolve().parents[5] / "strategies" / "builtin"
+        builtin_dir = BUILTIN_STRATEGIES
         for directory, is_builtin in (
             (builtin_dir, True),
             (self._path.parent / "strategies", False),
@@ -214,9 +219,25 @@ class WorkspaceRepository:
                 }
         with transaction(self._path) as db:
             db.row_factory = sqlite3.Row
-            for strategy_id, item in strategies.items():
-                if not item["is_builtin"]:
-                    item["record_revision"] = strategy_revision_floor(db, strategy_id)
+            custom_ids = [
+                strategy_id
+                for strategy_id, item in strategies.items()
+                if not item["is_builtin"]
+            ]
+            if custom_ids:
+                placeholders = ",".join("?" for _ in custom_ids)
+                floors = {
+                    str(strategy_id): int(last_revision)
+                    for strategy_id, last_revision in db.execute(
+                        f"""SELECT strategy_id, last_record_revision
+                        FROM purged_strategies WHERE strategy_id IN ({placeholders})""",
+                        custom_ids,
+                    )
+                }
+                for strategy_id in custom_ids:
+                    strategies[strategy_id]["record_revision"] = floors.get(
+                        strategy_id, 0
+                    )
             for row in db.execute(
                 """SELECT id, version, content_hash, is_builtin, is_active, updated_at,
                        archived_at, record_revision

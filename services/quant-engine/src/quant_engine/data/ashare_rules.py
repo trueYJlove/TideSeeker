@@ -26,7 +26,7 @@ def normalize_code(value: str) -> str:
     if match is None:
         raise ValueError(f"Invalid A-share code: {value!r}")
     prefix, digits, suffix = match.groups()
-    if digits.startswith(("600", "601", "603", "605", "688")):
+    if digits.startswith(("600", "601", "603", "605", "688", "689")):
         exchange = "SH"
     elif digits.startswith(("00", "300", "301")):
         exchange = "SZ"
@@ -116,7 +116,9 @@ def _st_observation(row: Row, day: date) -> tuple[bool, bool]:
     if close is None or previous is None or previous <= 0:
         return False, False
     upper, lower = price_limits(previous, "MAIN", day, is_st=True, listing_age=5)
-    return close in (upper, lower), abs(close / previous - 1) > 0.052 + 1e-12
+    at_limit = close in (upper, lower)
+    breach = (not at_limit) and (close > upper + 1e-12 or close < lower - 1e-12)
+    return at_limit, breach
 
 
 def validate_stock_bar(row: Row) -> None:
@@ -263,6 +265,10 @@ def _build_completed_bar(
     listing_age = pos - first if listed >= calendar_start else max(pos - first, 5)
     previous_close = number(bar["pre_close"])
     assert previous_close is not None
+    if suspended and previous_close <= 0:
+        fallback_close = number(bar.get("close"))
+        if fallback_close is not None and fallback_close > 0:
+            previous_close = fallback_close
     bar["up_limit"], bar["down_limit"] = price_limits(
         previous_close,
         board,

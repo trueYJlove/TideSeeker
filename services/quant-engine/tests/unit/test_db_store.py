@@ -334,3 +334,26 @@ def test_parquet_schema_and_version_are_checked(
     daily_bars.write_parquet(path, metadata={"schema_version": "2"})
     with pytest.raises(ValueError, match="schema_version '2'"):
         parquet.read("daily_bars")
+
+
+def test_streaming_backup_preview_roundtrip_and_no_leftover_parquet(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, daily_bars: pl.DataFrame
+) -> None:
+    from quant_engine.config import initialize_workspace
+    from quant_engine.db.sqlite import initialize_database
+    from quant_engine.workspace import bundle
+
+    root = tmp_path / "ws"
+    monkeypatch.setenv("QUANT_WORKSPACE_DIR", str(root))
+    config = initialize_workspace()
+    initialize_database(config.database_path)
+    parquet = store.ParquetStore(config.data_dir)
+    parquet.write("daily_bars", daily_bars, year=2025)
+    target = tmp_path / "stream.tidebackup"
+    exported = bundle.export_backup(config, target)
+    preview = bundle.preview_backup(target)
+    assert preview.preview_token == exported.preview_token
+    assert preview.start_date == exported.start_date
+    assert preview.end_date == exported.end_date
+    assert preview.file_count == exported.file_count
+    assert not list(tmp_path.glob(".tide-preview-*"))

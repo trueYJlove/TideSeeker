@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import {
   allowedOperators,
@@ -11,6 +12,46 @@ import {
   type StrategyConfig,
   type UniverseFilter,
 } from './helpers';
+
+function ListFilterInput({
+  ariaLabel,
+  value,
+  disabled,
+  onChange,
+}: {
+  ariaLabel: string;
+  value: UniverseFilter['value'];
+  disabled: boolean;
+  onChange: (next: string[]) => void;
+}) {
+  const [draftText, setDraftText] = useState(() => filterValueText(value));
+  const [lastEmitted, setLastEmitted] = useState(() => filterValueText(value));
+
+  useEffect(() => {
+    const serialized = filterValueText(value);
+    if (serialized !== lastEmitted) {
+      setDraftText(serialized);
+      setLastEmitted(serialized);
+    }
+  }, [lastEmitted, value]);
+
+  return (
+    <input
+      aria-label={ariaLabel}
+      className="field-input !min-h-8 text-xs"
+      value={draftText}
+      onChange={(event) => {
+        const raw = event.target.value;
+        const parsed = raw.split(',').map((item) => item.trim()).filter(Boolean);
+        setDraftText(raw);
+        setLastEmitted(parsed.join(', '));
+        onChange(parsed);
+      }}
+      placeholder="多个值用逗号分隔"
+      disabled={disabled}
+    />
+  );
+}
 
 export function UniverseFilterTable({
   config,
@@ -187,29 +228,25 @@ export function UniverseFilterTable({
                             </option>
                           ))}
                         </select>
+                      ) : listOperator ? (
+                        <ListFilterInput
+                          ariaLabel={'筛选值 ' + String(index + 1)}
+                          value={filter.value}
+                          disabled={readOnly || busy}
+                          onChange={(nextValues) => updateFilter(index, { ...filter, value: nextValues })}
+                        />
                       ) : (
                         <input
                           aria-label={'筛选值 ' + String(index + 1)}
                           className="field-input !min-h-8 text-xs"
-                          value={
-                            listOperator
-                              ? filterValueText(filter.value)
-                              : typeof filter.value === 'string'
-                                ? filter.value
-                                : ''
-                          }
+                          value={typeof filter.value === 'string' ? filter.value : ''}
                           onChange={(event) =>
                             updateFilter(index, {
                               ...filter,
-                              value: listOperator
-                                ? event.target.value
-                                    .split(',')
-                                    .map((item) => item.trim())
-                                    .filter(Boolean)
-                                : event.target.value,
+                              value: event.target.value,
                             })
                           }
-                          placeholder={listOperator ? '多个值用逗号分隔' : '输入文本'}
+                          placeholder="输入文本"
                           disabled={readOnly || busy}
                         />
                       )}

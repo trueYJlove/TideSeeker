@@ -173,3 +173,52 @@ def test_inconsistent_market_units_are_rejected(daily_bars: pl.DataFrame) -> Non
 def test_non_a_share_codes_have_no_stock_board(code: str) -> None:
     with pytest.raises(ValueError):
         board_for_code(code)
+
+
+def test_star_cdr_689_normalizes_to_star_board() -> None:
+    from quant_engine.data.ashare_rules import board_for_code, normalize_code
+
+    assert normalize_code("689009") == "689009.SH"
+    assert board_for_code("689009.SH") == "STAR"
+
+
+def test_low_priced_st_limit_touch_is_not_flagged_as_breach() -> None:
+    from quant_engine.data.ashare_rules import _st_observation
+
+    # 1.10 * 1.05 = 1.155 -> ROUND_HALF_UP 1.16 (+5.45% > 5.2% raw ratio)
+    at_limit, breach = _st_observation(
+        {"close": 1.16, "pre_close": 1.10}, date(2025, 1, 2)
+    )
+    assert at_limit is True
+    assert breach is False
+
+
+def test_suspended_bar_after_zero_pre_close_ipo_uses_close_for_limits() -> None:
+    from quant_engine.data.ashare_rules import _build_completed_bar
+
+    bar = _build_completed_bar(
+        {
+            "ts_code": "600001.SH",
+            "trade_date": "2020-01-02",
+            "open": 10.0,
+            "high": 10.0,
+            "low": 10.0,
+            "close": 10.0,
+            "pre_close": 0.0,
+            "adj_factor": 1.0,
+            "volume": 100.0,
+            "amount": 1000.0,
+        },
+        code="600001.SH",
+        board="MAIN",
+        day=date(2020, 1, 3),
+        pos=6,
+        first=0,
+        listed=date(2020, 1, 2),
+        calendar_start=date(2020, 1, 1),
+        is_st=False,
+        suspended=True,
+        raw=None,
+    )
+    assert bar["up_limit"] == 11.0
+    assert bar["down_limit"] == 9.0

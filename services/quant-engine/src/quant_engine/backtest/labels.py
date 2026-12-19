@@ -191,7 +191,10 @@ def build_labels(
         exit_price = pl.col(f"_exit_{horizon}")
         if delist is not None:
             exit_price = (
-                pl.when(pl.col("_delist") <= pl.col("_session") + horizon + 1)
+                pl.when(
+                    (pl.col("_delist") <= pl.col("_session") + horizon + 1)
+                    | (pl.col("_delist").is_not_null() & exit_price.is_null())
+                )
                 .then(
                     pl.when(pl.col("_delist") > pl.col("_session") + 1).then(
                         pl.col("_settlement")

@@ -63,7 +63,7 @@
 - **五态市场风格路由**：基于市场广度、指数趋势斜率、大小盘风格差与恐慌指标识别 `大盘趋势 / 小盘趋势 / 大盘震荡 / 小盘震荡 / 风险防御`，结合 3 日确认与 5 日熔断冷却自动切换选股模型或空仓，支持盘后人工覆写视角。
 - **零前视偏差双层回测**：严格遵循 $T$ 日收盘生成信号、$T+1$ 日开盘价撮合成交，隔离停牌骨架行与复权因子；财报按 `effective_date` 执行 PIT 向后对齐（`asof backward`），输出组合净值、交易摩擦明细与 5/10 分组收益检验。
 - **白盒因子归因与因果守卫**：内置 15 个量价、估值与财务质量因子，透明展示原始值、截面百分位与加权贡献；CLI 支持扩展受限 Polars Python 因子插件，注册时强制执行 120/90 交易日截断因果性检查与 SHA-256 摘要信任校验。
-- **声明式策略工坊**：提供内置基线策略 [a_share_regime_v1.yaml](strategies/builtin/a_share_regime_v1.yaml) 与自定义策略编辑，支持结构化表单与 YAML 源码双向同步校验，并可一键带入回测实验室对比收益与回撤。
+- **声明式策略工坊**：提供两项内置基线策略——量价 + 基本面综合版 [a_share_regime_v1.yaml](strategies/builtin/a_share_regime_v1.yaml) 与面向免费 BaoStock 路径的纯量价版 [a_share_price_volume_v1.yaml](strategies/builtin/a_share_price_volume_v1.yaml)，支持自定义策略结构化表单与 YAML 源码双向同步校验，并可一键带入回测实验室对比收益与回撤。
 - **本地优先与人机复盘**：行情 Parquet、DuckDB 派生视图与 SQLite WAL 台账完全保存在本地工作区（默认 `~/.a-share-quant-workbench`，可通过 `QUANT_WORKSPACE_DIR` 自定义），与源码隔离；人工交易台账自动关联信号快照与同期模型 Top-K 基准。
 
 ---
@@ -94,8 +94,13 @@ pnpm --filter @tideseeker/desktop dev
 ```bash
 uv run quant-engine sync --provider baostock --start 2025-04-01 --end 2025-10-31
 uv run quant-engine regime --date 2025-10-31
-uv run quant-engine screen --strategy a_share_regime_v1 --date 2025-10-31
-uv run quant-engine backtest --strategy a_share_regime_v1
+uv run quant-engine screen --strategy a_share_price_volume_v1 --date 2025-10-31
+uv run quant-engine backtest --strategy a_share_price_volume_v1
+# 加载自定义因子插件（需显式传入 SHA-256 摘要信任文件字节）
+uv run quant-engine screen --strategy a_share_price_volume_v1 --date 2025-10-31 --plugin <path> --trust-plugin-sha256 <sha256>
+# 维护与契约工具（预览/清理旧行情代际、离线导出 OpenAPI 3.1 Schema）
+uv run quant-engine prune-market-generations --workspace <dir>
+uv run quant-engine export-openapi --output <file>
 ```
 
 > **数据源说明**：默认使用免费的 `baostock`（配合可选 `akshare` 补全中证全指）；若需 Tushare Pro 完整原始市值与财报披露数据，请设置环境变量 `TUSHARE_TOKEN` 后指定 `--provider tushare_pro`；亦可通过 `--provider local_parquet --source-dir <dir>` 导入本地标准化 Parquet 数据。
@@ -134,6 +139,8 @@ pnpm --filter @tideseeker/desktop run verify
 
 </details>
 
+- [用户使用手册](docs/user_guide.md) —— 15 分钟首次闭环、五页操作流程与日常盘后 SOP
+- [Windows x64 便携内测版说明](docs/windows-beta.md) —— 免安装便携包启动、工作区隔离与校验步骤
 - [系统架构蓝图](ARCHITECTURE.md) —— 跨层数据流、五页交互职责与进程握手契约
 - [V0.1 后端技术规格书](docs/specs/V0.1_BACKEND_SPEC.md) —— 数据结构、PIT 对齐、状态机与回测细则
 - [工作区记录管理与升级说明](docs/record-lifecycle.md) —— 回收站清理、SQLite 迁移备份与旧代际清理说明
@@ -145,8 +152,8 @@ pnpm --filter @tideseeker/desktop run verify
 ## 演进路线
 
 - **V0.1（已完成）**：增量 ETL 与多源适配、五态市场状态机、15 个内置因子与插件因果守卫、双层回测引擎、CLI 与本地 HTTP 服务。
-- **V0.5 – V0.6（当前）**：今日决策看板、个股归因详情、策略工坊、风格回测实验室、交易复盘与数据中心五页桌面工作台，支持深浅主题与平滑交互。
-- **V1.0（规划中）**：软排雷标签闭环、人机 Alpha 归因报告、图形化策略编排器与跨平台轻量安装包分发。
+- **V0.5 – V0.6（当前）**：今日决策看板、个股归因详情、策略工坊、风格回测实验室、交易复盘与数据中心五页桌面工作台，支持深浅主题、工作区备份预览/恢复、行情快照代际管理与 Windows x64 便携内测构建（`tools/windows_beta/`）。
+- **V1.0（规划中）**：软排雷标签闭环、人机 Alpha 归因报告、图形化策略编排器与跨平台正式安装包分发。
 
 ---
 

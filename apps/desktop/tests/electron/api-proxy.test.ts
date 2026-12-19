@@ -114,4 +114,22 @@ describe('Local API main-process proxy', () => {
       ]);
     expect(fetcher).toHaveBeenCalledTimes(before);
   });
+
+  it('rejects path-traversal run or job identifiers on all parameterized routes', async () => {
+    const { proxy, fetcher } = setup();
+    const calls = [
+      proxy.getJob('..'),
+      proxy.cancelJob('../other'),
+      proxy.getBacktestDetail('..'),
+      proxy.getBacktestNav('..'),
+      proxy.getBacktestQuantiles('..'),
+      proxy.listBacktestTrades('..'),
+      proxy.getDataSyncRun('..'),
+    ];
+    const results = await Promise.all(calls);
+    expect(results.map((item) => ('error' in item ? item.error.code : 'unexpected-success'))).toEqual(
+      Array(7).fill('INVALID_ARGUMENT'),
+    );
+    expect(fetcher).not.toHaveBeenCalled();
+  });
 });

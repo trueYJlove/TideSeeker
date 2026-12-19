@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, nativeTheme, session } from 'electron';
+import { app, BrowserWindow, dialog, Menu, nativeTheme, session } from 'electron';
 import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -134,6 +134,18 @@ if (!hasSingleInstance) {
     };
     window.webContents.on('will-navigate', blockUntrustedNavigation);
     window.webContents.on('will-redirect', blockUntrustedNavigation);
+    window.webContents.on('will-attach-webview', (event) => event.preventDefault());
+    window.webContents.on('will-prevent-unload', (event) => {
+      const choice = dialog.showMessageBoxSync(window, {
+        type: 'question',
+        buttons: ['留在当前页', '放弃并关闭'],
+        defaultId: 0,
+        cancelId: 0,
+        title: '未保存的草稿',
+        message: '当前有尚未保存的策略修改，确定要关闭窗口吗？',
+      });
+      if (choice === 1) event.preventDefault();
+    });
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     window.once('ready-to-show', () => window.show());
     window.on('closed', () => {
@@ -163,6 +175,7 @@ if (!hasSingleInstance) {
   app.on('activate', () => openMainWindow());
   app.whenReady().then(async () => {
     if (process.platform !== 'darwin') Menu.setApplicationMenu(null);
+    session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
     applyContentSecurityPolicy();
     registerIpcBridge(engine, () => mainWindow, {
       setTheme: (theme) => applyWindowTheme(mainWindow, theme),

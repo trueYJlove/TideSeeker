@@ -177,7 +177,7 @@ function usePanelHeight(loading: boolean) {
     if (!node) return;
     node.style.minHeight = loading && height.current ? `${height.current}px` : '';
     if (!loading) height.current = node.offsetHeight;
-  });
+  }, [loading]);
   return panel;
 }
 
