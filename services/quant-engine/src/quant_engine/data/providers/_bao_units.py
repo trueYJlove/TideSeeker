@@ -151,16 +151,18 @@ class FactorContext:
             if not native or not published or native == published:
                 return set()
             # Matching raw prices alone never authorize an arbitrary ratio.
-            scale = 1.0
-            carried: set[date] = set()
-            for split in sorted(resets, reverse=True):
-                if split > day:
-                    continue
-                before, after = resets[split]
-                carried.add(split)
-                scale *= before / after
-                if self.trusted and isclose(native * scale, published, rel_tol=1e-12):
-                    return carried
+            eligible = [split for split in sorted(resets) if split <= day]
+            for order in (reversed(eligible), eligible):
+                scale = 1.0
+                carried: set[date] = set()
+                for split in order:
+                    before, after = resets[split]
+                    carried.add(split)
+                    scale *= before / after
+                    if self.trusted and isclose(
+                        native * scale, published, rel_tol=1e-12
+                    ):
+                        return carried
             raise _reject(symbol, day)
         return set()
 

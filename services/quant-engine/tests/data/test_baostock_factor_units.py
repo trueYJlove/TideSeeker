@@ -289,3 +289,93 @@ def test_increment_after_reset_replays_the_correct_warmup_segment(
     warmup = retry.fetch(_TARGET, window)["daily_bars"]
     assert warmup[0]["adj_factor"] == 119.960317
     assert warmup[1]["adj_factor"] == pytest.approx(119.960317)
+
+
+def test_carry_matches_earlier_reset_prefix_when_later_reset_unrebased() -> None:
+    from quant_engine.data.providers._bao_units import FactorContext
+
+    actions: list[Row] = [
+        {
+            "dividOperateDate": day,
+            "foreAdjustFactor": fore,
+            "backAdjustFactor": back,
+        }
+        for day, fore, back in (
+            ("2020-08-14", "0.846987", "114.364397"),
+            ("2020-11-16", "0.846987", "115.094135"),
+            ("2020-11-19", "0.846987", "112.152874"),
+            ("2020-11-20", "0.846987", "115.094135"),
+            ("2023-08-25", "1.000000", "135.886551"),
+            ("2025-01-09", "1.000000", "134.284605"),
+        )
+    ]
+    native = 134.284605
+    expected_scale = 114.364397 / 115.094135
+    published = native * expected_scale
+    overlap_day = date(2026, 12, 14)
+
+    def make_bars() -> list[Row]:
+        return [
+            {
+                "ts_code": "000002.SZ",
+                "trade_date": overlap_day.isoformat(),
+                "open": 3.07,
+                "high": 3.09,
+                "low": 3.02,
+                "close": 3.07,
+                "pre_close": 3.03,
+                "volume": 323678703.0,
+                "amount": 990000000.0,
+                "adj_factor": native,
+                "is_suspended": False,
+            },
+            {
+                "ts_code": "000002.SZ",
+                "trade_date": "2026-12-15",
+                "open": 3.03,
+                "high": 3.04,
+                "low": 2.98,
+                "close": 2.99,
+                "pre_close": 3.07,
+                "volume": 209536906.0,
+                "amount": 630000000.0,
+                "adj_factor": native,
+                "is_suspended": False,
+            },
+        ]
+
+    window = DateRange(date(2026, 12, 15), date(2026, 12, 18))
+    edge = dict(make_bars()[0], adj_factor=published)
+    context = FactorContext(
+        start=window.start,
+        end=window.end,
+        edges={("000002.SZ", overlap_day): edge},
+        trusted=True,
+    )
+    bars = make_bars()
+    context.repair("000002.SZ", bars, actions, window)
+    assert bars[0]["adj_factor"] == pytest.approx(published, rel=1e-12)
+    assert bars[1]["adj_factor"] == pytest.approx(published, rel=1e-12)
+
+    # Untrusted context must still reject.
+    untrusted = FactorContext(
+        start=window.start,
+        end=window.end,
+        edges={("000002.SZ", overlap_day): edge},
+        trusted=False,
+    )
+    with pytest.raises(MarketValidationError) as exc_info:
+        untrusted.repair("000002.SZ", make_bars(), actions, window)
+    assert exc_info.value.code == ValidationCode.ADJUSTMENT
+
+    # Arbitrary uncorroborated factor must still reject.
+    bad_edge = dict(make_bars()[0], adj_factor=130.0)
+    bad_context = FactorContext(
+        start=window.start,
+        end=window.end,
+        edges={("000002.SZ", overlap_day): bad_edge},
+        trusted=True,
+    )
+    with pytest.raises(MarketValidationError) as exc_info2:
+        bad_context.repair("000002.SZ", make_bars(), actions, window)
+    assert exc_info2.value.code == ValidationCode.ADJUSTMENT
