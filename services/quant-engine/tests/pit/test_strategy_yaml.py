@@ -103,3 +103,82 @@ def test_invalid_macro_routes_are_rejected(tmp_path: Path) -> None:
     )
     with pytest.raises(ValueError, match="macro_routes reference unknown"):
         load_strategy(unknown, FactorRegistry())
+
+
+def test_short_term_builtin_strategy_loads_and_validates(tmp_path: Path) -> None:
+    builtin_dir = Path(__file__).resolve().parents[4] / "strategies/builtin"
+    registry = FactorRegistry()
+    st = load_strategy(builtin_dir / "a_share_st_momentum_v1.yaml", registry)
+    assert st.uses_sentiment_routes()
+    assert not st.uses_macro_routes()
+    assert st.sentiment_routes == {
+        "ST_BULL_ACTIVE": "bull_momentum",
+        "ST_OSC_ACTIVE": "osc_pullback",
+        "ST_BEAR_REBOUND": "bear_rebound",
+        "ST_CASH_DEFENSE": "cash_defense",
+    }
+    assert st.sub_strategies["bull_momentum"].top_k == 3
+    assert st.sub_strategies["bull_momentum"].sell_rank_buffer == 400
+    assert st.sub_strategies["bull_momentum"].exit_mode == "rank"
+    assert st.sub_strategies["bull_momentum"].max_holding_days is None
+    assert len(st.sub_strategies["bull_momentum"].factors) == 7
+    factor_ids = {f.id for f in st.sub_strategies["bull_momentum"].factors}
+    assert {"log_price", "turnover_5d"}.issubset(factor_ids)
+    assert st.sub_strategies["osc_pullback"].top_k == 2
+    assert st.sub_strategies["bear_rebound"].max_position_weight == 0.25
+    assert st.sub_strategies["cash_defense"].top_k == 0
+
+    original = (builtin_dir / "a_share_st_momentum_v1.yaml").read_text(encoding="utf-8")
+    # Mutually exclusive macro_routes + sentiment_routes
+    both = tmp_path / "both.yaml"
+    both.write_text(
+        original
+        + "\nmacro_routes:\n  MACRO_BULL: bull_momentum\n"
+        + "  MACRO_DEFENSIVE: cash_defense\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        load_strategy(both, registry)
+
+    # Missing sentiment route key
+    missing = tmp_path / "missing_st.yaml"
+    missing.write_text(
+        original.replace("  ST_CASH_DEFENSE: cash_defense\n", ""), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="sentiment_routes must cover"):
+        load_strategy(missing, registry)
+
+    # Half-set trailing stop
+    half_trail = tmp_path / "half_trail.yaml"
+    half_trail.write_text(
+        original.replace(
+            "    exit_mode: rank\n",
+            "    exit_mode: rank\n    trailing_stop_activate_pct: 0.10\n",
+            1,
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="must be set together"):
+        load_strategy(half_trail, registry)
+
+    # sell_rank_buffer combined with exit_mode='rules'
+    mixed = tmp_path / "mixed.yaml"
+    mixed.write_text(
+        original.replace("    exit_mode: rank\n", "    exit_mode: rules\n", 1),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="sell_rank_buffer cannot be combined"):
+        load_strategy(mixed, registry)
+
+    # Risk controls on cash-only branch
+    cash_risk = tmp_path / "cash_risk.yaml"
+    cash_risk.write_text(
+        original.replace(
+            "  cash_defense:\n    top_k: 0",
+            "  cash_defense:\n    top_k: 0\n    max_holding_days: 5",
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="cash-only sub-strategy"):
+        load_strategy(cash_risk, registry)
+

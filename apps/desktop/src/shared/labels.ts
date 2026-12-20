@@ -28,6 +28,24 @@ const REGIME_LABELS: Record<string, string> = {
   BEAR_RISK_OFF: '风险防御',
 };
 
+const SHORT_TERM_STATE_LABELS: Record<string, string> = {
+  ST_BULL_ACTIVE: '牛市积极',
+  ST_OSC_ACTIVE: '震荡活跃',
+  ST_BEAR_REBOUND: '熊市反抽',
+  ST_CASH_DEFENSE: '空仓防御',
+};
+
+const TRADE_REASON_LABELS: Record<string, string> = {
+  REBALANCE: '调仓',
+  PENDING: '延迟卖出',
+  DELIST: '退市强平',
+  MAX_HOLD: '满期卖出',
+  STOP_LOSS: '止损卖出',
+  TRAILING_STOP: '移动止盈',
+  REGIME_EXIT: '转空清仓',
+  REGIME_TRIM: '减仓修剪',
+};
+
 const SYNC_STATUS_LABELS: Record<string, string> = {
   DONE: '已完成',
   SUCCEEDED: '已完成',
@@ -55,6 +73,15 @@ export function boardLabel(board: string | null | undefined): string {
 export function regimeLabel(regime: string | null | undefined): string {
   if (!regime) return '暂无市场状态';
   return REGIME_LABELS[regime] ?? regime;
+}
+
+export function shortTermStateLabel(state: string | null | undefined): string {
+  if (!state) return '暂无短线状态';
+  return SHORT_TERM_STATE_LABELS[state] ?? state;
+}
+
+export function tradeReasonLabel(reason: string): string {
+  return TRADE_REASON_LABELS[reason] ?? reason;
 }
 
 export function syncRunStatusLabel(status: string): string {

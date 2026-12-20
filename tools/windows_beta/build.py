@@ -218,6 +218,7 @@ def inventory(home: Path) -> dict:
         "resources/strategies/builtin/a_share_mf_quality_v1.yaml",
         "resources/strategies/builtin/a_share_mf_core_v2.yaml",
         "resources/strategies/builtin/a_share_mf_all_a_v2.yaml",
+        "resources/strategies/builtin/a_share_st_momentum_v1.yaml",
         "resources/services/quant-engine/runtime/python.exe",
         "resources/services/data-adapters/runtime/python.exe",
     ):

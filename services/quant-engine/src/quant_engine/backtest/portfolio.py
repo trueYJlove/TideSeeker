@@ -57,13 +57,18 @@ _MULTI_FACTOR_20D = (
     "a_share_mf_core_v2",
     "a_share_mf_all_a_v2",
 )
+_SHORT_TERM_1D = ("a_share_st_momentum_v1",)
 _MACRO_NO_FORCE_REBALANCE = ("a_share_mf_core_v2", "a_share_mf_all_a_v2")
 
 
 def rebalance_interval(strategy_id: str, override: int | None = None) -> int:
     if override is not None:
         return override
-    return 20 if strategy_id in _MULTI_FACTOR_20D else 5
+    if strategy_id in _MULTI_FACTOR_20D:
+        return 20
+    if strategy_id in _SHORT_TERM_1D:
+        return 1
+    return 5
 
 
 def default_regime_rebalance(strategy_id: str, override: bool | None = None) -> bool:
@@ -199,8 +204,32 @@ class _QuoteBook:
 class _Position:
     shares: float
     bought: date
+    entry_session: int
+    entry_price: float
+    peak_close: float
     last_close: float
     pending_sell: bool = False
+    exit_mode: str = "rank"
+    max_holding_days: int | None = None
+    stop_loss_pct: float | None = None
+    trailing_stop_activate_pct: float | None = None
+    trailing_stop_drawdown_pct: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _RouteSpec:
+    regime: str | None
+    route_key: str | None
+    top_k: int
+    sell_buffer: int
+    max_position_weight: float | None = None
+    exit_mode: str = "rank"
+    max_holding_days: int | None = None
+    stop_loss_pct: float | None = None
+    trailing_stop_activate_pct: float | None = None
+    trailing_stop_drawdown_pct: float | None = None
+    is_panic_veto: bool = False
+    has_panic_flag: bool = False
 
 
 @dataclass(slots=True)
@@ -299,6 +328,8 @@ class _Portfolio:
         rank: int,
         quote: _Quote | None,
         budget: float,
+        session: int,
+        spec: _RouteSpec | None = None,
     ) -> None:
         price = quote.mark(quote.open) if quote is not None else None
         if (
@@ -331,7 +362,23 @@ class _Portfolio:
         commission = self._commission(gross)
         cash_change = -(gross + commission)
         self.cash = max(0.0, self.cash + cash_change)
-        self.holdings[ticker] = _Position(shares, day, price)
+        self.holdings[ticker] = _Position(
+            shares,
+            day,
+            session,
+            fill,
+            fill,
+            price,
+            exit_mode=spec.exit_mode if spec is not None else "rank",
+            max_holding_days=spec.max_holding_days if spec is not None else None,
+            stop_loss_pct=spec.stop_loss_pct if spec is not None else None,
+            trailing_stop_activate_pct=(
+                spec.trailing_stop_activate_pct if spec is not None else None
+            ),
+            trailing_stop_drawdown_pct=(
+                spec.trailing_stop_drawdown_pct if spec is not None else None
+            ),
+        )
         self.trades.append(
             (
                 day,
@@ -367,6 +414,7 @@ class _Portfolio:
             close = quote.mark(quote.close) if quote is not None else None
             if close is not None:
                 held.last_close = close
+                held.peak_close = max(held.peak_close, close)
         return fsum(held.shares * held.last_close for held in self.holdings.values())
 
 
@@ -402,6 +450,46 @@ def _should_rebalance(
     )
 
 
+def _rule_exit_reason(
+    held: _Position, spec: _RouteSpec, session: int
+) -> str | None:
+    sl_candidates = [
+        value for value in (held.stop_loss_pct, spec.stop_loss_pct) if value is not None
+    ]
+    stop_loss = min(sl_candidates) if sl_candidates else None
+    if stop_loss is not None and held.last_close <= held.entry_price * (
+        1.0 - stop_loss
+    ):
+        return "STOP_LOSS"
+    trail_act: float | None
+    trail_dd: float | None
+    if (
+        spec.trailing_stop_activate_pct is not None
+        and spec.trailing_stop_drawdown_pct is not None
+    ):
+        trail_act = spec.trailing_stop_activate_pct
+        trail_dd = spec.trailing_stop_drawdown_pct
+    else:
+        trail_act = held.trailing_stop_activate_pct
+        trail_dd = held.trailing_stop_drawdown_pct
+    if (
+        trail_act is not None
+        and trail_dd is not None
+        and held.peak_close >= held.entry_price * (1.0 + trail_act)
+        and held.last_close <= held.peak_close * (1.0 - trail_dd)
+    ):
+        return "TRAILING_STOP"
+    hold_candidates = [
+        value
+        for value in (held.max_holding_days, spec.max_holding_days)
+        if value is not None
+    ]
+    max_hold = min(hold_candidates) if hold_candidates else None
+    if max_hold is not None and session - held.entry_session >= max_hold:
+        return "MAX_HOLD"
+    return None
+
+
 def _execute_session_orders(
     portfolio: _Portfolio,
     book: _QuoteBook,
@@ -409,23 +497,86 @@ def _execute_session_orders(
     session: int,
     day: date,
     previous: date | None,
-    limit: int,
-    sell_buffer: int,
+    spec: _RouteSpec,
     can_rebalance: bool,
     ranked_today: list[tuple[int, str]],
 ) -> dict[str, _Quote | None]:
+    limit = spec.top_k
     keep_targets = (
-        {code for rank, code in ranked_today if rank <= sell_buffer}
+        {code for rank, code in ranked_today if rank <= spec.sell_buffer}
         if limit > 0
         else set()
     )
     quotes = {ticker: book.get(ticker, session) for ticker in portfolio.holdings}
+    sold_today: set[str] = set()
     for ticker, held in list(portfolio.holdings.items()):
         if ticker in delisted and delisted[ticker] <= day:
             continue
-        if held.pending_sell or (can_rebalance and ticker not in keep_targets):
-            reason = "PENDING" if held.pending_sell else "REBALANCE"
+        reason: str | None = None
+        uses_rules = held.exit_mode == "rules" or spec.exit_mode == "rules"
+        if held.pending_sell:
+            reason = "PENDING"
+        elif can_rebalance and limit == 0:
+            if uses_rules and spec.has_panic_flag:
+                if spec.is_panic_veto:
+                    reason = "REGIME_EXIT"
+            else:
+                reason = (
+                    "REGIME_EXIT"
+                    if (uses_rules or spec.has_panic_flag)
+                    else "REBALANCE"
+                )
+        if reason is None and previous is not None and held.bought != day:
+            reason = _rule_exit_reason(held, spec, session)
+        if (
+            reason is None
+            and can_rebalance
+            and spec.exit_mode != "rules"
+            and held.exit_mode != "rules"
+        ):
+            if ticker not in keep_targets:
+                reason = "REBALANCE"
+        if reason is not None:
             portfolio.sell_open(day, previous, ticker, quotes[ticker], reason)
+            sold_today.add(ticker)
+    if can_rebalance and limit > 0 and len(portfolio.holdings) > limit:
+        if spec.exit_mode == "rules":
+            trimmable = [
+                (
+                    held.entry_session,
+                    held.last_close / held.entry_price
+                    if held.entry_price > 0
+                    else 0.0,
+                    ticker,
+                )
+                for ticker, held in portfolio.holdings.items()
+                if not held.pending_sell
+                and held.bought != day
+                and not (ticker in delisted and delisted[ticker] <= day)
+            ]
+            trimmable.sort()
+            excess = len(portfolio.holdings) - limit
+            for _, _, ticker in trimmable[:excess]:
+                portfolio.sell_open(
+                    day, previous, ticker, quotes[ticker], "REGIME_TRIM"
+                )
+                sold_today.add(ticker)
+        elif spec.has_panic_flag:
+            rank_lookup = {code: rank for rank, code in ranked_today}
+            rank_trimmable = [
+                (-rank_lookup.get(ticker, 10**9), ticker)
+                for ticker, held in portfolio.holdings.items()
+                if not held.pending_sell
+                and held.bought != day
+                and not (ticker in delisted and delisted[ticker] <= day)
+            ]
+            rank_trimmable.sort()
+            excess = len(portfolio.holdings) - limit
+            for _, ticker in rank_trimmable[:excess]:
+                portfolio.sell_open(
+                    day, previous, ticker, quotes[ticker], "REGIME_TRIM"
+                )
+                sold_today.add(ticker)
     if (
         can_rebalance
         and previous is not None
@@ -442,6 +593,9 @@ def _execute_session_orders(
             day,
             previous,
             limit,
+            max_position_weight=spec.max_position_weight,
+            exclude_tickers=sold_today,
+            spec=spec,
         )
     return quotes
 
@@ -545,22 +699,56 @@ def simulate_portfolio(
     book = _QuoteBook(market)
     has_buffer = "sell_rank_buffer" in plans.columns
     has_branch = "branch" in plans.columns
+    has_panic_flag = "is_panic_veto" in plans.columns
+    optional_cols = (
+        "max_position_weight",
+        "exit_mode",
+        "max_holding_days",
+        "stop_loss_pct",
+        "trailing_stop_activate_pct",
+        "trailing_stop_drawdown_pct",
+        "is_panic_veto",
+    )
     cols = ["trade_date", "confirmed_regime", "top_k"]
     if has_branch:
         cols.append("branch")
     if has_buffer:
         cols.append("sell_rank_buffer")
-    route_plans: dict[date, tuple[str | None, str | None, int, int]] = {}
+    cols.extend(col for col in optional_cols if col in plans.columns)
+    route_plans: dict[date, _RouteSpec] = {}
     for row in plans.select(cols).iter_rows(named=True):
         day = row["trade_date"]
         regime = row["confirmed_regime"]
-        slots = row["top_k"]
+        slots = int(row["top_k"])
         route_key = row["branch"] if has_branch else regime
         buf = row["sell_rank_buffer"] if has_buffer else None
-        sell_buffer = buf if buf is not None and slots > 0 else slots
-        route_plans[day] = (regime, route_key, slots, sell_buffer)
-    top = max((slots for _, _, slots, _ in route_plans.values()), default=0)
-    max_buf = max((buf for _, _, _, buf in route_plans.values()), default=0)
+        sell_buffer = int(buf) if buf is not None and slots > 0 else slots
+        exit_mode = str(row.get("exit_mode") or "rank")
+        max_weight = row.get("max_position_weight")
+        max_hold = row.get("max_holding_days")
+        stop_loss = row.get("stop_loss_pct")
+        trail_act = row.get("trailing_stop_activate_pct")
+        trail_dd = row.get("trailing_stop_drawdown_pct")
+        route_plans[day] = _RouteSpec(
+            regime=regime,
+            route_key=route_key,
+            top_k=slots,
+            sell_buffer=sell_buffer,
+            max_position_weight=float(max_weight) if max_weight is not None else None,
+            exit_mode=exit_mode,
+            max_holding_days=int(max_hold) if max_hold is not None else None,
+            stop_loss_pct=float(stop_loss) if stop_loss is not None else None,
+            trailing_stop_activate_pct=float(trail_act)
+            if trail_act is not None
+            else None,
+            trailing_stop_drawdown_pct=float(trail_dd)
+            if trail_dd is not None
+            else None,
+            is_panic_veto=bool(row.get("is_panic_veto") or False),
+            has_panic_flag=has_panic_flag,
+        )
+    top = max((spec.top_k for spec in route_plans.values()), default=0)
+    max_buf = max((spec.sell_buffer for spec in route_plans.values()), default=0)
     candidates = _candidate_lists(ranked, max(min(2 * top, top + 15), max_buf))
     delisted = (
         dict(stocks.select("ts_code", "delist_date").drop_nulls().iter_rows())
@@ -569,6 +757,7 @@ def simulate_portfolio(
     )
     last_rebalance: int | None = None
     last_route_key: str | None = None
+    empty_spec = _RouteSpec(regime=None, route_key=None, top_k=0, sell_buffer=0)
     nav: list[tuple[object, ...]] = []
     for session, day in enumerate(sessions):
         if day < start or day > end:
@@ -580,10 +769,10 @@ def simulate_portfolio(
         )
         full_route = route_plans.get(previous) if previous is not None else None
         if full_route is not None:
-            regime, route_key, limit, sell_buffer = full_route
-            route: tuple[str | None, int] | None = (route_key, limit)
+            spec = full_route
+            route: tuple[str | None, int] | None = (spec.route_key, spec.top_k)
         else:
-            regime, route_key, limit, sell_buffer = None, None, 0, 0
+            spec = empty_spec
             route = None
         can_rebalance = _should_rebalance(
             route, last_rebalance, last_route_key, session, settings
@@ -600,22 +789,21 @@ def simulate_portfolio(
             session,
             day,
             previous,
-            limit,
-            sell_buffer,
+            spec,
             can_rebalance,
             ranked_today,
         )
         if can_rebalance and previous is not None:
             last_rebalance = session
         if full_route is not None:
-            last_route_key = route_key
+            last_route_key = full_route.route_key
         market_value = portfolio.close_day(day, previous, quotes, delisted)
         equity = portfolio.cash + market_value
         nav.append(
             (
                 day,
                 previous,
-                regime,
+                spec.regime,
                 portfolio.cash,
                 market_value,
                 equity,
@@ -653,6 +841,10 @@ def _buy_candidates(
     day: date,
     previous: date,
     limit: int,
+    *,
+    max_position_weight: float | None = None,
+    exclude_tickers: set[str] | None = None,
+    spec: _RouteSpec | None = None,
 ) -> None:
     values = []
     for ticker, held in portfolio.holdings.items():
@@ -660,15 +852,23 @@ def _buy_candidates(
         mark = quote.mark(quote.open) if quote is not None else None
         values.append(held.shares * (mark if mark is not None else held.last_close))
     equity = portfolio.cash + fsum(values)
-    budget = min(portfolio.cash / (limit - len(portfolio.holdings)), equity / limit)
+    per_slot = equity / limit
+    if max_position_weight is not None:
+        per_slot = min(per_slot, equity * max_position_weight)
+    budget = min(portfolio.cash / (limit - len(portfolio.holdings)), per_slot)
     scan = min(2 * limit, limit + 15)
+    excluded = exclude_tickers or set()
     for rank, ticker in candidates:
         if rank > scan or len(portfolio.holdings) == limit or portfolio.cash <= 0:
             break
-        if ticker in portfolio.holdings or (
-            ticker in delisted and delisted[ticker] <= day
+        if (
+            ticker in portfolio.holdings
+            or ticker in excluded
+            or (ticker in delisted and delisted[ticker] <= day)
         ):
             continue
         if ticker not in quotes:
             quotes[ticker] = book.get(ticker, session)
-        portfolio.buy_open(day, previous, ticker, rank, quotes[ticker], budget)
+        portfolio.buy_open(
+            day, previous, ticker, rank, quotes[ticker], budget, session, spec
+        )

@@ -219,8 +219,9 @@ def _calculate(
     valuation: pl.DataFrame | None,
     *,
     include_med_amount_20d: bool = False,
+    include_one_word_limit_up: bool = False,
 ) -> pl.DataFrame:
-    if not factors and not include_med_amount_20d:
+    if not factors and not include_med_amount_20d and not include_one_word_limit_up:
         return daily
     fundamental = any(factor.meta.requires_fundamental for factor in factors)
     active = _prepare(daily, fundamental, financial, valuation)
@@ -234,10 +235,30 @@ def _calculate(
             .cast(pl.Float64)
             .alias("med_amount_20d")
         )
+    if include_one_word_limit_up:
+        expressions.append(
+            (
+                pl.col("up_limit").is_finite()
+                & (pl.col("up_limit") > 0)
+                & pl.col("close").is_finite()
+                & pl.col("open").is_finite()
+                & pl.col("low").is_finite()
+                & (pl.col("close") >= pl.col("up_limit") - 1e-4)
+                & (pl.col("open") >= pl.col("up_limit") - 1e-4)
+                & (pl.col("low") >= pl.col("up_limit") - 1e-4)
+            )
+            .fill_null(False)
+            .alias("is_one_word_limit_up")
+        )
     raw = active.select(*KEY_COLUMNS, *expressions)
-    return daily.join(
+    joined = daily.join(
         raw, on=KEY_COLUMNS, how="left", validate="1:1", maintain_order="left"
     )
+    if include_one_word_limit_up:
+        joined = joined.with_columns(
+            pl.col("is_one_word_limit_up").fill_null(False)
+        )
+    return joined
 
 
 def _assert_causal(factor: BaseFactor) -> None:
@@ -320,6 +341,7 @@ class FactorRegistry:
         financial: pl.DataFrame | None = None,
         valuation: pl.DataFrame | None = None,
         include_med_amount_20d: bool = False,
+        include_one_word_limit_up: bool = False,
     ) -> pl.DataFrame:
         """Compute requested factors on traded rows and restore suspension rows."""
         factors = tuple(
@@ -331,4 +353,5 @@ class FactorRegistry:
             financial,
             valuation,
             include_med_amount_20d=include_med_amount_20d,
+            include_one_word_limit_up=include_one_word_limit_up,
         )

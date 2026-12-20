@@ -21,6 +21,7 @@ STRATEGIES = {
     "a_share_mf_quality_v1",
     "a_share_mf_core_v2",
     "a_share_mf_all_a_v2",
+    "a_share_st_momentum_v1",
 }
 
 

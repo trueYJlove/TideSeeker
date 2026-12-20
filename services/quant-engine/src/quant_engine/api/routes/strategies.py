@@ -153,12 +153,26 @@ async def get_strategy_detail(
         "vol_ratio_5_20": ("量比", "volume"),
         "turnover_20d": ("20 日换手率", "volume"),
         "up_vol_ratio_20d": ("上涨成交占比", "volume"),
+        "implied_circ_mv_20d": ("20 日隐含流通市值", "volume"),
         "vol_20d": ("20 日波动率", "volatility"),
         "downside_vol_20d": ("下行波动率", "volatility"),
         "max_dd_60d": ("60 日最大回撤", "volatility"),
         "ep_ttm": ("盈利收益率", "fundamental"),
         "roe_ttm": ("净资产收益率", "fundamental"),
         "profit_yoy": ("净利润同比", "fundamental"),
+        "roe_ann": ("年化 ROE", "fundamental"),
+        "ocf_to_bv": ("经营现金流/净资产", "fundamental"),
+        "ocf_to_eps": ("现金流含金量", "fundamental"),
+        "ret_3d": ("3 日收益", "short_term"),
+        "vol_ratio_3_20": ("3/20 日量比", "short_term"),
+        "limit_up_count_10d": ("10 日涨停次数", "short_term"),
+        "intraday_strength_5d": ("5 日收盘承接强度", "short_term"),
+        "turnover_std_10d": ("10 日换手波动率", "short_term"),
+        "amp_5d": ("5 日平均振幅", "short_term"),
+        "ov_minus_id_10d": ("10 日隔夜减日内", "short_term"),
+        "corr_pv_10d": ("10 日价量相关性", "short_term"),
+        "turnover_5d": ("5 日换手率", "short_term"),
+        "log_price": ("对数股价", "short_term"),
     }
     factors = [
         AvailableFactor(
@@ -177,7 +191,7 @@ async def get_strategy_detail(
         "parsed_config": loaded.config,
         "available_factors": factors,
         "universe_filter_schema": UniverseFilterSchema(
-            boolean_fields=["is_st", "is_suspended"],
+            boolean_fields=["is_st", "is_suspended", "is_one_word_limit_up"],
             text_fields=["ts_code", "board", "exchange", "industry_l1"],
             numeric_fields=[
                 "close",
@@ -186,6 +200,7 @@ async def get_strategy_detail(
                 "turnover_rate",
                 "total_mv",
                 "circ_mv",
+                "med_amount_20d",
             ],
             operators=["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in"],
             units={
@@ -195,6 +210,7 @@ async def get_strategy_detail(
                 "turnover_rate": "%",
                 "total_mv": "CNY",
                 "circ_mv": "CNY",
+                "med_amount_20d": "CNY",
             },
             boards=["MAIN", "CHINEXT", "STAR", "BSE"],
         ),

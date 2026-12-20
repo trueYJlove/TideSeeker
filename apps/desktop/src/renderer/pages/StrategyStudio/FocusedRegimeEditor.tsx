@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ArrowRight, Plus, Scale, ShieldAlert, Trash2 } from 'lucide-react';
+import { shortTermStateLabel } from '../../../shared/labels';
 import {
   REGIMES,
   formatFilterChip,
@@ -18,6 +19,13 @@ const REGIME_ACCENT: Record<RegimeKey, string> = {
   OSC_SMALL: 'bg-regime-osc-small',
   BEAR_RISK_OFF: 'bg-regime-bear',
 };
+
+const SENTIMENT_ORDER = [
+  'ST_BULL_ACTIVE',
+  'ST_OSC_ACTIVE',
+  'ST_BEAR_REBOUND',
+  'ST_CASH_DEFENSE',
+] as const;
 
 export function FocusedRegimeEditor({
   config,
@@ -167,6 +175,38 @@ export function FocusedRegimeEditor({
         </div>
       </section>
 
+      {config.sentiment_routes && (
+        <section aria-label="短线情绪路由映射">
+          <div className="kpi-matrix grid-cols-2 xl:grid-cols-4">
+            {SENTIMENT_ORDER.map((stateKey) => {
+              const subKey = config.sentiment_routes?.[stateKey] ?? '';
+              const subStrategy = subKey ? config.sub_strategies[subKey] : undefined;
+              const weightText = subStrategy?.max_position_weight
+                ? `单票 ≤ ${Math.round(subStrategy.max_position_weight * 100)}%`
+                : null;
+              const holdText = subStrategy?.max_holding_days
+                ? `最长 ${subStrategy.max_holding_days} 日`
+                : null;
+              return (
+                <div key={stateKey} className="bg-panel p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-ink">{shortTermStateLabel(stateKey)}</span>
+                    <span className="font-mono text-xs text-muted">{subKey || '未映射'}</span>
+                  </div>
+                  <p className="mt-1 text-xs tabular-nums text-muted">
+                    {!subStrategy
+                      ? '待配置'
+                      : subStrategy.top_k === 0
+                        ? '空仓防御'
+                        : [`Top ${subStrategy.top_k}`, weightText, holdText].filter(Boolean).join(' · ')}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       <section
         className="panel-surface overflow-hidden"
         aria-labelledby="focused-substrategy-title"
@@ -208,6 +248,17 @@ export function FocusedRegimeEditor({
                     updateSubStrategy(focusedSubKey, (current) => ({
                       ...current,
                       top_k: nextTopK,
+                      ...(nextTopK === 0
+                        ? {
+                            sell_rank_buffer: null,
+                            max_position_weight: null,
+                            exit_mode: null,
+                            max_holding_days: null,
+                            stop_loss_pct: null,
+                            trailing_stop_activate_pct: null,
+                            trailing_stop_drawdown_pct: null,
+                          }
+                        : {}),
                       factors: nextTopK === 0 ? [] : current.factors ?? [],
                     }));
                   }}
@@ -263,6 +314,114 @@ export function FocusedRegimeEditor({
           </div>
         ) : (
           <div>
+            {(focusedSubStrategy.exit_mode === 'rules'
+              || focusedSubStrategy.max_position_weight != null
+              || focusedSubStrategy.max_holding_days != null
+              || focusedSubStrategy.stop_loss_pct != null
+              || focusedSubStrategy.trailing_stop_activate_pct != null) && (
+              <div className="grid grid-cols-2 gap-3 border-b border-line bg-surface/25 px-4 py-3 sm:grid-cols-3 lg:grid-cols-5">
+                <label className="field-label">
+                  单票上限
+                  <input
+                    aria-label={'单票上限 ' + focusedSubKey}
+                    className="field-input !min-h-8 font-mono text-xs"
+                    type="number"
+                    min="0.01"
+                    max="1"
+                    step="0.01"
+                    value={focusedSubStrategy.max_position_weight ?? ''}
+                    disabled={readOnly || busy}
+                    onChange={(event) => {
+                      const raw = event.target.value.trim();
+                      updateSubStrategy(focusedSubKey, (current) => ({
+                        ...current,
+                        max_position_weight: raw === '' ? null : Number(raw),
+                      }));
+                    }}
+                  />
+                </label>
+                <label className="field-label">
+                  最长持仓日
+                  <input
+                    aria-label={'最长持仓日 ' + focusedSubKey}
+                    className="field-input !min-h-8 font-mono text-xs"
+                    type="number"
+                    min="1"
+                    max="252"
+                    step="1"
+                    value={focusedSubStrategy.max_holding_days ?? ''}
+                    disabled={readOnly || busy}
+                    onChange={(event) => {
+                      const raw = event.target.value.trim();
+                      updateSubStrategy(focusedSubKey, (current) => ({
+                        ...current,
+                        max_holding_days: raw === '' ? null : Math.trunc(Number(raw)),
+                      }));
+                    }}
+                  />
+                </label>
+                <label className="field-label">
+                  硬止损
+                  <input
+                    aria-label={'硬止损 ' + focusedSubKey}
+                    className="field-input !min-h-8 font-mono text-xs"
+                    type="number"
+                    min="0.01"
+                    max="0.99"
+                    step="0.01"
+                    value={focusedSubStrategy.stop_loss_pct ?? ''}
+                    disabled={readOnly || busy}
+                    onChange={(event) => {
+                      const raw = event.target.value.trim();
+                      updateSubStrategy(focusedSubKey, (current) => ({
+                        ...current,
+                        stop_loss_pct: raw === '' ? null : Number(raw),
+                      }));
+                    }}
+                  />
+                </label>
+                <label className="field-label">
+                  移动止盈触发
+                  <input
+                    aria-label={'移动止盈触发 ' + focusedSubKey}
+                    className="field-input !min-h-8 font-mono text-xs"
+                    type="number"
+                    min="0.01"
+                    max="4.99"
+                    step="0.01"
+                    value={focusedSubStrategy.trailing_stop_activate_pct ?? ''}
+                    disabled={readOnly || busy}
+                    onChange={(event) => {
+                      const raw = event.target.value.trim();
+                      updateSubStrategy(focusedSubKey, (current) => ({
+                        ...current,
+                        trailing_stop_activate_pct: raw === '' ? null : Number(raw),
+                      }));
+                    }}
+                  />
+                </label>
+                <label className="field-label">
+                  移动止盈回撤
+                  <input
+                    aria-label={'移动止盈回撤 ' + focusedSubKey}
+                    className="field-input !min-h-8 font-mono text-xs"
+                    type="number"
+                    min="0.01"
+                    max="0.99"
+                    step="0.01"
+                    value={focusedSubStrategy.trailing_stop_drawdown_pct ?? ''}
+                    disabled={readOnly || busy}
+                    onChange={(event) => {
+                      const raw = event.target.value.trim();
+                      updateSubStrategy(focusedSubKey, (current) => ({
+                        ...current,
+                        trailing_stop_drawdown_pct: raw === '' ? null : Number(raw),
+                      }));
+                    }}
+                  />
+                </label>
+              </div>
+            )}
             {focusedRows.length === 0 ? (
               <p className="px-4 py-6 text-center text-xs text-muted">
                 尚未添加因子。添加后请检查权重和与方向。

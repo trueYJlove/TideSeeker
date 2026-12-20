@@ -4,7 +4,7 @@ import { AlertTriangle, ArrowDownUp, BarChart3, ChevronDown, ChevronLeft, Chevro
 import type { components } from '../../../shared/api-types';
 import type { ApiError } from '../../../shared/ipc-contract';
 import { changeTone, formatDateRange, formatNullableNumber, formatPercent, formatRatePercent } from '../../../shared/formatters';
-import { blockedReasonLabel, formatDiagnosticWarningMessage, regimeLabel } from '../../../shared/labels';
+import { blockedReasonLabel, formatDiagnosticWarningMessage, regimeLabel, tradeReasonLabel } from '../../../shared/labels';
 import type { EChartsOption } from 'echarts';
 import { ApiRequestError, requireApiData, requireDeletion } from '../../lib/api-client';
 import { archiveError } from '../../lib/archive-error';
@@ -55,6 +55,7 @@ const MF_CORE_V1 = 'a_share_mf_core_v1';
 const MF_QUALITY_V1 = 'a_share_mf_quality_v1';
 const MF_CORE_V2 = 'a_share_mf_core_v2';
 const MF_ALL_A_V2 = 'a_share_mf_all_a_v2';
+const ST_MOMENTUM_V1 = 'a_share_st_momentum_v1';
 const DIAGNOSTIC_LABELS: Record<string, string> = {
   FACTOR_UNAVAILABLE: '因子失效',
   FACTOR_WARMUP: '预热不足',
@@ -399,7 +400,7 @@ function TradeTableRow({ trade, strategyId, onOpenStock }: {
   onOpenStock?: (context: StockContext) => void;
 }) {
   const numeric = (value: number | null) => formatNullableNumber(value, 2);
-  return <tr className="border-t border-line/70 hover:bg-surface"><td className="whitespace-nowrap px-3 py-2.5">{trade.trade_date}</td><td className="whitespace-nowrap px-3 py-2.5 text-muted">{trade.signal_date ?? '—'}</td><td className="whitespace-nowrap px-3 py-2.5 font-medium"><button className="cursor-pointer rounded font-mono text-tide-ink underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-tide" type="button" onClick={() => onOpenStock?.({ tsCode: trade.ts_code, ...(strategyId ? { strategyId } : {}), ...(trade.signal_date ? { tradeDate: trade.signal_date } : {}), source: 'backtest', returnTo: 'backtest' })}>{trade.ts_code}</button></td><td className="whitespace-nowrap px-3 py-2.5">{trade.name ?? '—'}</td><td className={`px-3 py-2.5 font-semibold ${trade.side === 'BUY' ? 'text-rise' : 'text-fall'}`}>{trade.side === 'BUY' ? '买入' : '卖出'}</td><td className="whitespace-nowrap px-3 py-2.5">{trade.reason}</td><td className="px-3 py-2.5 text-right">{formatNullableNumber(trade.rank_no, 0)}</td><td className="px-3 py-2.5 text-right">{numeric(trade.raw_open)}</td><td className="px-3 py-2.5 text-right">{numeric(trade.fill_price)}</td><td className="px-3 py-2.5 text-right">{numeric(trade.gross_value)}</td><td className="px-3 py-2.5 text-right">{numeric(trade.commission)}</td><td className="px-3 py-2.5 text-right">{numeric(trade.stamp_duty)}</td><td className={`px-3 py-2.5 text-right ${changeTone(trade.cash_change)}`}>{numeric(trade.cash_change)}</td></tr>;
+  return <tr className="border-t border-line/70 hover:bg-surface"><td className="whitespace-nowrap px-3 py-2.5">{trade.trade_date}</td><td className="whitespace-nowrap px-3 py-2.5 text-muted">{trade.signal_date ?? '—'}</td><td className="whitespace-nowrap px-3 py-2.5 font-medium"><button className="cursor-pointer rounded font-mono text-tide-ink underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-tide" type="button" onClick={() => onOpenStock?.({ tsCode: trade.ts_code, ...(strategyId ? { strategyId } : {}), ...(trade.signal_date ? { tradeDate: trade.signal_date } : {}), source: 'backtest', returnTo: 'backtest' })}>{trade.ts_code}</button></td><td className="whitespace-nowrap px-3 py-2.5">{trade.name ?? '—'}</td><td className={`px-3 py-2.5 font-semibold ${trade.side === 'BUY' ? 'text-rise' : 'text-fall'}`}>{trade.side === 'BUY' ? '买入' : '卖出'}</td><td className="whitespace-nowrap px-3 py-2.5" title={trade.reason}>{tradeReasonLabel(trade.reason)}</td><td className="px-3 py-2.5 text-right">{formatNullableNumber(trade.rank_no, 0)}</td><td className="px-3 py-2.5 text-right">{numeric(trade.raw_open)}</td><td className="px-3 py-2.5 text-right">{numeric(trade.fill_price)}</td><td className="px-3 py-2.5 text-right">{numeric(trade.gross_value)}</td><td className="px-3 py-2.5 text-right">{numeric(trade.commission)}</td><td className="px-3 py-2.5 text-right">{numeric(trade.stamp_duty)}</td><td className={`px-3 py-2.5 text-right ${changeTone(trade.cash_change)}`}>{numeric(trade.cash_change)}</td></tr>;
 }
 
 function Pagination({ total, offset, onChange }: { total: number; offset: number; onChange: (value: number) => void }) {
@@ -477,6 +478,8 @@ export function BacktestLabPage({
   const noReports = coverage.data?.financial_pit?.covered_sessions === 0;
   const isMacroV2 = strategyId === MF_CORE_V2 || strategyId === MF_ALL_A_V2;
   const isMultiFactor20d = strategyId === MF_CORE_V1 || strategyId === MF_QUALITY_V1 || isMacroV2;
+  const isShortTerm1d = strategyId === ST_MOMENTUM_V1;
+  const defaultInterval = isMultiFactor20d ? 20 : isShortTerm1d ? 1 : 5;
   const archivedStrategies = useQuery({
     queryKey: ['strategies', 'archived'],
     queryFn: () => requireApiData(window.tideseeker.api.listStrategies({ archived: true })),
@@ -815,7 +818,10 @@ export function BacktestLabPage({
                 <select className="field-input" value={groups} onChange={(event) => setGroups(Number(event.target.value) as 5 | 10)}><option value={5}>5 组</option><option value={10}>10 组</option></select>
               </label>
               <button className="flex w-full items-center justify-between rounded-lg border border-line px-3 py-2.5 text-left text-xs font-semibold text-ink transition-colors hover:bg-surface" type="button" aria-expanded={settingsOpen} onClick={() => setSettingsOpen((value) => !value)}><span className="flex items-center gap-2"><Settings2 size={15} className="text-muted" />组合成本与约束</span><ChevronDown size={15} className={`text-muted transition-transform ${settingsOpen ? 'rotate-180' : ''}`} /></button>
-              {settingsOpen && <SettingsFields interval={isMultiFactor20d ? 20 : 5} numbers={numbers} booleans={booleans} setNumber={(key, value) => setNumbers((current) => ({ ...current, [key]: value }))} setBoolean={(key, value) => setBooleans((current) => ({ ...current, [key]: value }))} />}
+              {isShortTerm1d && <p className="text-xs leading-5 text-muted">
+                超短线集中自适应策略（免财报，≤3 只持仓，单票封顶 ≤33.3%，全 A 等权双均线牛熊门控 + 熊市赚钱脉冲 + 动态排名缓冲退出）。默认每日盘后检查槽位（{numbers.rebalance_period_days || '1'} 日），可在下方修改。
+              </p>}
+              {settingsOpen && <SettingsFields interval={defaultInterval} numbers={numbers} booleans={booleans} setNumber={(key, value) => setNumbers((current) => ({ ...current, [key]: value }))} setBoolean={(key, value) => setBooleans((current) => ({ ...current, [key]: value }))} />}
               {formError && <ErrorBanner error={formError} onDismiss={() => setFormError(null)} />}
               {strategyError && <ErrorBanner error={strategyError} />}
               <button className="button-primary w-full" type="submit" disabled={!ready || submitting || !canRun || Boolean(activeJob && !['SUCCEEDED', 'FAILED', 'CANCELLED'].includes(activeJob.status))}><Play size={15} fill="currentColor" aria-hidden="true" />{submitting ? '正在提交…' : activeJob && !['SUCCEEDED', 'FAILED', 'CANCELLED'].includes(activeJob.status) ? '回测任务运行中' : '开始回测'}</button>

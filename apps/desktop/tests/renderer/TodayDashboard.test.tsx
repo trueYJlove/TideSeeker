@@ -206,4 +206,55 @@ describe('TodayDashboard', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(document.activeElement).toBe(candidateRow);
   });
+
+  it('renders short-term sentiment card and position guidance when available', async () => {
+    const api = defaultApi();
+    api.getLatestRegime.mockResolvedValue({
+      data: {
+        regime: {
+          trade_date: '2025-06-30',
+          raw_regime: 'BEAR_RISK_OFF',
+          confirmed_regime: 'BEAR_RISK_OFF',
+          is_circuit_breaker: false,
+          days_in_regime: 4,
+          cooldown_remaining: 0,
+          confidence_score: null,
+          breadth_ma20: 0.30,
+          comp_idx_dev: -0.03,
+          comp_ma20_slope: -0.01,
+          style_spread_20d: 0.01,
+          mkt_amt_ratio: 1.18,
+          panic_drop_ratio: 0.01,
+        },
+        short_term_sentiment: {
+          trade_date: '2025-06-30',
+          short_term_state: 'ST_BEAR_REBOUND',
+          is_panic_veto: false,
+          is_osc_sentiment_active: true,
+          is_bear_pulse_active: true,
+          limit_up_count: 68,
+          limit_down_count: 5,
+          limit_up_ratio: 0.015,
+          limit_down_ratio: 0.001,
+          limit_up_down_ratio: 13.6,
+          prev_limit_up_premium: 0.024,
+          prev_limit_up_win_rate: 0.65,
+          up_stock_ratio: 0.62,
+          breadth_ma5: 0.58,
+          mkt_amt_ratio: 1.18,
+          panic_drop_ratio: 0.01,
+          suggested_max_positions: 2,
+          suggested_single_weight: 0.25,
+          suggested_total_exposure: 0.5,
+        },
+      } as never,
+    });
+    renderDashboard(api);
+    expect(await screen.findByText('短线情绪门控')).toBeTruthy();
+    expect(screen.getByText('熊市反抽')).toBeTruthy();
+    expect(screen.getByText('+2.4%')).toBeTruthy();
+    expect(screen.getByText('68 / 5')).toBeTruthy();
+    expect(screen.getByText(/单票 ≤/)).toBeTruthy();
+    expect(screen.getByText(/总仓位 ≤/)).toBeTruthy();
+  });
 });

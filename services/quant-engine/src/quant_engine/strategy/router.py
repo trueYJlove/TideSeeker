@@ -12,6 +12,7 @@ from quant_engine.factors.registry import FactorRegistry
 from quant_engine.factors.scorer import CrossSectionalScorer
 from quant_engine.regime.classifier import MarketRegime, build_market_regime
 from quant_engine.regime.macro import MacroRegime, snapshot_macro_regime
+from quant_engine.regime.sentiment import ShortTermState, snapshot_short_term_sentiment
 from quant_engine.strategy.schema import (
     REFERENCE_FILTER_FIELDS,
     StrategyConfig,
@@ -149,6 +150,32 @@ class StrategyRouter:
                 selected,
                 self._strategy.sub_strategies[selected],
             )
+        elif (
+            self._strategy.sentiment_routes is not None
+            and manual_override is None
+            and decision is not None
+        ):
+            sentiment = snapshot_short_term_sentiment(read, end=day).filter(
+                pl.col("trade_date") == day
+            )
+            raw_st_state = (
+                sentiment.item(0, "short_term_state")
+                if not sentiment.is_empty()
+                else None
+            )
+            st_state = (
+                str(raw_st_state)
+                if raw_st_state is not None
+                else ShortTermState.ST_CASH_DEFENSE.value
+            )
+            selected = self._strategy.sentiment_routes[st_state]
+            decision = RouteDecision(
+                decision.auto_regime,
+                decision.effective_regime,
+                False,
+                selected,
+                self._strategy.sub_strategies[selected],
+            )
         if decision is None or decision.sub_strategy.top_k == 0:
             empty = pl.DataFrame(
                 schema={
@@ -165,6 +192,9 @@ class StrategyRouter:
         factor_ids = [weight.id for weight in decision.sub_strategy.factors]
         needs_med_amount_20d = any(
             rule.field == "med_amount_20d" for rule in effective_filters
+        )
+        needs_one_word = any(
+            rule.field == "is_one_word_limit_up" for rule in effective_filters
         )
         window = self._registry.builtin_window(factor_ids)
         if window is not None and needs_med_amount_20d:
@@ -216,6 +246,7 @@ class StrategyRouter:
             financial=financial,
             valuation=valuation,
             include_med_amount_20d=needs_med_amount_20d,
+            include_one_word_limit_up=needs_one_word,
         )
         scored_day = scored_day.filter(pl.col("trade_date") == day)
         if reference is not None:

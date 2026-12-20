@@ -19,7 +19,7 @@ from quant_engine.backtest.run import (
     run_backtest,
     validate_ranked_signals,
 )
-from quant_engine.config import WorkspaceConfig
+from quant_engine.config import WorkspaceConfig, initialize_workspace
 from quant_engine.data.store import ParquetStore
 from quant_engine.factors.registry import FactorRegistry
 from quant_engine.regime.classifier import MarketRegime, refresh_market_regime
@@ -934,3 +934,464 @@ def test_long_suspension_to_later_delisting_settles_short_horizon_labels() -> No
     # Horizon 3/5 must settle at last valid close (8.0 -> -20%), not null.
     assert day0["return_3"][0] == pytest.approx(-0.2)
     assert day0["return_5"][0] == pytest.approx(-0.2)
+
+
+def test_short_term_defaults_and_rule_based_exits() -> None:
+    assert rebalance_interval("a_share_st_momentum_v1") == 1
+    assert rebalance_interval("a_share_st_momentum_v1", 3) == 3
+    assert default_regime_rebalance("a_share_st_momentum_v1") is True
+
+    days = _dates(10)
+    # Stock A: steady price -> should hit MAX_HOLD at day 6 (bought at day 1 open).
+    # Stock B: drops -9% on day 2 close -> should hit STOP_LOSS at day 3 open.
+    # Stock C: rallies +12% on day 2, pulls back -7% on day 3 -> TRAILING_STOP day 4.
+    overrides: dict[tuple[int, str], dict[str, object]] = {
+        (2, "B"): {"close": 9.1, "open": 10.0, "down_limit": 8.0},
+        (3, "B"): {"open": 9.1, "close": 9.1, "down_limit": 8.0},
+        (2, "C"): {"close": 11.2, "open": 10.0, "up_limit": 12.0},
+        (3, "C"): {"close": 10.3, "open": 11.0, "up_limit": 12.0},
+        (4, "C"): {"open": 10.2, "close": 10.2, "up_limit": 12.0},
+    }
+    bars = _bars(10, "ABCD", overrides)
+    market = prepare_quotes(bars, days)
+    ranked = pl.DataFrame(
+        [
+            {
+                "trade_date": day,
+                "ts_code": code,
+                "rank_no": idx + 1,
+                "total_score": 100.0 - idx,
+            }
+            for day in days
+            for idx, code in enumerate("ABCD")
+        ]
+    )
+    plans = pl.DataFrame(
+        {
+            "trade_date": days,
+            "confirmed_regime": ["BULL_LARGE"] * 10,
+            "branch": ["bull"] * 10,
+            "top_k": [3] * 10,
+            "sell_rank_buffer": [3] * 10,
+            "max_position_weight": [0.3334] * 10,
+            "exit_mode": ["rules"] * 10,
+            "max_holding_days": [5] * 10,
+            "stop_loss_pct": [0.08] * 10,
+            "trailing_stop_activate_pct": [0.10] * 10,
+            "trailing_stop_drawdown_pct": [0.06] * 10,
+        }
+    )
+    sim = simulate_portfolio(
+        market,
+        ranked,
+        plans,
+        days,
+        start=days[0],
+        end=days[-1],
+        settings=PortfolioSettings(
+            initial_cash=100_000.0,
+            rebalance_period_days=1,
+            rebalance_on_regime_change=True,
+            slippage_bps=0.0,
+            commission_rate=0.0,
+            stamp_duty_rate=0.0,
+        ),
+    )
+    sells = {
+        (row["ts_code"], row["reason"]): row["trade_date"]
+        for row in sim.trades.filter(pl.col("side") == "SELL").iter_rows(named=True)
+    }
+    assert sells[("B", "STOP_LOSS")] == days[3]
+    assert sells[("C", "TRAILING_STOP")] == days[4]
+    assert sells[("A", "MAX_HOLD")] == days[6]
+    # A must not be rebought on the exact same open it was sold for MAX_HOLD.
+    same_day_rebuy = sim.trades.filter(
+        (pl.col("trade_date") == days[6])
+        & (pl.col("ts_code") == "A")
+        & (pl.col("side") == "BUY")
+    )
+    assert same_day_rebuy.is_empty()
+
+
+def test_rule_mode_regime_exit_trim_and_weight_cap() -> None:
+    days = _dates(6)
+    bars = _bars(6, "ABC")
+    market = prepare_quotes(bars, days)
+    ranked = pl.DataFrame(
+        [
+            {
+                "trade_date": day,
+                "ts_code": code,
+                "rank_no": idx + 1,
+                "total_score": 100.0 - idx,
+            }
+            for day in days
+            for idx, code in enumerate("ABC")
+        ]
+    )
+    # Signal day 0: top_k=3 (buy ABC on day 1 open)
+    # Signal day 1: top_k=2, max_weight=0.25 (trim 1 on day 2 open)
+    # Signal day 2: top_k=0 (REGIME_EXIT remaining on day 3 open)
+    # Signal day 3: top_k=2, max_weight=0.25 (buy 2 on day 4 open, ~50% cash kept)
+    plans = pl.DataFrame(
+        {
+            "trade_date": days,
+            "confirmed_regime": [
+                "BULL_LARGE",
+                "OSC_SMALL",
+                "BEAR_RISK_OFF",
+                "BEAR_RISK_OFF",
+                "BEAR_RISK_OFF",
+                "BEAR_RISK_OFF",
+            ],
+            "branch": ["bull", "osc", "cash", "bear", "bear", "bear"],
+            "top_k": [3, 2, 0, 2, 2, 2],
+            "sell_rank_buffer": [3, 2, 0, 2, 2, 2],
+            "max_position_weight": [0.3334, 0.3334, None, 0.25, 0.25, 0.25],
+            "exit_mode": ["rules", "rules", "rank", "rules", "rules", "rules"],
+            "max_holding_days": [5, 5, None, 5, 5, 5],
+            "stop_loss_pct": [0.08, 0.05, None, 0.05, 0.05, 0.05],
+            "trailing_stop_activate_pct": [0.10, 0.06, None, 0.06, 0.06, 0.06],
+            "trailing_stop_drawdown_pct": [0.06, 0.04, None, 0.04, 0.04, 0.04],
+        }
+    )
+    sim = simulate_portfolio(
+        market,
+        ranked,
+        plans,
+        days,
+        start=days[0],
+        end=days[-1],
+        settings=PortfolioSettings(
+            initial_cash=100_000.0,
+            rebalance_period_days=1,
+            rebalance_on_regime_change=True,
+            slippage_bps=0.0,
+            commission_rate=0.0,
+            stamp_duty_rate=0.0,
+        ),
+    )
+    trim_rows = sim.trades.filter(
+        (pl.col("trade_date") == days[2]) & (pl.col("reason") == "REGIME_TRIM")
+    )
+    assert trim_rows.height == 1
+    exit_rows = sim.trades.filter(
+        (pl.col("trade_date") == days[3]) & (pl.col("side") == "SELL")
+    )
+    assert exit_rows.height == 2
+    assert sim.daily_nav.filter(pl.col("trade_date") == days[3])["positions"][0] == 0
+    # Day 4 holds 2 positions capped at 25% each -> ~50% cash cushion.
+    day4 = sim.daily_nav.filter(pl.col("trade_date") == days[4])
+    assert day4["positions"][0] == 2
+    assert day4["cash"][0] / day4["equity"][0] == pytest.approx(0.50, abs=0.02)
+
+
+def test_short_term_strategy_end_to_end_backtest(
+    workspace: Path,
+) -> None:
+    config = initialize_workspace()
+    store = ParquetStore(config.data_dir)
+    days = _dates(70)
+    codes = ["600001.SH", "600002.SH", "600003.SH", "300001.SZ"]
+    stocks = pl.DataFrame(
+        {
+            "ts_code": codes,
+            "name": ["甲", "乙", "丙", "丁"],
+            "exchange": ["SH", "SH", "SH", "SZ"],
+            "board": ["MAIN", "MAIN", "MAIN", "CHINEXT"],
+            "industry_l1": ["制造", "消费", "金融", "科技"],
+            "list_date": [date(2015, 1, 1)] * 4,
+            "delist_date": pl.Series([None] * 4, dtype=pl.Date),
+            "is_delisted": [False] * 4,
+        }
+    )
+    bar_rows: list[dict[str, object]] = []
+    for idx, code in enumerate(codes):
+        prev = 10.0 + idx
+        for t, day in enumerate(days):
+            close = round(prev * (1.008 + 0.002 * (idx % 2)), 2)
+            up_lim = round(prev * 1.1, 2)
+            dn_lim = round(prev * 0.9, 2)
+            bar_rows.append(
+                {
+                    "ts_code": code,
+                    "trade_date": day,
+                    "open": prev,
+                    "high": round(max(prev, close) * 1.01, 2),
+                    "low": round(min(prev, close) * 0.99, 2),
+                    "close": close,
+                    "pre_close": prev,
+                    "adj_factor": 1.0,
+                    "volume": 10_000_000.0,
+                    "amount": 120_000_000.0 + t * 1_000_000.0,
+                    "turnover_rate": 3.0,
+                    "total_mv": 10_000_000_000.0,
+                    "circ_mv": 8_000_000_000.0,
+                    "up_limit": up_lim,
+                    "down_limit": dn_lim,
+                    "is_suspended": False,
+                    "is_st": False,
+                }
+            )
+            prev = close
+    index_rows: list[dict[str, object]] = []
+    val_rows: list[dict[str, object]] = []
+    for code in codes:
+        for day in days:
+            val_rows.append(
+                {
+                    "ts_code": code,
+                    "trade_date": day,
+                    "pe_ttm": 15.0,
+                    "pb": None,
+                    "ps_ttm": None,
+                    "dv_ttm": None,
+                    "total_mv": 10_000_000_000.0,
+                    "circ_mv": 8_000_000_000.0,
+                }
+            )
+    for index_code in ("000300.SH", "000852.SH"):
+        for t, day in enumerate(days):
+            val = 3000.0 * (1.004**t)
+            index_rows.append(
+                {
+                    "index_code": index_code,
+                    "trade_date": day,
+                    "open": val,
+                    "high": val * 1.005,
+                    "low": val * 0.995,
+                    "close": val,
+                    "pct_chg": 0.4,
+                    "amount": 1e11,
+                }
+            )
+    store.write("stock_basic", stocks)
+    store.write("daily_bars", pl.DataFrame(bar_rows), year=2025)
+    store.write(
+        "index_daily",
+        pl.DataFrame(index_rows, schema=store.schema("index_daily")),
+    )
+    store.write(
+        "valuation_daily",
+        pl.DataFrame(val_rows, schema=store.schema("valuation_daily")),
+    )
+    store.write(
+        "trade_calendar",
+        pl.DataFrame(
+            {"trade_date": list(days)}, schema=store.schema("trade_calendar")
+        ),
+    )
+    refresh_market_regime(store)
+
+    registry = FactorRegistry()
+    strategy = load_strategy(
+        BUILTIN_STRATEGIES / "a_share_st_momentum_v1.yaml", registry
+    )
+    run = run_backtest(config, strategy, registry, days[40], days[-1])
+    assert (run.artifact_dir / "audit_summary.json").is_file()
+    summary = json.loads((run.artifact_dir / "audit_summary.json").read_text("utf-8"))
+    assert summary["portfolio_settings"]["rebalance_period_days"] == 1
+    assert max(run.validation.portfolio.daily_nav["positions"].to_list()) <= 3
+
+
+def test_sentiment_hold_through_non_panic_and_panic_regime_exit() -> None:
+    days = _dates(10)
+    bars = _bars(10, "ABC")
+    market = prepare_quotes(bars, days)
+    ranked = pl.DataFrame(
+        [
+            {
+                "trade_date": day,
+                "ts_code": code,
+                "rank_no": idx + 1,
+                "total_score": 100.0 - idx,
+            }
+            for day in days
+            for idx, code in enumerate("ABC")
+        ]
+    )
+    # Day 0: ST_BULL_ACTIVE (top_k=2, max_hold=5) -> buy A, B on day 1 open
+    # Days 1..4: quiet ST_CASH_DEFENSE (is_panic_veto=False) -> hold A, B, no new buys
+    # Day 5: still quiet -> MAX_HOLD sells A, B on day 6 open
+    # Day 6: ST_BULL_ACTIVE -> buy A, B on day 7 open
+    # Day 7: panic ST_CASH_DEFENSE (is_panic_veto=True) -> REGIME_EXIT on day 8 open
+    plans = pl.DataFrame(
+        {
+            "trade_date": days,
+            "confirmed_regime": [
+                "BULL_LARGE",
+                "BEAR_RISK_OFF",
+                "BEAR_RISK_OFF",
+                "BEAR_RISK_OFF",
+                "BEAR_RISK_OFF",
+                "BEAR_RISK_OFF",
+                "BULL_LARGE",
+                "BULL_LARGE",
+                "BEAR_RISK_OFF",
+                "BEAR_RISK_OFF",
+            ],
+            "branch": [
+                "bull",
+                "cash",
+                "cash",
+                "cash",
+                "cash",
+                "cash",
+                "bull",
+                "cash",
+                "cash",
+                "cash",
+            ],
+            "top_k": [2, 0, 0, 0, 0, 0, 2, 0, 0, 0],
+            "sell_rank_buffer": [2, 0, 0, 0, 0, 0, 2, 0, 0, 0],
+            "max_position_weight": [
+                0.3334,
+                None,
+                None,
+                None,
+                None,
+                None,
+                0.3334,
+                None,
+                None,
+                None,
+            ],
+            "exit_mode": [
+                "rules",
+                "rank",
+                "rank",
+                "rank",
+                "rank",
+                "rank",
+                "rules",
+                "rank",
+                "rank",
+                "rank",
+            ],
+            "max_holding_days": [5, None, None, None, None, None, 5, None, None, None],
+            "stop_loss_pct": [
+                0.08,
+                None,
+                None,
+                None,
+                None,
+                None,
+                0.08,
+                None,
+                None,
+                None,
+            ],
+            "trailing_stop_activate_pct": pl.Series([None] * 10, dtype=pl.Float64),
+            "trailing_stop_drawdown_pct": pl.Series([None] * 10, dtype=pl.Float64),
+            "is_panic_veto": [
+                False,
+                False,
+                False,
+                False,
+                False,
+                False,
+                False,
+                True,
+                False,
+                False,
+            ],
+        }
+    )
+    sim = simulate_portfolio(
+        market,
+        ranked,
+        plans,
+        days,
+        start=days[0],
+        end=days[-1],
+        settings=PortfolioSettings(
+            initial_cash=100_000.0,
+            rebalance_period_days=1,
+            rebalance_on_regime_change=True,
+            slippage_bps=0.0,
+            commission_rate=0.0,
+            stamp_duty_rate=0.0,
+        ),
+    )
+    sells = sim.trades.filter(pl.col("side") == "SELL")
+    assert sells.filter(pl.col("reason") == "MAX_HOLD")["trade_date"].to_list() == [
+        days[6],
+        days[6],
+    ]
+    assert sells.filter(pl.col("reason") == "REGIME_EXIT")["trade_date"].to_list() == [
+        days[8],
+        days[8],
+    ]
+    assert sim.daily_nav.filter(pl.col("trade_date") == days[3])["positions"][0] == 2
+    assert sim.daily_nav.filter(pl.col("trade_date") == days[8])["positions"][0] == 0
+
+
+def test_sentiment_rank_mode_trims_worst_rank_and_exits_immediately() -> None:
+    days = _dates(6)
+    bars = _bars(6, "ABC")
+    market = prepare_quotes(bars, days)
+    # Day 0: ranks A=1, B=2, C=3 -> buy A, B, C on day 1 open
+    # Day 2: ranks B=1, C=2, A=3, top_k 3->2 -> trim A (worst rank) on day 3 open
+    # Day 3: top_k=0 (non-panic cash) -> immediate REGIME_EXIT of B, C on day 4 open
+    ranked_rows = []
+    for i, day in enumerate(days):
+        order = ("B", "C", "A") if i >= 2 else ("A", "B", "C")
+        for idx, code in enumerate(order):
+            ranked_rows.append(
+                {
+                    "trade_date": day,
+                    "ts_code": code,
+                    "rank_no": idx + 1,
+                    "total_score": 100.0 - idx,
+                }
+            )
+    ranked = pl.DataFrame(ranked_rows)
+    plans = pl.DataFrame(
+        {
+            "trade_date": days,
+            "confirmed_regime": ["BULL_SMALL"] * 6,
+            "branch": [
+                "bull_momentum",
+                "bull_momentum",
+                "osc_pullback",
+                "cash_defense",
+                "cash_defense",
+                "cash_defense",
+            ],
+            "top_k": [3, 3, 2, 0, 0, 0],
+            "sell_rank_buffer": [400, 400, 400, 0, 0, 0],
+            "max_position_weight": [0.3334, 0.3334, 0.3334, None, None, None],
+            "exit_mode": ["rank"] * 6,
+            "max_holding_days": pl.Series([None] * 6, dtype=pl.Int32),
+            "stop_loss_pct": pl.Series([None] * 6, dtype=pl.Float64),
+            "trailing_stop_activate_pct": pl.Series([None] * 6, dtype=pl.Float64),
+            "trailing_stop_drawdown_pct": pl.Series([None] * 6, dtype=pl.Float64),
+            "is_panic_veto": [False] * 6,
+        }
+    )
+    sim = simulate_portfolio(
+        market,
+        ranked,
+        plans,
+        days,
+        start=days[0],
+        end=days[-1],
+        settings=PortfolioSettings(
+            initial_cash=100_000.0,
+            rebalance_period_days=1,
+            rebalance_on_regime_change=True,
+            slippage_bps=0.0,
+            commission_rate=0.0,
+            stamp_duty_rate=0.0,
+        ),
+    )
+    sells = sim.trades.filter(pl.col("side") == "SELL").sort(["trade_date", "ts_code"])
+    trim = sells.filter(pl.col("reason") == "REGIME_TRIM")
+    assert trim["ts_code"].to_list() == ["A"]
+    assert trim["trade_date"].to_list() == [days[3]]
+    exits = sells.filter(pl.col("reason") == "REGIME_EXIT")
+    assert exits["ts_code"].to_list() == ["B", "C"]
+    assert exits["trade_date"].to_list() == [days[4], days[4]]
+    assert sim.daily_nav.filter(pl.col("trade_date") == days[4])["positions"][0] == 0
+
+

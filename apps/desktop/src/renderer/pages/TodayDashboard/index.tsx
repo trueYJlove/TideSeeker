@@ -6,6 +6,7 @@ import type { components } from '../../../shared/api-types';
 import type { ApiError } from '../../../shared/ipc-contract';
 import { changeTone, formatNullableNumber, formatPercent, formatRatePercent } from '../../../shared/formatters';
 import { RegimeBadge, regimeLabel } from '../../components/RegimeBadge';
+import { shortTermStateLabel } from '../../../shared/labels';
 import { ErrorBanner } from '../../components/ErrorBanner';
 import { ApiRequestError, requireApiData } from '../../lib/api-client';
 import { useECharts } from '../../lib/useECharts';
@@ -18,6 +19,7 @@ import { HistoryPager } from '../../components/HistoryPager';
 const SNAPSHOT_LIMIT = 50;
 
 type RegimeRecord = components['schemas']['RegimeRecord'];
+type ShortTermSentimentRecord = components['schemas']['ShortTermSentimentRecord'];
 type Strategy = components['schemas']['StrategyMetadata'];
 type SnapshotSummary = components['schemas']['ScreeningSnapshotSummary'];
 type Snapshot = components['schemas']['ScreeningSnapshotResponse'];
@@ -143,6 +145,77 @@ function StateObservationCard({ regime }: { regime: RegimeRecord | null }) {
             />
           );
         })}
+      </div>
+    </section>
+  );
+}
+
+function ShortTermSentimentCard({ sentiment }: { sentiment: ShortTermSentimentRecord }) {
+  const lu = formatNullableNumber(sentiment.limit_up_count, 0);
+  const ld = formatNullableNumber(sentiment.limit_down_count, 0);
+  const ludRatio = finiteNumber(sentiment.limit_up_down_ratio);
+  const amtRatio = finiteNumber(sentiment.mkt_amt_ratio);
+  const maxPos = sentiment.suggested_max_positions;
+  const singlePct = Math.round(sentiment.suggested_single_weight * 100);
+  const totalPct = Math.round(sentiment.suggested_total_exposure * 100);
+  const stateTone = sentiment.short_term_state === 'ST_BULL_ACTIVE'
+    ? 'bg-rise-soft text-rise border-rise/30'
+    : sentiment.short_term_state === 'ST_CASH_DEFENSE'
+      ? 'bg-surface text-secondary border-line'
+      : 'bg-tide-soft text-tide-ink border-tide/30';
+
+  return (
+    <section className="panel-surface overflow-hidden" aria-labelledby="short-term-sentiment-title">
+      <div className="panel-header">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h2 className="text-sm font-semibold text-ink" id="short-term-sentiment-title">短线情绪门控</h2>
+          <span className={`inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-semibold ${stateTone}`}>
+            {shortTermStateLabel(sentiment.short_term_state)}
+          </span>
+          {sentiment.is_panic_veto && (
+            <span className="inline-flex items-center gap-1 rounded-md border border-rise/30 bg-rise-soft px-2 py-0.5 text-xs font-semibold text-rise">
+              <AlertTriangle size={12} aria-hidden="true" />
+              恐慌一票否决
+            </span>
+          )}
+        </div>
+        <div className="meta-row tabular-nums">
+          <span>
+            建议上限 <strong className="mx-0.5 font-mono font-medium text-ink">{maxPos}</strong> 只
+          </span>
+          <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+          <span>
+            单票 ≤ <strong className="mx-0.5 font-mono font-medium text-ink">{singlePct}%</strong>
+          </span>
+          <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+          <span>
+            总仓位 ≤ <strong className="mx-0.5 font-mono font-medium text-ink">{totalPct}%</strong>
+          </span>
+        </div>
+      </div>
+      <div className="grid grid-cols-2 gap-px bg-line sm:grid-cols-3 xl:grid-cols-5">
+        <MetricTile
+          label="昨日涨停溢价"
+          value={formatPercent(finiteNumber(sentiment.prev_limit_up_premium))}
+          tone={changeTone(finiteNumber(sentiment.prev_limit_up_premium))}
+        />
+        <MetricTile
+          label="涨停 / 跌停"
+          value={`${lu} / ${ld}`}
+          {...(ludRatio === null ? {} : { note: `强弱比 ${formatNullableNumber(ludRatio, 2)}×` })}
+        />
+        <MetricTile
+          label="全市场红盘率"
+          value={formatRatePercent(finiteNumber(sentiment.up_stock_ratio))}
+        />
+        <MetricTile
+          label="站上 5 日线"
+          value={formatRatePercent(finiteNumber(sentiment.breadth_ma5))}
+        />
+        <MetricTile
+          label="成交额比"
+          value={amtRatio === null ? '—' : `${formatNullableNumber(amtRatio, 2)}×`}
+        />
       </div>
     </section>
   );
@@ -629,6 +702,7 @@ export function TodayDashboardPage({
     [selectedCandidateCode, snapshot],
   );
   const regime = regimeQuery.data?.regime ?? null;
+  const shortTermSentiment = regimeQuery.data?.short_term_sentiment ?? null;
   const error = screeningError
     ?? (regimeQuery.error instanceof ApiRequestError ? regimeQuery.error.apiError : null)
     ?? (strategiesQuery.error instanceof ApiRequestError ? strategiesQuery.error.apiError : null)
@@ -752,7 +826,10 @@ export function TodayDashboardPage({
       {regimeQuery.isLoading ? (
         <div className="panel-surface mb-5 flex min-h-[190px] items-center justify-center text-sm text-muted">读取最新市场状态…</div>
       ) : regimeQuery.error || !regime ? null : (
-        <div className="mb-5"><StateObservationCard regime={regime} /></div>
+        <div className="mb-5 space-y-3">
+          <StateObservationCard regime={regime} />
+          {shortTermSentiment && <ShortTermSentimentCard sentiment={shortTermSentiment} />}
+        </div>
       )}
 
       <section className="panel-surface mb-5 p-5 min-[1680px]:grid min-[1680px]:grid-cols-[1.25fr_1fr] min-[1680px]:gap-x-6" id="screening-controls" aria-labelledby="screening-title">

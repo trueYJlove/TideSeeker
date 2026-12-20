@@ -196,6 +196,12 @@ class StrategyFactorInput(_StrategyInputModel):
 class StrategyBranchInput(_StrategyInputModel):
     top_k: int
     sell_rank_buffer: int | None = None
+    max_position_weight: float | None = None
+    exit_mode: Literal["rank", "rules"] | None = None
+    max_holding_days: int | None = None
+    stop_loss_pct: float | None = None
+    trailing_stop_activate_pct: float | None = None
+    trailing_stop_drawdown_pct: float | None = None
     universe_filters: list[StrategyUniverseFilterInput] | None = None
     factors: list[StrategyFactorInput] = Field(default_factory=list)
 
@@ -207,6 +213,7 @@ class StrategyConfigInput(_StrategyInputModel):
     sub_strategies: dict[str, StrategyBranchInput]
     routes: dict[str, str]
     macro_routes: dict[str, str] | None = None
+    sentiment_routes: dict[str, str] | None = None
 
 
 class StrategyValidateRequest(_StrictModel):

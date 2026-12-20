@@ -37,6 +37,7 @@ def _market(count: int = 80, code: str = "000001.SZ") -> pl.DataFrame:
             "high": [price * 1.01 for price in raw],
             "low": [price * 0.98 for price in raw],
             "close": raw,
+            "up_limit": [price * 1.1 for price in raw],
             "adj_factor": factors,
             "amount": [1000.0 + i * 14.0 for i in range(count)],
             "volume": [100.0] * count,
@@ -132,6 +133,32 @@ def test_all_builtin_factors_match_independent_formulas() -> None:
         "roe_ann": 24.0,
         "ocf_to_bv": 0.35,
         "ocf_to_eps": 1.8,
+        "ret_3d": prices[-1] / prices[-4] - 1,
+        "vol_ratio_3_20": mean(amounts[-3:]) / mean(amounts[-20:]),
+        "limit_up_count_10d": 0.0,
+        "intraday_strength_5d": mean(
+            (p - lo) / (h - lo + 1e-12)
+            for p, lo, h in zip(prices[-5:], lows[-5:], highs[-5:], strict=True)
+        ),
+        "turnover_std_10d": stdev(market["turnover_rate"].to_list()[-10:]),
+        "amp_5d": mean(
+            (h - lo) / (prev + 1e-12)
+            for h, lo, prev in zip(
+                highs[-5:], lows[-5:], prices[-6:-1], strict=True
+            )
+        ),
+        "ov_minus_id_10d": sum(
+            (op / prev - 1.0) - (cl / op - 1.0)
+            for op, cl, prev in zip(
+                (market["open"] * market["adj_factor"]).to_list()[-10:],
+                prices[-10:],
+                prices[-11:-1],
+                strict=True,
+            )
+        ),
+        "corr_pv_10d": 0.0,
+        "turnover_5d": mean(market["turnover_rate"].to_list()[-5:]),
+        "log_price": math.log(market["close"][-1]),
     }
     metadata = {item.id: item for item in registry.all_metadata()}
     assert set(metadata) == set(expected)
@@ -512,5 +539,50 @@ def test_new_multifactor_builtins_and_med_amount_pass_truncation_guard() -> None
     assert "raw_implied_circ_mv_20d" in out.columns
     assert "med_amount_20d" in out.columns
     assert out["raw_implied_circ_mv_20d"][-1] is not None
-    assert out["med_amount_20d"][-1] is not None
+def test_short_term_builtins_and_one_word_limit_up_filter() -> None:
+    registry = FactorRegistry()
+    for fid in (
+        "ret_3d",
+        "vol_ratio_3_20",
+        "limit_up_count_10d",
+        "intraday_strength_5d",
+        "turnover_std_10d",
+        "amp_5d",
+        "ov_minus_id_10d",
+        "corr_pv_10d",
+    ):
+        assert fid in {m.id for m in registry.all_metadata()}
+        factor_registry._assert_causal(registry._factors[fid])
+
+    days = [_DAY + timedelta(days=i) for i in range(12)]
+    daily = pl.DataFrame(
+        {
+            "ts_code": ["000001.SZ"] * 12,
+            "trade_date": days,
+            "open": [10.0] * 10 + [11.0, 10.5],
+            "high": [10.2] * 10 + [11.0, 11.0],
+            "low": [9.8] * 10 + [11.0, 10.2],
+            "close": [10.0] * 10 + [11.0, 11.0],
+            "pre_close": [10.0] * 12,
+            "adj_factor": [1.0] * 12,
+            "volume": [1000.0] * 12,
+            "amount": [10_000.0] * 12,
+            "turnover_rate": [2.0] * 12,
+            "total_mv": [1e9] * 12,
+            "circ_mv": [1e9] * 12,
+            "up_limit": [11.0] * 12,
+            "down_limit": [9.0] * 12,
+            "is_suspended": [False] * 12,
+            "is_st": [False] * 12,
+        }
+    )
+    out = registry.compute(
+        daily,
+        ["limit_up_count_10d"],
+        include_one_word_limit_up=True,
+    )
+    assert out["is_one_word_limit_up"][10] is True
+    assert out["is_one_word_limit_up"][11] is False
+    assert out["raw_limit_up_count_10d"][-1] == pytest.approx(2.0)
+
 

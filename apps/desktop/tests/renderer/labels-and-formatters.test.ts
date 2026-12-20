@@ -5,7 +5,9 @@ import {
   boardLabel,
   formatDiagnosticWarningMessage,
   regimeLabel,
+  shortTermStateLabel,
   syncRunStatusLabel,
+  tradeReasonLabel,
 } from '../../src/shared/labels';
 
 describe('formatters and localized labels', () => {
@@ -34,6 +36,14 @@ describe('formatters and localized labels', () => {
     expect(regimeLabel('BEAR_RISK_OFF')).toBe('风险防御');
     expect(syncRunStatusLabel('PARTIAL')).toBe('部分完成');
     expect(syncRunStatusLabel('DONE')).toBe('已完成');
+    expect(shortTermStateLabel('ST_BULL_ACTIVE')).toBe('牛市积极');
+    expect(shortTermStateLabel('ST_BEAR_REBOUND')).toBe('熊市反抽');
+    expect(shortTermStateLabel('ST_CASH_DEFENSE')).toBe('空仓防御');
+    expect(tradeReasonLabel('MAX_HOLD')).toBe('满期卖出');
+    expect(tradeReasonLabel('STOP_LOSS')).toBe('止损卖出');
+    expect(tradeReasonLabel('TRAILING_STOP')).toBe('移动止盈');
+    expect(tradeReasonLabel('REGIME_EXIT')).toBe('转空清仓');
+    expect(tradeReasonLabel('REGIME_TRIM')).toBe('减仓修剪');
     expect(
       formatDiagnosticWarningMessage({
         code: 'LOW_FACTOR_COVERAGE',

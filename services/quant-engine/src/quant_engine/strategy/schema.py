@@ -14,10 +14,11 @@ from quant_engine.factors.base import FACTOR_ID_PATTERN, Direction
 from quant_engine.factors.registry import FactorRegistry
 from quant_engine.regime.classifier import MarketRegime
 from quant_engine.regime.macro import MacroRegime
+from quant_engine.regime.sentiment import ShortTermState
 
 BUILTIN_STRATEGIES = Path(__file__).resolve().parents[5] / "strategies" / "builtin"
 
-_BOOL_FIELDS = {"is_st", "is_suspended"}
+_BOOL_FIELDS = {"is_st", "is_suspended", "is_one_word_limit_up"}
 REFERENCE_FILTER_FIELDS = {"board", "exchange", "industry_l1"}
 _TEXT_FIELDS = {"ts_code", *REFERENCE_FILTER_FIELDS}
 _NUMBER_FIELDS = {
@@ -107,19 +108,65 @@ class FactorWeight(_StrictModel):
 class SubStrategy(_StrictModel):
     top_k: int = Field(ge=0)
     sell_rank_buffer: int | None = Field(default=None, ge=1)
+    max_position_weight: float | None = Field(
+        default=None, gt=0, le=1, allow_inf_nan=False
+    )
+    exit_mode: Literal["rank", "rules"] | None = None
+    max_holding_days: int | None = Field(default=None, ge=1, le=252)
+    stop_loss_pct: float | None = Field(
+        default=None, gt=0, lt=1, allow_inf_nan=False
+    )
+    trailing_stop_activate_pct: float | None = Field(
+        default=None, gt=0, lt=5, allow_inf_nan=False
+    )
+    trailing_stop_drawdown_pct: float | None = Field(
+        default=None, gt=0, lt=1, allow_inf_nan=False
+    )
     universe_filters: list[UniverseFilter] | None = None
     factors: list[FactorWeight] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def check_factors(self) -> Self:
         if self.top_k == 0:
-            if self.sell_rank_buffer is not None:
+            if any(
+                value is not None
+                for value in (
+                    self.sell_rank_buffer,
+                    self.max_position_weight,
+                    self.exit_mode,
+                    self.max_holding_days,
+                    self.stop_loss_pct,
+                    self.trailing_stop_activate_pct,
+                    self.trailing_stop_drawdown_pct,
+                )
+            ):
                 raise ValueError(
-                    "A cash-only sub-strategy must not set sell_rank_buffer"
+                    "A cash-only sub-strategy must not set holding or risk controls"
                 )
             if self.factors:
                 raise ValueError("A cash-only sub-strategy must have no factors")
             return self
+        if (self.trailing_stop_activate_pct is None) != (
+            self.trailing_stop_drawdown_pct is None
+        ):
+            raise ValueError(
+                "trailing_stop_activate_pct and trailing_stop_drawdown_pct "
+                "must be set together"
+            )
+        if self.exit_mode == "rules":
+            if self.sell_rank_buffer is not None:
+                raise ValueError(
+                    "sell_rank_buffer cannot be combined with exit_mode='rules'"
+                )
+            if (
+                self.max_holding_days is None
+                and self.stop_loss_pct is None
+                and self.trailing_stop_activate_pct is None
+            ):
+                raise ValueError(
+                    "exit_mode='rules' requires at least one of max_holding_days, "
+                    "stop_loss_pct, or trailing_stop parameters"
+                )
         if self.sell_rank_buffer is not None and self.sell_rank_buffer < self.top_k:
             raise ValueError("sell_rank_buffer must be greater than or equal to top_k")
         ids = [factor.id for factor in self.factors]
@@ -150,6 +197,7 @@ class StrategyConfig(_StrictModel):
     sub_strategies: dict[str, SubStrategy]
     routes: dict[str, str]
     macro_routes: dict[str, str] | None = None
+    sentiment_routes: dict[str, str] | None = None
 
     @model_validator(mode="after")
     def check_routes(self) -> Self:
@@ -162,6 +210,8 @@ class StrategyConfig(_StrictModel):
             raise ValueError(
                 f"Routes reference unknown sub-strategies: {sorted(unknown)}"
             )
+        if self.macro_routes is not None and self.sentiment_routes is not None:
+            raise ValueError("macro_routes and sentiment_routes are mutually exclusive")
         if self.macro_routes is not None:
             if set(self.macro_routes) != {str(regime) for regime in MacroRegime}:
                 raise ValueError(
@@ -173,10 +223,29 @@ class StrategyConfig(_StrictModel):
                     f"macro_routes reference unknown sub-strategies: "
                     f"{sorted(unknown_macro)}"
                 )
+        if self.sentiment_routes is not None:
+            if set(self.sentiment_routes) != {
+                str(state) for state in ShortTermState
+            }:
+                raise ValueError(
+                    "sentiment_routes must cover exactly ST_BULL_ACTIVE, "
+                    "ST_OSC_ACTIVE, ST_BEAR_REBOUND, and ST_CASH_DEFENSE"
+                )
+            unknown_sentiment = (
+                set(self.sentiment_routes.values()) - self.sub_strategies.keys()
+            )
+            if unknown_sentiment:
+                raise ValueError(
+                    f"sentiment_routes reference unknown sub-strategies: "
+                    f"{sorted(unknown_sentiment)}"
+                )
         return self
 
     def uses_macro_routes(self) -> bool:
         return self.macro_routes is not None
+
+    def uses_sentiment_routes(self) -> bool:
+        return self.sentiment_routes is not None
 
     def branch_filters(self, branch_name: str) -> list[UniverseFilter]:
         extra = self.sub_strategies[branch_name].universe_filters or []

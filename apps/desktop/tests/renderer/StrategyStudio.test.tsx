@@ -453,4 +453,67 @@ describe('StrategyStudio', () => {
     expect(await screen.findByText('策略变更已保存。')).toBeTruthy();
     expect(screen.getByRole('tab', { name: /^股票池过滤/ }).getAttribute('aria-selected')).toBe('true');
   });
+
+  it('renders sentiment routes strip and rule-based risk fields for short-term strategies', async () => {
+    const api = makeApi();
+    const stConfig: StrategyConfig = {
+      id: 'a_share_st_momentum_v1',
+      version: '1',
+      routes: {
+        BULL_LARGE: 'bull_momentum',
+        BULL_SMALL: 'bull_momentum',
+        OSC_LARGE: 'osc_pullback',
+        OSC_SMALL: 'osc_pullback',
+        BEAR_RISK_OFF: 'cash_defense',
+      },
+      sentiment_routes: {
+        ST_BULL_ACTIVE: 'bull_momentum',
+        ST_OSC_ACTIVE: 'osc_pullback',
+        ST_BEAR_REBOUND: 'osc_pullback',
+        ST_CASH_DEFENSE: 'cash_defense',
+      },
+      sub_strategies: {
+        bull_momentum: {
+          top_k: 3,
+          max_position_weight: 0.3334,
+          exit_mode: 'rules',
+          max_holding_days: 5,
+          stop_loss_pct: 0.08,
+          trailing_stop_activate_pct: 0.1,
+          trailing_stop_drawdown_pct: 0.06,
+          factors: [{ id: 'momentum_20d', weight: 1, direction: 'desc' }],
+        },
+        osc_pullback: {
+          top_k: 2,
+          max_position_weight: 0.3334,
+          exit_mode: 'rules',
+          max_holding_days: 5,
+          stop_loss_pct: 0.05,
+          factors: [{ id: 'momentum_20d', weight: 1, direction: 'desc' }],
+        },
+        cash_defense: { top_k: 0, factors: [] },
+      },
+      universe_filters: [{ field: 'is_st', op: 'eq', value: false }],
+    };
+    api.listStrategies.mockResolvedValue({
+      data: {
+        items: [{ ...metadata, id: 'a_share_st_momentum_v1', is_builtin: true, is_active: true }],
+        total: 1,
+      },
+    });
+    api.getStrategyDetail.mockResolvedValue({
+      data: {
+        ...detail,
+        metadata: { ...metadata, id: 'a_share_st_momentum_v1', is_builtin: true, is_active: true },
+        parsed_config: stConfig,
+      },
+    });
+    renderPage(api);
+    const strip = await screen.findByRole('region', { name: '短线情绪路由映射' });
+    expect(within(strip).getByText('牛市积极')).toBeTruthy();
+    expect(within(strip).getAllByText('空仓防御').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByLabelText('单票上限 bull_momentum')).toHaveProperty('value', '0.3334');
+    expect(screen.getByLabelText('最长持仓日 bull_momentum')).toHaveProperty('value', '5');
+    expect(screen.getByLabelText('硬止损 bull_momentum')).toHaveProperty('value', '0.08');
+  });
 });

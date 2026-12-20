@@ -940,4 +940,24 @@ describe('BacktestLab delayed responses', () => {
     await screen.findAllByText(/净值与所选回测或基准不符/);
     expect(screen.queryByRole('img', { name: /策略净值、基准净值/ })).toBeNull();
   });
+
+  it('shows short-term strategy note and default 1-day interval placeholder', async () => {
+    const api = defaultApi();
+    api.listStrategies.mockResolvedValue({
+      data: {
+        items: [
+          { id: 'a_share_mf_core_v1', version: '1', is_builtin: true, is_active: true, content_hash: 'h1' },
+          { id: 'a_share_st_momentum_v1', version: '1', is_builtin: true, is_active: true, content_hash: 'h2' },
+        ],
+        total: 2,
+      },
+    });
+    renderPage(api);
+    const select = await screen.findByLabelText('策略');
+    await within(select).findByRole('option', { name: /a_share_st_momentum_v1/ });
+    fireEvent.change(select, { target: { value: 'a_share_st_momentum_v1' } });
+    expect(await screen.findByText(/短线集中自适应策略/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '组合成本与约束' }));
+    expect(screen.getByPlaceholderText('默认 1 日')).toBeTruthy();
+  });
 });

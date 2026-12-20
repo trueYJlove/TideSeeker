@@ -2,6 +2,7 @@
 
 from asyncio import to_thread
 
+import polars as pl
 from fastapi import APIRouter, Request
 
 from quant_engine.api.errors import StrictJSONResponse
@@ -10,6 +11,10 @@ from quant_engine.api.response_schemas import (
     RegimeEnvelopeResponse,
 )
 from quant_engine.data.store import ParquetStore
+from quant_engine.regime.sentiment import (
+    snapshot_short_term_sentiment,
+    suggested_position_guidance,
+)
 
 router = APIRouter(prefix="/api/v1/regime", tags=["regime"])
 
@@ -17,7 +22,27 @@ router = APIRouter(prefix="/api/v1/regime", tags=["regime"])
 def _latest(store: ParquetStore) -> dict[str, object]:
     with store.read_snapshot() as read:
         regimes = read("market_regime_daily")
-    return {"regime": regimes.row(-1, named=True) if not regimes.is_empty() else None}
+        if regimes.is_empty():
+            return {"regime": None, "short_term_sentiment": None}
+        latest_regime = regimes.row(-1, named=True)
+        latest_date = latest_regime["trade_date"]
+        sentiment_frame = snapshot_short_term_sentiment(read, end=latest_date).filter(
+            pl.col("trade_date") == latest_date
+        )
+        sentiment: dict[str, object] | None = None
+        if not sentiment_frame.is_empty():
+            row = sentiment_frame.row(-1, named=True)
+            st_state = row.get("short_term_state")
+            max_pos, single_w, total_exp = suggested_position_guidance(
+                str(st_state) if st_state is not None else None
+            )
+            sentiment = {
+                **row,
+                "suggested_max_positions": max_pos,
+                "suggested_single_weight": single_w,
+                "suggested_total_exposure": total_exp,
+            }
+    return {"regime": latest_regime, "short_term_sentiment": sentiment}
 
 
 @router.get(

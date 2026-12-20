@@ -1494,6 +1494,7 @@ export interface components {
         /** RegimeEnvelopeResponse */
         RegimeEnvelopeResponse: {
             regime: components["schemas"]["RegimeRecord"] | null;
+            short_term_sentiment?: components["schemas"]["ShortTermSentimentRecord"] | null;
         } & {
             [key: string]: unknown;
         };
@@ -1695,6 +1696,52 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** ShortTermSentimentRecord */
+        ShortTermSentimentRecord: {
+            /**
+             * Trade Date
+             * Format: date
+             */
+            trade_date: string;
+            /** Short Term State */
+            short_term_state: string | null;
+            /** Is Panic Veto */
+            is_panic_veto: boolean;
+            /** Is Osc Sentiment Active */
+            is_osc_sentiment_active: boolean;
+            /** Is Bear Pulse Active */
+            is_bear_pulse_active: boolean;
+            /** Limit Up Count */
+            limit_up_count: number;
+            /** Limit Down Count */
+            limit_down_count: number;
+            /** Limit Up Ratio */
+            limit_up_ratio: number | null;
+            /** Limit Down Ratio */
+            limit_down_ratio: number | null;
+            /** Limit Up Down Ratio */
+            limit_up_down_ratio: number | null;
+            /** Prev Limit Up Premium */
+            prev_limit_up_premium: number | null;
+            /** Prev Limit Up Win Rate */
+            prev_limit_up_win_rate: number | null;
+            /** Up Stock Ratio */
+            up_stock_ratio: number | null;
+            /** Breadth Ma5 */
+            breadth_ma5: number | null;
+            /** Mkt Amt Ratio */
+            mkt_amt_ratio: number | null;
+            /** Panic Drop Ratio */
+            panic_drop_ratio?: number | null;
+            /** Suggested Max Positions */
+            suggested_max_positions: number;
+            /** Suggested Single Weight */
+            suggested_single_weight: number;
+            /** Suggested Total Exposure */
+            suggested_total_exposure: number;
+        } & {
+            [key: string]: unknown;
+        };
         /** SnapshotAttribution */
         SnapshotAttribution: {
             /** Snapshot Id */
@@ -1861,6 +1908,18 @@ export interface components {
             top_k: number;
             /** Sell Rank Buffer */
             sell_rank_buffer?: number | null;
+            /** Max Position Weight */
+            max_position_weight?: number | null;
+            /** Exit Mode */
+            exit_mode?: ("rank" | "rules") | null;
+            /** Max Holding Days */
+            max_holding_days?: number | null;
+            /** Stop Loss Pct */
+            stop_loss_pct?: number | null;
+            /** Trailing Stop Activate Pct */
+            trailing_stop_activate_pct?: number | null;
+            /** Trailing Stop Drawdown Pct */
+            trailing_stop_drawdown_pct?: number | null;
             /** Universe Filters */
             universe_filters?: components["schemas"]["StrategyUniverseFilterInput"][] | null;
             /** Factors */
@@ -1886,6 +1945,10 @@ export interface components {
             macro_routes?: {
                 [key: string]: string;
             } | null;
+            /** Sentiment Routes */
+            sentiment_routes?: {
+                [key: string]: string;
+            } | null;
         };
         /** StrategyConfigInput */
         StrategyConfigInput: {
@@ -1905,6 +1968,10 @@ export interface components {
             };
             /** Macro Routes */
             macro_routes?: {
+                [key: string]: string;
+            } | null;
+            /** Sentiment Routes */
+            sentiment_routes?: {
                 [key: string]: string;
             } | null;
         };
@@ -2021,6 +2088,18 @@ export interface components {
             top_k: number;
             /** Sell Rank Buffer */
             sell_rank_buffer?: number | null;
+            /** Max Position Weight */
+            max_position_weight?: number | null;
+            /** Exit Mode */
+            exit_mode?: ("rank" | "rules") | null;
+            /** Max Holding Days */
+            max_holding_days?: number | null;
+            /** Stop Loss Pct */
+            stop_loss_pct?: number | null;
+            /** Trailing Stop Activate Pct */
+            trailing_stop_activate_pct?: number | null;
+            /** Trailing Stop Drawdown Pct */
+            trailing_stop_drawdown_pct?: number | null;
             /** Universe Filters */
             universe_filters?: components["schemas"]["UniverseFilter"][] | null;
             /** Factors */

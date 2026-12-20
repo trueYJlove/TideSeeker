@@ -60,6 +60,7 @@ export function cloneConfig(config: StrategyConfig): StrategyConfig {
     ),
     routes: { ...config.routes },
     ...(config.macro_routes ? { macro_routes: { ...config.macro_routes } } : {}),
+    ...(config.sentiment_routes ? { sentiment_routes: { ...config.sentiment_routes } } : {}),
   };
 }
 

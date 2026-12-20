@@ -1,0 +1,68 @@
+id: a_share_st_momentum_v1
+version: "1"
+
+# Concentrated ultra-short-term adaptive strategy (<=3 holdings, avg ~5 trading days).
+# Causal equal-weight All-A MA20/MA60 trend + bear money-making pulse + systemic crash veto.
+# Dynamic rank-buffer exit lets strong winners run without a destructive hard 5-day cap.
+universe_filters:
+  - {field: is_suspended, op: eq, value: false}
+  - {field: is_st, op: eq, value: false}
+  - {field: is_one_word_limit_up, op: eq, value: false}
+  - {field: exchange, op: in, value: [SH, SZ]}
+  - {field: med_amount_20d, op: gte, value: 30000000}
+
+routes:
+  BULL_LARGE: bull_momentum
+  BULL_SMALL: bull_momentum
+  OSC_LARGE: osc_pullback
+  OSC_SMALL: osc_pullback
+  BEAR_RISK_OFF: cash_defense
+
+sentiment_routes:
+  ST_BULL_ACTIVE: bull_momentum
+  ST_OSC_ACTIVE: osc_pullback
+  ST_BEAR_REBOUND: bear_rebound
+  ST_CASH_DEFENSE: cash_defense
+
+sub_strategies:
+  bull_momentum:
+    top_k: 3
+    sell_rank_buffer: 400
+    max_position_weight: 0.3334
+    exit_mode: rank
+    factors:
+      - {id: implied_circ_mv_20d, direction: asc, weight: 0.25}
+      - {id: log_price, direction: asc, weight: 0.15}
+      - {id: turnover_5d, direction: asc, weight: 0.15}
+      - {id: turnover_std_10d, direction: asc, weight: 0.10}
+      - {id: ov_minus_id_10d, direction: desc, weight: 0.15}
+      - {id: corr_pv_10d, direction: asc, weight: 0.10}
+      - {id: ep_ttm, direction: desc, weight: 0.10}
+  osc_pullback:
+    top_k: 2
+    sell_rank_buffer: 400
+    max_position_weight: 0.3334
+    exit_mode: rank
+    factors:
+      - {id: implied_circ_mv_20d, direction: asc, weight: 0.25}
+      - {id: log_price, direction: asc, weight: 0.15}
+      - {id: turnover_5d, direction: asc, weight: 0.15}
+      - {id: turnover_std_10d, direction: asc, weight: 0.10}
+      - {id: ov_minus_id_10d, direction: desc, weight: 0.15}
+      - {id: corr_pv_10d, direction: asc, weight: 0.10}
+      - {id: ep_ttm, direction: desc, weight: 0.10}
+  bear_rebound:
+    top_k: 2
+    sell_rank_buffer: 400
+    max_position_weight: 0.25
+    exit_mode: rank
+    factors:
+      - {id: implied_circ_mv_20d, direction: asc, weight: 0.25}
+      - {id: log_price, direction: asc, weight: 0.15}
+      - {id: turnover_5d, direction: asc, weight: 0.15}
+      - {id: turnover_std_10d, direction: asc, weight: 0.10}
+      - {id: ov_minus_id_10d, direction: desc, weight: 0.15}
+      - {id: corr_pv_10d, direction: asc, weight: 0.10}
+      - {id: ep_ttm, direction: desc, weight: 0.10}
+  cash_defense:
+    top_k: 0

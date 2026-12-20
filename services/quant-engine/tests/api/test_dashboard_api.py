@@ -187,7 +187,8 @@ def test_dashboard_s1_endpoints_and_strict_errors(
         assert coverage["daily_bars"]["valid_stock_count"] == 1
         assert "warnings" in coverage
         assert client.get("/api/v1/regime/latest", headers=headers).json() == {
-            "regime": None
+            "regime": None,
+            "short_term_sentiment": None,
         }
 
         sync = client.post(
@@ -360,3 +361,171 @@ def test_coverage_without_calendar_skips_dated_tables(
     assert payload["has_delisted"] is True
     assert payload["warnings"] == []
     assert scanned == {"trade_calendar", "stock_basic"}
+
+
+def test_short_term_strategy_api_and_sentiment_envelope(workspace: Path) -> None:
+    from datetime import timedelta
+
+    from quant_engine.regime.classifier import refresh_market_regime
+
+    config = initialize_workspace()
+    initialize_database(config.database_path)
+    store = ParquetStore(config.data_dir)
+    days = [date(2025, 1, 2) + timedelta(days=i) for i in range(45)]
+    codes = ["600001.SH", "600002.SH", "600003.SH"]
+    stocks = pl.DataFrame(
+        {
+            "ts_code": codes,
+            "name": ["样本甲", "样本乙", "样本丙"],
+            "exchange": ["SH", "SH", "SH"],
+            "board": ["MAIN", "MAIN", "MAIN"],
+            "industry_l1": ["制造", "消费", "金融"],
+            "list_date": [date(2015, 1, 1)] * 3,
+            "delist_date": pl.Series([None] * 3, dtype=pl.Date),
+            "is_delisted": [False] * 3,
+        }
+    )
+    bar_rows: list[dict[str, object]] = []
+    for idx, code in enumerate(codes):
+        prev = 10.0 + idx
+        for t, day in enumerate(days):
+            close = round(prev * 1.01, 2)
+            bar_rows.append(
+                {
+                    "ts_code": code,
+                    "trade_date": day,
+                    "open": prev,
+                    "high": round(close * 1.01, 2),
+                    "low": round(prev * 0.99, 2),
+                    "close": close,
+                    "pre_close": prev,
+                    "adj_factor": 1.0,
+                    "volume": 10_000_000.0,
+                    "amount": 120_000_000.0 + t * 500_000.0,
+                    "turnover_rate": 2.5,
+                    "total_mv": 10_000_000_000.0,
+                    "circ_mv": 8_000_000_000.0,
+                    "up_limit": round(prev * 1.1, 2),
+                    "down_limit": round(prev * 0.9, 2),
+                    "is_suspended": False,
+                    "is_st": False,
+                }
+            )
+            prev = close
+    index_rows: list[dict[str, object]] = []
+    val_rows: list[dict[str, object]] = []
+    for code in codes:
+        for day in days:
+            val_rows.append(
+                {
+                    "ts_code": code,
+                    "trade_date": day,
+                    "pe_ttm": 15.0,
+                    "pb": None,
+                    "ps_ttm": None,
+                    "dv_ttm": None,
+                    "total_mv": 10_000_000_000.0,
+                    "circ_mv": 8_000_000_000.0,
+                }
+            )
+    for index_code in ("000300.SH", "000852.SH"):
+        for t, day in enumerate(days):
+            val = 3000.0 * (1.005**t)
+            index_rows.append(
+                {
+                    "index_code": index_code,
+                    "trade_date": day,
+                    "open": val,
+                    "high": val * 1.005,
+                    "low": val * 0.995,
+                    "close": val,
+                    "pct_chg": 0.5,
+                    "amount": 1e11,
+                }
+            )
+    store.write("stock_basic", stocks)
+    store.write("daily_bars", pl.DataFrame(bar_rows), year=2025)
+    store.write(
+        "index_daily",
+        pl.DataFrame(index_rows, schema=store.schema("index_daily")),
+    )
+    store.write(
+        "valuation_daily",
+        pl.DataFrame(val_rows, schema=store.schema("valuation_daily")),
+    )
+    store.write(
+        "trade_calendar",
+        pl.DataFrame(
+            {"trade_date": days}, schema=store.schema("trade_calendar")
+        ),
+    )
+    refresh_market_regime(store)
+
+    token = "st-api-test"
+    headers = {"X-Session-Token": token}
+    with TestClient(
+        create_app(8765, token, config), base_url="http://127.0.0.1:8765"
+    ) as client:
+        regime_res = client.get("/api/v1/regime/latest", headers=headers)
+        assert regime_res.status_code == 200
+        body = regime_res.json()
+        assert body["regime"] is not None
+        sentiment = body["short_term_sentiment"]
+        assert sentiment is not None
+        assert "short_term_state" in sentiment
+        assert "limit_up_count" in sentiment
+        assert "limit_down_count" in sentiment
+        assert "suggested_max_positions" in sentiment
+        assert "suggested_single_weight" in sentiment
+        assert "suggested_total_exposure" in sentiment
+
+        detail_res = client.get(
+            "/api/v1/strategies/a_share_st_momentum_v1", headers=headers
+        )
+        assert detail_res.status_code == 200
+        detail = detail_res.json()
+        parsed = detail["parsed_config"]
+        assert parsed["sentiment_routes"]["ST_BULL_ACTIVE"] == "bull_momentum"
+        assert parsed["sub_strategies"]["bull_momentum"]["exit_mode"] == "rank"
+        assert parsed["sub_strategies"]["bull_momentum"]["sell_rank_buffer"] == 400
+        assert parsed["sub_strategies"]["bull_momentum"]["max_holding_days"] is None
+        factor_map = {
+            item["id"]: item["display_name"] for item in detail["available_factors"]
+        }
+        assert factor_map["ret_3d"] == "3 日收益"
+        assert factor_map["vol_ratio_3_20"] == "3/20 日量比"
+        assert factor_map["limit_up_count_10d"] == "10 日涨停次数"
+        assert factor_map["intraday_strength_5d"] == "5 日收盘承接强度"
+        assert factor_map["turnover_std_10d"] == "10 日换手波动率"
+        assert factor_map["amp_5d"] == "5 日平均振幅"
+        assert factor_map["ov_minus_id_10d"] == "10 日隔夜减日内"
+        assert factor_map["corr_pv_10d"] == "10 日价量相关性"
+        assert factor_map["turnover_5d"] == "5 日换手率"
+        assert factor_map["log_price"] == "对数股价"
+        schema = detail["universe_filter_schema"]
+        assert "is_one_word_limit_up" in schema["boolean_fields"]
+        assert "med_amount_20d" in schema["numeric_fields"]
+
+        auto_res = client.post(
+            "/api/v1/screening/run",
+            headers=headers,
+            json={
+                "strategy_id": "a_share_st_momentum_v1",
+                "trade_date": days[-1].isoformat(),
+            },
+        )
+        assert auto_res.status_code == 200
+        assert auto_res.json()["status"] in ("ok", "cash_only")
+
+        override_res = client.post(
+            "/api/v1/screening/run",
+            headers=headers,
+            json={
+                "strategy_id": "a_share_st_momentum_v1",
+                "trade_date": days[-1].isoformat(),
+                "manual_override": "BULL_SMALL",
+            },
+        )
+        assert override_res.status_code == 200
+        assert override_res.json()["status"] == "ok"
+        assert len(override_res.json()["candidates"]) <= 3

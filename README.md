@@ -62,8 +62,8 @@
 
 - **五态市场风格路由**：基于市场广度、指数趋势斜率、大小盘风格差与恐慌指标识别 `大盘趋势 / 小盘趋势 / 大盘震荡 / 小盘震荡 / 风险防御`，结合 3 日确认与 5 日熔断冷却自动切换选股模型或空仓，支持盘后人工覆写视角。
 - **零前视偏差双层回测**：严格遵循 $T$ 日收盘生成信号、$T+1$ 日开盘价撮合成交，隔离停牌骨架行与复权因子；财报按 `effective_date` 执行 PIT 向后对齐（`asof backward`），输出组合净值、交易摩擦明细与 5/10 分组收益检验。
-- **白盒因子归因与因果守卫**：内置 19 个量价、估值与财务质量因子，透明展示原始值、截面百分位与加权贡献；CLI 支持扩展受限 Polars Python 因子插件，注册时强制执行 120/90 交易日截断因果性检查与 SHA-256 摘要信任校验。
-- **声明式策略工坊**：提供四套内置策略——纯主板基线 [核心三因子 V1](strategies/builtin/a_share_mf_core_v1.yaml) / [质量五因子 V1](strategies/builtin/a_share_mf_quality_v1.yaml)，以及全 A 股宏观自适应 V2 [全 A 核心三因子 V2](strategies/builtin/a_share_mf_core_v2.yaml)（免财报）/ [全 A 现金流增强 V2](strategies/builtin/a_share_mf_all_a_v2.yaml)（叠加 `ocf_to_eps`，牛市放开全沪深、防御期缩回主板，Top 10 / 40 缓冲带与 20 日调仓）。支持自定义策略表单与 YAML 双向同步校验，并可一键带入回测实验室对比收益与回撤。
+- **白盒因子归因与因果守卫**：内置 29 个量价、短线情绪、估值与财务质量因子，透明展示原始值、截面百分位与加权贡献；CLI 支持扩展受限 Polars Python 因子插件，注册时强制执行 120/90 交易日截断因果性检查与 SHA-256 摘要信任校验。
+- **声明式策略工坊**：提供五套内置策略——纯主板基线 [核心三因子 V1](strategies/builtin/a_share_mf_core_v1.yaml) / [质量五因子 V1](strategies/builtin/a_share_mf_quality_v1.yaml)、全 A 股宏观自适应 V2 [全 A 核心三因子 V2](strategies/builtin/a_share_mf_core_v2.yaml)（免财报）/ [全 A 现金流增强 V2](strategies/builtin/a_share_mf_all_a_v2.yaml)（叠加 `ocf_to_eps`，牛市放开全沪深、防御期缩回主板，Top 10 / 40 缓冲带与 20 日调仓），以及超短线集中自适应策略 [短线情绪反转 V1](strategies/builtin/a_share_st_momentum_v1.yaml)（免财报，≤3 只持仓、单票上限 ≤33.3%、全 A 等权双均线牛熊门控 + 熊市赚钱脉冲 + 动态排名缓冲退出与系统性暴跌否决清仓）。支持自定义策略表单与 YAML 双向同步校验，并可一键带入回测实验室对比收益与回撤。
 - **本地优先与人机复盘**：行情 Parquet、DuckDB 派生视图与 SQLite WAL 台账完全保存在本地工作区（默认 `~/.a-share-quant-workbench`，可通过 `QUANT_WORKSPACE_DIR` 自定义），与源码隔离；人工交易台账自动关联信号快照与同期模型 Top-K 基准。
 
 ---

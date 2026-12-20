@@ -29,7 +29,12 @@ from quant_engine.factors.registry import FactorRegistry
 from quant_engine.factors.scorer import CrossSectionalScorer
 from quant_engine.regime.classifier import snapshot_market_regime
 from quant_engine.regime.macro import MacroRegime, snapshot_macro_regime
-from quant_engine.strategy.schema import REFERENCE_FILTER_FIELDS, StrategyConfig
+from quant_engine.regime.sentiment import ShortTermState, snapshot_short_term_sentiment
+from quant_engine.strategy.schema import (
+    REFERENCE_FILTER_FIELDS,
+    StrategyConfig,
+    SubStrategy,
+)
 
 _RANK_SCHEMA = {
     "ts_code": pl.String,
@@ -123,6 +128,38 @@ def validate_ranked_signals(
     return ValidationResult(grouped, portfolio)
 
 
+def _branch_plan_row(
+    key: str, branch: str, sub: SubStrategy
+) -> tuple[object, ...]:
+    return (
+        key,
+        branch,
+        sub.top_k,
+        sub.sell_rank_buffer if sub.sell_rank_buffer is not None else sub.top_k,
+        sub.max_position_weight,
+        sub.exit_mode or "rank",
+        sub.max_holding_days,
+        sub.stop_loss_pct,
+        sub.trailing_stop_activate_pct,
+        sub.trailing_stop_drawdown_pct,
+    )
+
+
+def _plan_schema(key_column: str) -> dict[str, pl.DataType]:
+    return {
+        key_column: pl.String(),
+        "branch": pl.String(),
+        "top_k": pl.Int32(),
+        "sell_rank_buffer": pl.Int32(),
+        "max_position_weight": pl.Float64(),
+        "exit_mode": pl.String(),
+        "max_holding_days": pl.Int32(),
+        "stop_loss_pct": pl.Float64(),
+        "trailing_stop_activate_pct": pl.Float64(),
+        "trailing_stop_drawdown_pct": pl.Float64(),
+    }
+
+
 def _rank_signals(
     strategy: StrategyConfig,
     registry: FactorRegistry,
@@ -133,26 +170,15 @@ def _rank_signals(
     stocks: pl.DataFrame,
     *,
     macro_regimes: pl.DataFrame | None = None,
+    sentiment_regimes: pl.DataFrame | None = None,
 ) -> tuple[pl.DataFrame, pl.DataFrame, FactorCoverageSummary]:
     if strategy.macro_routes is not None:
         macro_table = pl.DataFrame(
             [
-                (
-                    state,
-                    branch,
-                    strategy.sub_strategies[branch].top_k,
-                    strategy.sub_strategies[branch].sell_rank_buffer
-                    if strategy.sub_strategies[branch].sell_rank_buffer is not None
-                    else strategy.sub_strategies[branch].top_k,
-                )
+                _branch_plan_row(state, branch, strategy.sub_strategies[branch])
                 for state, branch in strategy.macro_routes.items()
             ],
-            schema={
-                "macro_regime": pl.String,
-                "branch": pl.String,
-                "top_k": pl.Int32,
-                "sell_rank_buffer": pl.Int32,
-            },
+            schema=_plan_schema("macro_regime"),
             orient="row",
         )
         base = regimes.select("trade_date", "confirmed_regime")
@@ -176,25 +202,47 @@ def _rank_signals(
             .join(macro_table, on="macro_regime", how="inner", validate="m:1")
             .drop("macro_regime")
         )
+    elif strategy.sentiment_routes is not None:
+        sentiment_table = pl.DataFrame(
+            [
+                _branch_plan_row(state, branch, strategy.sub_strategies[branch])
+                for state, branch in strategy.sentiment_routes.items()
+            ],
+            schema=_plan_schema("short_term_state"),
+            orient="row",
+        )
+        base = regimes.select("trade_date", "confirmed_regime")
+        if sentiment_regimes is not None and not sentiment_regimes.is_empty():
+            base = base.join(
+                sentiment_regimes.select(
+                    "trade_date", "short_term_state", "is_panic_veto"
+                ),
+                on="trade_date",
+                how="left",
+                validate="1:1",
+            )
+        else:
+            base = base.with_columns(
+                short_term_state=pl.lit(ShortTermState.ST_CASH_DEFENSE.value),
+                is_panic_veto=pl.lit(False),
+            )
+        plans = (
+            base.with_columns(
+                short_term_state=pl.col("short_term_state").fill_null(
+                    ShortTermState.ST_CASH_DEFENSE.value
+                ),
+                is_panic_veto=pl.col("is_panic_veto").fill_null(False),
+            )
+            .join(sentiment_table, on="short_term_state", how="inner", validate="m:1")
+            .drop("short_term_state")
+        )
     else:
         routes = pl.DataFrame(
             [
-                (
-                    state,
-                    branch,
-                    strategy.sub_strategies[branch].top_k,
-                    strategy.sub_strategies[branch].sell_rank_buffer
-                    if strategy.sub_strategies[branch].sell_rank_buffer is not None
-                    else strategy.sub_strategies[branch].top_k,
-                )
+                _branch_plan_row(state, branch, strategy.sub_strategies[branch])
                 for state, branch in strategy.routes.items()
             ],
-            schema={
-                "confirmed_regime": pl.String,
-                "branch": pl.String,
-                "top_k": pl.Int32,
-                "sell_rank_buffer": pl.Int32,
-            },
+            schema=_plan_schema("confirmed_regime"),
             orient="row",
         )
         plans = regimes.select("trade_date", "confirmed_regime").join(
@@ -221,12 +269,14 @@ def _rank_signals(
     )
     filter_fields = strategy.all_filter_fields()
     needs_med_amount_20d = "med_amount_20d" in filter_fields
+    needs_one_word = "is_one_word_limit_up" in filter_fields
     scored = registry.compute(
         daily,
         ids,
         financial=financial,
         valuation=valuation,
         include_med_amount_20d=needs_med_amount_20d,
+        include_one_word_limit_up=needs_one_word,
     ).join(
         active.select("trade_date", "branch"),
         on="trade_date",
@@ -466,18 +516,26 @@ def run_backtest(
         for weight in branch.factors
     ]
     window = max((item.lookback_days for item in metadata), default=0)
-    if "med_amount_20d" in strategy.all_filter_fields():
+    filter_fields = strategy.all_filter_fields()
+    if "med_amount_20d" in filter_fields:
         window = max(window, 20)
+    if "is_one_word_limit_up" in filter_fields:
+        window = max(window, 1)
+    if strategy.uses_sentiment_routes():
+        window = max(window, 25)
     begins = warmup_start(start, window)
     needs_pit = any(item.requires_fundamental for item in metadata)
     store = ParquetStore(config.data_dir)
     macro_regimes: pl.DataFrame | None = None
+    sentiment_regimes: pl.DataFrame | None = None
     with store.read_snapshot() as read:
         # CURRENT can change during scoring. Record only the pinned input.
         market_generation = read.directory.name if read.immutable else "flat"
         regimes = snapshot_market_regime(read)
         if strategy.uses_macro_routes():
             macro_regimes = snapshot_macro_regime(read, end=end)
+        if strategy.uses_sentiment_routes():
+            sentiment_regimes = snapshot_short_term_sentiment(read, end=end)
         # Factor preparation and quote indexing sort their own narrow panels.
         # Avoid a third sort of the full-width data across yearly partitions.
         bars = read.scan("daily_bars", start=begins).collect()
@@ -525,6 +583,7 @@ def run_backtest(
         valuation,
         stocks,
         macro_regimes=macro_regimes,
+        sentiment_regimes=sentiment_regimes,
     )
     _check_cancel(cancel_event)
     pit_mode = None

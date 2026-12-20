@@ -154,8 +154,31 @@ class DataCoverageResponse(ResponseModel):
     warnings: list[CoverageWarning]
 
 
+class ShortTermSentimentRecord(ResponseModel):
+    trade_date: date
+    short_term_state: str | None
+    is_panic_veto: bool
+    is_osc_sentiment_active: bool
+    is_bear_pulse_active: bool
+    limit_up_count: int
+    limit_down_count: int
+    limit_up_ratio: float | None
+    limit_down_ratio: float | None
+    limit_up_down_ratio: float | None
+    prev_limit_up_premium: float | None
+    prev_limit_up_win_rate: float | None
+    up_stock_ratio: float | None
+    breadth_ma5: float | None
+    mkt_amt_ratio: float | None
+    panic_drop_ratio: float | None = None
+    suggested_max_positions: int
+    suggested_single_weight: float
+    suggested_total_exposure: float
+
+
 class RegimeEnvelopeResponse(ResponseModel):
     regime: RegimeRecord | None
+    short_term_sentiment: ShortTermSentimentRecord | None = None
 
 
 class FlatScreeningCandidate(ResponseModel):
