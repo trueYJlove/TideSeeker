@@ -144,7 +144,7 @@ def _rank_signals(
         ],
         schema={
             "confirmed_regime": pl.String,
-            "_branch": pl.String,
+            "branch": pl.String,
             "top_k": pl.Int32,
             "sell_rank_buffer": pl.Int32,
         },
@@ -160,14 +160,14 @@ def _rank_signals(
     if active.is_empty():
         return (
             pl.DataFrame(schema=_RANK_SCHEMA),
-            plans.drop("_branch"),
+            plans,
             {
                 factor.id: {"average": None, "minimum": None, "sample_days": 0}
                 for branch in strategy.sub_strategies.values()
                 for factor in branch.factors
             },
         )
-    active_names = set(active["_branch"].to_list())
+    active_names = set(active["branch"].to_list())
     branches = [strategy.sub_strategies[name] for name in sorted(active_names)]
     ids = list(
         dict.fromkeys(factor.id for branch in branches for factor in branch.factors)
@@ -182,7 +182,7 @@ def _rank_signals(
         valuation=valuation,
         include_med_amount_20d=needs_med_amount_20d,
     ).join(
-        active.select("trade_date", "_branch"),
+        active.select("trade_date", "branch"),
         on="trade_date",
         how="inner",
         validate="m:1",
@@ -219,7 +219,7 @@ def _rank_signals(
             )
         )
         branch_panel = (
-            scored.filter(pl.col("_branch") == name)
+            scored.filter(pl.col("branch") == name)
             .select(coverage_columns)
             .filter(*(rule.expression() for rule in strategy.universe_filters))
         )
@@ -235,7 +235,7 @@ def _rank_signals(
                 for factor in branch.factors
             ),
         )
-        active_days = active.filter(pl.col("_branch") == name).select("trade_date")
+        active_days = active.filter(pl.col("branch") == name).select("trade_date")
         coverage_panel = active_days.join(
             daily_coverage, on="trade_date", how="left"
         ).with_columns(
@@ -270,7 +270,7 @@ def _rank_signals(
     scorer = CrossSectionalScorer(registry)
     ranked = [
         scorer.score(
-            scored.filter(pl.col("_branch") == name), branch, strategy.universe_filters
+            scored.filter(pl.col("branch") == name), branch, strategy.universe_filters
         ).select(_RANK_SCHEMA.keys())
         for name, branch in strategy.sub_strategies.items()
         if name in active_names
@@ -292,7 +292,7 @@ def _rank_signals(
             "empty_universe_days": no_universe.get(factor_id, 0),
             "lookback_days": registry.metadata(factor_id).lookback_days,
         }
-    return pl.concat(ranked), plans.drop("_branch"), factor_coverage_summary
+    return pl.concat(ranked), plans, factor_coverage_summary
 
 
 def _publish(

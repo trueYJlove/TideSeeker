@@ -376,17 +376,17 @@ def _candidate_lists(
 def _should_rebalance(
     route: tuple[str | None, int] | None,
     last_rebalance: int | None,
-    last_regime: str | None,
+    last_route_key: str | None,
     session: int,
     settings: PortfolioSettings,
 ) -> bool:
     if route is None:
         return False
-    regime, limit = route
+    route_key, limit = route
     return (
         limit == 0
         or last_rebalance is None
-        or (settings.rebalance_on_regime_change and regime != last_regime)
+        or (settings.rebalance_on_regime_change and route_key != last_route_key)
         or session - last_rebalance >= settings.rebalance_period_days
     )
 
@@ -533,23 +533,23 @@ def simulate_portfolio(
     portfolio = _Portfolio(settings, settings.initial_cash)
     book = _QuoteBook(market)
     has_buffer = "sell_rank_buffer" in plans.columns
+    has_branch = "branch" in plans.columns
+    cols = ["trade_date", "confirmed_regime", "top_k"]
+    if has_branch:
+        cols.append("branch")
     if has_buffer:
-        route_buffers = {
-            day: (regime, slots, buf if buf is not None and slots > 0 else slots)
-            for day, regime, slots, buf in plans.select(
-                "trade_date", "confirmed_regime", "top_k", "sell_rank_buffer"
-            ).iter_rows()
-        }
-    else:
-        route_buffers = {
-            day: (regime, slots, slots)
-            for day, regime, slots in plans.select(
-                "trade_date", "confirmed_regime", "top_k"
-            ).iter_rows()
-        }
-    routes = {day: (regime, slots) for day, (regime, slots, _) in route_buffers.items()}
-    top = max((slots for _, slots, _ in route_buffers.values()), default=0)
-    max_buf = max((buf for _, _, buf in route_buffers.values()), default=0)
+        cols.append("sell_rank_buffer")
+    route_plans: dict[date, tuple[str | None, str | None, int, int]] = {}
+    for row in plans.select(cols).iter_rows(named=True):
+        day = row["trade_date"]
+        regime = row["confirmed_regime"]
+        slots = row["top_k"]
+        route_key = row["branch"] if has_branch else regime
+        buf = row["sell_rank_buffer"] if has_buffer else None
+        sell_buffer = buf if buf is not None and slots > 0 else slots
+        route_plans[day] = (regime, route_key, slots, sell_buffer)
+    top = max((slots for _, _, slots, _ in route_plans.values()), default=0)
+    max_buf = max((buf for _, _, _, buf in route_plans.values()), default=0)
     candidates = _candidate_lists(ranked, max(min(2 * top, top + 15), max_buf))
     delisted = (
         dict(stocks.select("ts_code", "delist_date").drop_nulls().iter_rows())
@@ -557,7 +557,7 @@ def simulate_portfolio(
         else {}
     )
     last_rebalance: int | None = None
-    last_regime: str | None = None
+    last_route_key: str | None = None
     nav: list[tuple[object, ...]] = []
     for session, day in enumerate(sessions):
         if day < start or day > end:
@@ -567,13 +567,15 @@ def simulate_portfolio(
             if session and sessions[session - 1] >= start
             else None
         )
-        route = routes.get(previous) if previous is not None else None
-        full_route = route_buffers.get(previous) if previous is not None else None
-        regime, limit, sell_buffer = (
-            full_route if full_route is not None else (None, 0, 0)
-        )
+        full_route = route_plans.get(previous) if previous is not None else None
+        if full_route is not None:
+            regime, route_key, limit, sell_buffer = full_route
+            route: tuple[str | None, int] | None = (route_key, limit)
+        else:
+            regime, route_key, limit, sell_buffer = None, None, 0, 0
+            route = None
         can_rebalance = _should_rebalance(
-            route, last_rebalance, last_regime, session, settings
+            route, last_rebalance, last_route_key, session, settings
         )
         ranked_today = (
             candidates.get(previous, [])
@@ -594,8 +596,8 @@ def simulate_portfolio(
         )
         if can_rebalance and previous is not None:
             last_rebalance = session
-        if route is not None:
-            last_regime = regime
+        if full_route is not None:
+            last_route_key = route_key
         market_value = portfolio.close_day(day, previous, quotes, delisted)
         equity = portfolio.cash + market_value
         nav.append(

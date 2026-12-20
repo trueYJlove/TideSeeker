@@ -423,6 +423,124 @@ def test_mf_builtins_and_sell_rank_buffer(tmp_path: Path) -> None:
     assert sim.trades["ts_code"].to_list() == ["000001.SZ"]
 
 
+def test_regime_change_rebalances_only_when_branch_changes() -> None:
+    days = _dates(6)
+    rows = []
+    for code in ("000001.SZ", "000002.SZ"):
+        for day in days:
+            rows.append(
+                {
+                    "ts_code": code,
+                    "trade_date": day,
+                    "open": 10.0,
+                    "close": 10.0,
+                    "adj_factor": 1.0,
+                    "volume": 1000.0,
+                    "is_suspended": False,
+                    "up_limit": 11.0,
+                    "down_limit": 9.0,
+                }
+            )
+    market = prepare_quotes(pl.DataFrame(rows), days)
+    ranked = pl.DataFrame(
+        {
+            "ts_code": ["000001.SZ", "000002.SZ"] * len(days),
+            "trade_date": [day for day in days for _ in range(2)],
+            "rank_no": pl.Series(
+                [1, 2] + [2, 1] * (len(days) - 1),
+                dtype=pl.Int32,
+            ),
+            "total_score": [90.0, 80.0] + [70.0, 95.0] * (len(days) - 1),
+        }
+    )
+    settings = PortfolioSettings(
+        rebalance_period_days=10, rebalance_on_regime_change=True
+    )
+
+    # Case A: regime flips across days, same branch -> no off-schedule rebalance.
+    same_branch_plans = pl.DataFrame(
+        {
+            "trade_date": days,
+            "confirmed_regime": [
+                "BULL_LARGE",
+                "BULL_LARGE",
+                "OSC_SMALL",
+                "OSC_SMALL",
+                "BEAR_RISK_OFF",
+                "BEAR_RISK_OFF",
+            ],
+            "branch": ["all_weather"] * len(days),
+            "top_k": pl.Series([1] * len(days), dtype=pl.Int32),
+        }
+    )
+    same_sim = simulate_portfolio(
+        market,
+        ranked,
+        same_branch_plans,
+        days,
+        start=days[0],
+        end=days[-1],
+        settings=settings,
+    )
+    assert same_sim.trades.filter(pl.col("side") == "SELL").height == 0
+    assert same_sim.trades["ts_code"].to_list() == ["000001.SZ"]
+
+    # Case B: regime flips AND routed branch changes on day 2 -> rebalance on day 3.
+    diff_branch_plans = pl.DataFrame(
+        {
+            "trade_date": days,
+            "confirmed_regime": [
+                "BULL_LARGE",
+                "BULL_LARGE",
+                "OSC_SMALL",
+                "OSC_SMALL",
+                "OSC_SMALL",
+                "OSC_SMALL",
+            ],
+            "branch": [
+                "bull_small",
+                "bull_small",
+                "osc_large",
+                "osc_large",
+                "osc_large",
+                "osc_large",
+            ],
+            "top_k": pl.Series([1] * len(days), dtype=pl.Int32),
+        }
+    )
+    diff_sim = simulate_portfolio(
+        market,
+        ranked,
+        diff_branch_plans,
+        days,
+        start=days[0],
+        end=days[-1],
+        settings=settings,
+    )
+    assert diff_sim.trades.select("trade_date", "side", "ts_code").rows() == [
+        (days[1], "BUY", "000001.SZ"),
+        (days[3], "SELL", "000001.SZ"),
+        (days[3], "BUY", "000002.SZ"),
+    ]
+
+    # Case C: legacy plans without branch column fall back to confirmed_regime.
+    legacy_plans = diff_branch_plans.drop("branch")
+    legacy_sim = simulate_portfolio(
+        market,
+        ranked,
+        legacy_plans,
+        days,
+        start=days[0],
+        end=days[-1],
+        settings=settings,
+    )
+    assert legacy_sim.trades.select("trade_date", "side", "ts_code").rows() == [
+        (days[1], "BUY", "000001.SZ"),
+        (days[3], "SELL", "000001.SZ"),
+        (days[3], "BUY", "000002.SZ"),
+    ]
+
+
 def test_screen_and_backtest_keep_bull_route_through_prolonged_neutral_market(
     tmp_path: Path,
 ) -> None:
