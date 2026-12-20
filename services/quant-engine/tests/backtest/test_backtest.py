@@ -10,6 +10,7 @@ from polars.testing import assert_frame_equal
 from quant_engine.backtest.labels import build_labels, prepare_quotes
 from quant_engine.backtest.portfolio import (
     PortfolioSettings,
+    default_regime_rebalance,
     rebalance_interval,
     simulate_portfolio,
 )
@@ -357,8 +358,15 @@ def test_mf_builtins_and_sell_rank_buffer(tmp_path: Path) -> None:
     )
     assert rebalance_interval(core.id) == 20
     assert rebalance_interval(quality.id) == 20
+    assert rebalance_interval("a_share_mf_core_v2") == 20
+    assert rebalance_interval("a_share_mf_all_a_v2") == 20
     assert rebalance_interval(core.id, 7) == 7
     assert rebalance_interval("custom_alpha") == 5
+    assert default_regime_rebalance("a_share_mf_core_v2") is False
+    assert default_regime_rebalance("a_share_mf_all_a_v2") is False
+    assert default_regime_rebalance("a_share_mf_core_v2", True) is True
+    assert default_regime_rebalance(core.id) is True
+    assert default_regime_rebalance("custom_alpha") is True
     assert all(
         b.top_k == 10 and b.sell_rank_buffer == 40
         for b in (*core.sub_strategies.values(), *quality.sub_strategies.values())
@@ -539,6 +547,139 @@ def test_regime_change_rebalances_only_when_branch_changes() -> None:
         (days[3], "SELL", "000001.SZ"),
         (days[3], "BUY", "000002.SZ"),
     ]
+
+
+def test_macro_routes_apply_branch_universe_filters_in_backtest_and_router(
+    tmp_path: Path,
+) -> None:
+    registry = FactorRegistry()
+    strategy = load_strategy(BUILTIN_STRATEGIES / "a_share_mf_core_v2.yaml", registry)
+    days = _dates(25)
+    stocks = pl.DataFrame(
+        {
+            "ts_code": ["600001.SH", "300001.SZ"],
+            "name": ["主板样本", "创业板样本"],
+            "exchange": ["SH", "SZ"],
+            "board": ["MAIN", "CHINEXT"],
+            "industry_l1": ["制造", "科技"],
+            "list_date": [date(2010, 1, 1), date(2010, 1, 1)],
+            "delist_date": pl.Series([None, None], dtype=pl.Date),
+            "is_delisted": [False, False],
+        }
+    )
+    bar_rows = []
+    val_rows = []
+    for code, turn in (("600001.SH", 2.0), ("300001.SZ", 1.0)):
+        for day in days:
+            bar_rows.append(
+                {
+                    "ts_code": code,
+                    "trade_date": day,
+                    "open": 10.0,
+                    "high": 10.2,
+                    "low": 9.8,
+                    "close": 10.0,
+                    "pre_close": 10.0,
+                    "adj_factor": 1.0,
+                    "volume": 5_000_000.0,
+                    "amount": 50_000_000.0,
+                    "turnover_rate": turn,
+                    "total_mv": 10_000_000_000.0,
+                    "circ_mv": 8_000_000_000.0,
+                    "up_limit": 11.0,
+                    "down_limit": 9.0,
+                    "is_suspended": False,
+                    "is_st": False,
+                }
+            )
+            val_rows.append({"ts_code": code, "trade_date": day, "pe_ttm": 10.0})
+    daily = pl.DataFrame(bar_rows)
+    valuation = pl.DataFrame(val_rows)
+    regimes = pl.DataFrame(
+        {
+            "trade_date": days[-2:],
+            "confirmed_regime": ["OSC_SMALL", "OSC_SMALL"],
+        }
+    )
+    macro_regimes = pl.DataFrame(
+        {
+            "trade_date": days[-2:],
+            "macro_regime": ["MACRO_BULL", "MACRO_DEFENSIVE"],
+        }
+    )
+    ranked, plans, _ = _rank_signals(
+        strategy,
+        registry,
+        regimes,
+        daily,
+        None,
+        valuation,
+        stocks,
+        macro_regimes=macro_regimes,
+    )
+    assert plans["branch"].to_list() == ["bull_all_a", "defensive_main"]
+    bull_codes = set(
+        ranked.filter(pl.col("trade_date") == days[-2])["ts_code"].to_list()
+    )
+    def_codes = set(
+        ranked.filter(pl.col("trade_date") == days[-1])["ts_code"].to_list()
+    )
+    assert bull_codes == {"600001.SH", "300001.SZ"}
+    assert def_codes == {"600001.SH"}
+
+    # Verify StrategyRouter.screen_day applies the same macro/branch filtering.
+    store = ParquetStore(tmp_path / "data")
+    store.write("stock_basic", stocks.cast(store.schema("stock_basic")))
+    for year in sorted({d.year for d in days}):
+        part = daily.filter(pl.col("trade_date").dt.year() == year)
+        store.write("daily_bars", part.cast(store.schema("daily_bars")), year=year)
+    store.write("valuation_daily", valuation.cast(store.schema("valuation_daily")))
+    store.write("trade_calendar", pl.DataFrame({"trade_date": days}))
+    store.write(
+        "index_daily",
+        pl.DataFrame(
+            {
+                "index_code": ["000985.CSI"] * len(days),
+                "trade_date": days,
+                "open": [4000.0] * len(days),
+                "high": [4010.0] * len(days),
+                "low": [3990.0] * len(days),
+                "close": [4000.0] * len(days),
+                "pct_chg": [0.0] * len(days),
+                "amount": [1e11] * len(days),
+            }
+        ).cast(store.schema("index_daily")),
+    )
+    store.write(
+        "market_regime_daily",
+        pl.DataFrame(
+            {
+                "trade_date": days,
+                "raw_regime": ["OSC_SMALL"] * len(days),
+                "confirmed_regime": ["OSC_SMALL"] * len(days),
+                "is_circuit_breaker": [False] * len(days),
+                "days_in_regime": pl.Series([1] * len(days), dtype=pl.Int32),
+                "cooldown_remaining": pl.Series([0] * len(days), dtype=pl.Int32),
+                "confidence_score": [1.0] * len(days),
+                "breadth_ma20": [0.4] * len(days),
+                "comp_idx_dev": [0.0] * len(days),
+                "comp_ma20_slope": [0.0] * len(days),
+                "style_spread_20d": [0.0] * len(days),
+                "mkt_amt_ratio": [1.0] * len(days),
+                "panic_drop_ratio": [0.0] * len(days),
+            }
+        ).cast(store.schema("market_regime_daily")),
+    )
+    router = StrategyRouter(strategy, registry)
+    def_screen = router.screen_day(store, days[-1])
+    assert def_screen.route is not None
+    assert def_screen.route.active_sub_strategy == "defensive_main"
+    assert set(def_screen.ranking["ts_code"].to_list()) == {"600001.SH"}
+
+    bull_screen = router.screen_day(store, days[-1], manual_override="BULL_LARGE")
+    assert bull_screen.route is not None
+    assert bull_screen.route.active_sub_strategy == "bull_all_a"
+    assert set(bull_screen.ranking["ts_code"].to_list()) == {"600001.SH", "300001.SZ"}
 
 
 def test_screen_and_backtest_keep_bull_route_through_prolonged_neutral_market(

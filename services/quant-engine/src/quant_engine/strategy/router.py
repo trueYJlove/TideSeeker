@@ -11,6 +11,7 @@ from quant_engine.data.store import ParquetStore, SnapshotReader
 from quant_engine.factors.registry import FactorRegistry
 from quant_engine.factors.scorer import CrossSectionalScorer
 from quant_engine.regime.classifier import MarketRegime, build_market_regime
+from quant_engine.regime.macro import MacroRegime, snapshot_macro_regime
 from quant_engine.strategy.schema import (
     REFERENCE_FILTER_FIELDS,
     StrategyConfig,
@@ -127,6 +128,27 @@ class StrategyRouter:
             current.item(0, "confirmed_regime") if not current.is_empty() else None
         )
         decision = self.route(automatic, manual_override)
+        if (
+            self._strategy.macro_routes is not None
+            and manual_override is None
+            and decision is not None
+        ):
+            macro = snapshot_macro_regime(read, end=day).filter(
+                pl.col("trade_date") == day
+            )
+            macro_state = (
+                str(macro.item(0, "macro_regime"))
+                if not macro.is_empty()
+                else MacroRegime.MACRO_DEFENSIVE.value
+            )
+            selected = self._strategy.macro_routes[macro_state]
+            decision = RouteDecision(
+                decision.auto_regime,
+                decision.effective_regime,
+                False,
+                selected,
+                self._strategy.sub_strategies[selected],
+            )
         if decision is None or decision.sub_strategy.top_k == 0:
             empty = pl.DataFrame(
                 schema={
@@ -137,9 +159,12 @@ class StrategyRouter:
                 }
             )
             return DailyScreen(decision, empty)
+        effective_filters = self._strategy.branch_filters(
+            decision.active_sub_strategy
+        )
         factor_ids = [weight.id for weight in decision.sub_strategy.factors]
         needs_med_amount_20d = any(
-            rule.field == "med_amount_20d" for rule in self._strategy.universe_filters
+            rule.field == "med_amount_20d" for rule in effective_filters
         )
         window = self._registry.builtin_window(factor_ids)
         if window is not None and needs_med_amount_20d:
@@ -174,8 +199,7 @@ class StrategyRouter:
             else None
         )
         fields = sorted(
-            {rule.field for rule in self._strategy.universe_filters}
-            & REFERENCE_FILTER_FIELDS
+            {rule.field for rule in effective_filters} & REFERENCE_FILTER_FIELDS
         )
         reference = (
             read.scan("stock_basic")
@@ -199,6 +223,6 @@ class StrategyRouter:
                 reference, on="ts_code", how="left", validate="m:1"
             )
         ranking = self._scorer.score(
-            scored_day, decision.sub_strategy, self._strategy.universe_filters
+            scored_day, decision.sub_strategy, effective_filters
         )
         return DailyScreen(decision, ranking)

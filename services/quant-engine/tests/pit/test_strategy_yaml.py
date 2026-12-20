@@ -61,3 +61,45 @@ def test_invalid_yaml_is_rejected_before_routing(
     path.write_text(original.replace(before, after, 1), encoding="utf-8")
     with pytest.raises(ValueError, match=expected):
         load_strategy(path, FactorRegistry())
+
+
+def test_v2_macro_builtin_strategies_load_and_validate() -> None:
+    builtin_dir = Path(__file__).resolve().parents[4] / "strategies/builtin"
+    registry = FactorRegistry()
+    core_v2 = load_strategy(builtin_dir / "a_share_mf_core_v2.yaml", registry)
+    all_a_v2 = load_strategy(builtin_dir / "a_share_mf_all_a_v2.yaml", registry)
+    for config in (core_v2, all_a_v2):
+        assert config.uses_macro_routes()
+        assert config.macro_routes == {
+            "MACRO_BULL": "bull_all_a",
+            "MACRO_DEFENSIVE": "defensive_main",
+        }
+        bull_fields = {r.field for r in config.branch_filters("bull_all_a")}
+        def_fields = {r.field for r in config.branch_filters("defensive_main")}
+        assert "board" not in bull_fields
+        assert "board" in def_fields
+    assert [f.id for f in all_a_v2.sub_strategies["bull_all_a"].factors] == [
+        "implied_circ_mv_20d",
+        "turnover_20d",
+        "ep_ttm",
+        "ocf_to_eps",
+    ]
+
+
+def test_invalid_macro_routes_are_rejected(tmp_path: Path) -> None:
+    builtin_dir = Path(__file__).resolve().parents[4] / "strategies/builtin"
+    original = (builtin_dir / "a_share_mf_core_v2.yaml").read_text(encoding="utf-8")
+    missing = tmp_path / "missing_macro.yaml"
+    missing.write_text(
+        original.replace("  MACRO_DEFENSIVE: defensive_main\n", ""),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="MACRO_BULL and MACRO_DEFENSIVE"):
+        load_strategy(missing, FactorRegistry())
+    unknown = tmp_path / "unknown_macro.yaml"
+    unknown.write_text(
+        original.replace("MACRO_BULL: bull_all_a", "MACRO_BULL: nonexistent"),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="macro_routes reference unknown"):
+        load_strategy(unknown, FactorRegistry())

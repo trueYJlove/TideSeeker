@@ -33,6 +33,7 @@ from quant_engine.api.schemas import ArchiveRequest, BacktestRequest
 from quant_engine.api.strategy_service import load_strategy, validate_strategy_id
 from quant_engine.backtest.portfolio import (
     PortfolioSettings,
+    default_regime_rebalance,
     entry_regime_attribution,
     rebalance_interval,
 )
@@ -419,6 +420,10 @@ async def start_backtest(
     try:
         settings_values.setdefault(
             "rebalance_period_days", rebalance_interval(payload.strategy_id)
+        )
+        settings_values.setdefault(
+            "rebalance_on_regime_change",
+            default_regime_rebalance(payload.strategy_id),
         )
         settings = PortfolioSettings(**settings_values)
     except (TypeError, ValueError) as error:

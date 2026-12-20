@@ -1,0 +1,61 @@
+id: a_share_mf_all_a_v2
+version: "2"
+universe_filters:
+  - field: is_suspended
+    op: eq
+    value: false
+  - field: is_st
+    op: eq
+    value: false
+  - field: exchange
+    op: in
+    value: ["SH", "SZ"]
+  - field: med_amount_20d
+    op: gte
+    value: 30000000
+sub_strategies:
+  bull_all_a:
+    top_k: 10
+    sell_rank_buffer: 40
+    factors:
+      - id: implied_circ_mv_20d
+        weight: 0.25
+        direction: asc
+      - id: turnover_20d
+        weight: 0.25
+        direction: asc
+      - id: ep_ttm
+        weight: 0.25
+        direction: desc
+      - id: ocf_to_eps
+        weight: 0.25
+        direction: desc
+  defensive_main:
+    top_k: 10
+    sell_rank_buffer: 40
+    universe_filters:
+      - field: board
+        op: eq
+        value: MAIN
+    factors:
+      - id: implied_circ_mv_20d
+        weight: 0.25
+        direction: asc
+      - id: turnover_20d
+        weight: 0.25
+        direction: asc
+      - id: ep_ttm
+        weight: 0.25
+        direction: desc
+      - id: ocf_to_eps
+        weight: 0.25
+        direction: desc
+routes:
+  BULL_LARGE: bull_all_a
+  BULL_SMALL: bull_all_a
+  OSC_LARGE: defensive_main
+  OSC_SMALL: defensive_main
+  BEAR_RISK_OFF: defensive_main
+macro_routes:
+  MACRO_BULL: bull_all_a
+  MACRO_DEFENSIVE: defensive_main

@@ -51,14 +51,25 @@ RegimeAttribution = dict[str, dict[str, float | int]]
 PortfolioAudit = dict[str, int | float | FactorCoverageSummary | RegimeAttribution]
 
 
+_MULTI_FACTOR_20D = (
+    "a_share_mf_core_v1",
+    "a_share_mf_quality_v1",
+    "a_share_mf_core_v2",
+    "a_share_mf_all_a_v2",
+)
+_MACRO_NO_FORCE_REBALANCE = ("a_share_mf_core_v2", "a_share_mf_all_a_v2")
+
+
 def rebalance_interval(strategy_id: str, override: int | None = None) -> int:
     if override is not None:
         return override
-    return (
-        20
-        if strategy_id in ("a_share_mf_core_v1", "a_share_mf_quality_v1")
-        else 5
-    )
+    return 20 if strategy_id in _MULTI_FACTOR_20D else 5
+
+
+def default_regime_rebalance(strategy_id: str, override: bool | None = None) -> bool:
+    if override is not None:
+        return override
+    return strategy_id not in _MACRO_NO_FORCE_REBALANCE
 
 
 def entry_regime_attribution(

@@ -53,6 +53,8 @@ const BOOLEAN_SETTINGS: Array<{ key: BooleanSetting; label: string }> = [
 const PAGE_SIZE = 10;
 const MF_CORE_V1 = 'a_share_mf_core_v1';
 const MF_QUALITY_V1 = 'a_share_mf_quality_v1';
+const MF_CORE_V2 = 'a_share_mf_core_v2';
+const MF_ALL_A_V2 = 'a_share_mf_all_a_v2';
 const DIAGNOSTIC_LABELS: Record<string, string> = {
   FACTOR_UNAVAILABLE: '因子失效',
   FACTOR_WARMUP: '预热不足',
@@ -464,15 +466,17 @@ export function BacktestLabPage({
   const strategies = useQuery({ queryKey: ['strategies'], queryFn: () => requireApiData(window.tideseeker.api.listStrategies()), enabled: ready, retry: false });
   const strategyItems = strategies.data?.items ?? [];
   const hasMfCore = strategyItems.some((item) => item.id === MF_CORE_V1 && item.is_active && item.is_builtin);
+  const hasMfCoreV2 = strategyItems.some((item) => item.id === MF_CORE_V2 && item.is_active && item.is_builtin);
   const coverage = useQuery({
     queryKey: ['data-coverage'],
     queryFn: () => requireApiData(window.tideseeker.api.getDataCoverage()),
-    enabled: ready && hasMfCore,
+    enabled: ready && (hasMfCore || hasMfCoreV2),
     staleTime: 30_000,
     retry: false,
   });
   const noReports = coverage.data?.financial_pit?.covered_sessions === 0;
-  const isMultiFactor20d = strategyId === MF_CORE_V1 || strategyId === MF_QUALITY_V1;
+  const isMacroV2 = strategyId === MF_CORE_V2 || strategyId === MF_ALL_A_V2;
+  const isMultiFactor20d = strategyId === MF_CORE_V1 || strategyId === MF_QUALITY_V1 || isMacroV2;
   const archivedStrategies = useQuery({
     queryKey: ['strategies', 'archived'],
     queryFn: () => requireApiData(window.tideseeker.api.listStrategies({ archived: true })),
@@ -786,8 +790,22 @@ export function BacktestLabPage({
                   <button type="button" className="mt-1 block font-semibold underline underline-offset-4" onClick={() => setStrategyId(MF_CORE_V1)}>切换到核心三因子 V1</button>
                 </div>
               )}
+              {(hasMfCoreV2 || hasMfCore) && noReports && strategyId === MF_ALL_A_V2 && (
+                <div className="rounded-lg bg-warning-soft p-3 text-xs leading-5 text-warning" role="status">
+                  本地暂无生效财报，全 A 增强版的经营现金流/每股收益（ocf_to_eps）无法参与选股。
+                  <button
+                    type="button"
+                    className="mt-1 block font-semibold underline underline-offset-4"
+                    onClick={() => setStrategyId(hasMfCoreV2 ? MF_CORE_V2 : MF_CORE_V1)}
+                  >
+                    {hasMfCoreV2 ? '切换到全 A 核心三因子 V2' : '切换到核心三因子 V1'}
+                  </button>
+                </div>
+              )}
               {isMultiFactor20d && <p className="text-xs leading-5 text-muted">
-                全天候多因子策略（主板，Top 10 / 40 缓冲带）。定期调仓间隔为 {numbers.rebalance_period_days || '20'} 个交易日，可在下方修改。
+                {isMacroV2
+                  ? `全 A 股宏观自适应策略（牛市全沪深 / 防御期主板，Top 10 / 40 缓冲带）。定期调仓间隔为 ${numbers.rebalance_period_days || '20'} 个交易日，默认不因状态切换强制换仓，可在下方修改。`
+                  : `全天候多因子策略（主板，Top 10 / 40 缓冲带）。定期调仓间隔为 ${numbers.rebalance_period_days || '20'} 个交易日，可在下方修改。`}
               </p>}
               <div className="grid grid-cols-2 gap-3">
                 <label className="field-label">开始日期<input className="field-input" type="date" value={start} min={system.data?.market_date_bounds?.start ?? undefined} max={system.data?.market_date_bounds?.end ?? undefined} onChange={(event) => setStart(event.target.value)} /></label>

@@ -196,6 +196,7 @@ class StrategyFactorInput(_StrategyInputModel):
 class StrategyBranchInput(_StrategyInputModel):
     top_k: int
     sell_rank_buffer: int | None = None
+    universe_filters: list[StrategyUniverseFilterInput] | None = None
     factors: list[StrategyFactorInput] = Field(default_factory=list)
 
 
@@ -205,6 +206,7 @@ class StrategyConfigInput(_StrategyInputModel):
     universe_filters: list[StrategyUniverseFilterInput] = Field(default_factory=list)
     sub_strategies: dict[str, StrategyBranchInput]
     routes: dict[str, str]
+    macro_routes: dict[str, str] | None = None
 
 
 class StrategyValidateRequest(_StrictModel):

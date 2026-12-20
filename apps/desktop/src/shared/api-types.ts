@@ -1861,6 +1861,8 @@ export interface components {
             top_k: number;
             /** Sell Rank Buffer */
             sell_rank_buffer?: number | null;
+            /** Universe Filters */
+            universe_filters?: components["schemas"]["StrategyUniverseFilterInput"][] | null;
             /** Factors */
             factors?: components["schemas"]["StrategyFactorInput"][];
         };
@@ -1880,6 +1882,10 @@ export interface components {
             routes: {
                 [key: string]: string;
             };
+            /** Macro Routes */
+            macro_routes?: {
+                [key: string]: string;
+            } | null;
         };
         /** StrategyConfigInput */
         StrategyConfigInput: {
@@ -1897,6 +1903,10 @@ export interface components {
             routes: {
                 [key: string]: string;
             };
+            /** Macro Routes */
+            macro_routes?: {
+                [key: string]: string;
+            } | null;
         };
         /** StrategyCreateRequest */
         StrategyCreateRequest: {
@@ -2011,6 +2021,8 @@ export interface components {
             top_k: number;
             /** Sell Rank Buffer */
             sell_rank_buffer?: number | null;
+            /** Universe Filters */
+            universe_filters?: components["schemas"]["UniverseFilter"][] | null;
             /** Factors */
             factors?: components["schemas"]["FactorWeight"][];
         };

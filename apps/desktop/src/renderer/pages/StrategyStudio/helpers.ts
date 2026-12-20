@@ -44,10 +44,22 @@ export function cloneConfig(config: StrategyConfig): StrategyConfig {
     sub_strategies: Object.fromEntries(
       Object.entries(config.sub_strategies).map(([key, value]) => [
         key,
-        { ...value, factors: (value.factors ?? []).map((factor) => ({ ...factor })) },
+        {
+          ...value,
+          ...(value.universe_filters
+            ? {
+                universe_filters: value.universe_filters.map((item) => ({
+                  ...item,
+                  value: Array.isArray(item.value) ? [...item.value] : item.value,
+                })),
+              }
+            : {}),
+          factors: (value.factors ?? []).map((factor) => ({ ...factor })),
+        },
       ]),
     ),
     routes: { ...config.routes },
+    ...(config.macro_routes ? { macro_routes: { ...config.macro_routes } } : {}),
   };
 }
 

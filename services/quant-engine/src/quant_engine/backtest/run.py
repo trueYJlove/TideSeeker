@@ -18,6 +18,7 @@ from quant_engine.backtest.portfolio import (
     FactorCoverageSummary,
     PortfolioResult,
     PortfolioSettings,
+    default_regime_rebalance,
     rebalance_interval,
     simulate_portfolio,
 )
@@ -27,6 +28,7 @@ from quant_engine.data.store import ParquetStore, SnapshotReader
 from quant_engine.factors.registry import FactorRegistry
 from quant_engine.factors.scorer import CrossSectionalScorer
 from quant_engine.regime.classifier import snapshot_market_regime
+from quant_engine.regime.macro import MacroRegime, snapshot_macro_regime
 from quant_engine.strategy.schema import REFERENCE_FILTER_FIELDS, StrategyConfig
 
 _RANK_SCHEMA = {
@@ -129,33 +131,78 @@ def _rank_signals(
     financial: pl.DataFrame | None,
     valuation: pl.DataFrame | None,
     stocks: pl.DataFrame,
+    *,
+    macro_regimes: pl.DataFrame | None = None,
 ) -> tuple[pl.DataFrame, pl.DataFrame, FactorCoverageSummary]:
-    routes = pl.DataFrame(
-        [
-            (
-                state,
-                branch,
-                strategy.sub_strategies[branch].top_k,
-                strategy.sub_strategies[branch].sell_rank_buffer
-                if strategy.sub_strategies[branch].sell_rank_buffer is not None
-                else strategy.sub_strategies[branch].top_k,
+    if strategy.macro_routes is not None:
+        macro_table = pl.DataFrame(
+            [
+                (
+                    state,
+                    branch,
+                    strategy.sub_strategies[branch].top_k,
+                    strategy.sub_strategies[branch].sell_rank_buffer
+                    if strategy.sub_strategies[branch].sell_rank_buffer is not None
+                    else strategy.sub_strategies[branch].top_k,
+                )
+                for state, branch in strategy.macro_routes.items()
+            ],
+            schema={
+                "macro_regime": pl.String,
+                "branch": pl.String,
+                "top_k": pl.Int32,
+                "sell_rank_buffer": pl.Int32,
+            },
+            orient="row",
+        )
+        base = regimes.select("trade_date", "confirmed_regime")
+        if macro_regimes is not None and not macro_regimes.is_empty():
+            base = base.join(
+                macro_regimes.select("trade_date", "macro_regime"),
+                on="trade_date",
+                how="left",
+                validate="1:1",
             )
-            for state, branch in strategy.routes.items()
-        ],
-        schema={
-            "confirmed_regime": pl.String,
-            "branch": pl.String,
-            "top_k": pl.Int32,
-            "sell_rank_buffer": pl.Int32,
-        },
-        orient="row",
-    )
-    plans = regimes.select("trade_date", "confirmed_regime").join(
-        routes,
-        on="confirmed_regime",
-        how="inner",
-        validate="m:1",
-    )
+        else:
+            base = base.with_columns(
+                macro_regime=pl.lit(MacroRegime.MACRO_DEFENSIVE.value)
+            )
+        plans = (
+            base.with_columns(
+                macro_regime=pl.col("macro_regime").fill_null(
+                    MacroRegime.MACRO_DEFENSIVE.value
+                )
+            )
+            .join(macro_table, on="macro_regime", how="inner", validate="m:1")
+            .drop("macro_regime")
+        )
+    else:
+        routes = pl.DataFrame(
+            [
+                (
+                    state,
+                    branch,
+                    strategy.sub_strategies[branch].top_k,
+                    strategy.sub_strategies[branch].sell_rank_buffer
+                    if strategy.sub_strategies[branch].sell_rank_buffer is not None
+                    else strategy.sub_strategies[branch].top_k,
+                )
+                for state, branch in strategy.routes.items()
+            ],
+            schema={
+                "confirmed_regime": pl.String,
+                "branch": pl.String,
+                "top_k": pl.Int32,
+                "sell_rank_buffer": pl.Int32,
+            },
+            orient="row",
+        )
+        plans = regimes.select("trade_date", "confirmed_regime").join(
+            routes,
+            on="confirmed_regime",
+            how="inner",
+            validate="m:1",
+        )
     active = plans.filter(pl.col("top_k") > 0)
     if active.is_empty():
         return (
@@ -172,9 +219,8 @@ def _rank_signals(
     ids = list(
         dict.fromkeys(factor.id for branch in branches for factor in branch.factors)
     )
-    needs_med_amount_20d = any(
-        rule.field == "med_amount_20d" for rule in strategy.universe_filters
-    )
+    filter_fields = strategy.all_filter_fields()
+    needs_med_amount_20d = "med_amount_20d" in filter_fields
     scored = registry.compute(
         daily,
         ids,
@@ -187,9 +233,7 @@ def _rank_signals(
         how="inner",
         validate="m:1",
     )
-    fields = sorted(
-        {rule.field for rule in strategy.universe_filters} & REFERENCE_FILTER_FIELDS
-    )
+    fields = sorted(filter_fields & REFERENCE_FILTER_FIELDS)
     if fields:
         scored = scored.join(
             stocks.select("ts_code", *fields), on="ts_code", how="left", validate="m:1"
@@ -201,6 +245,7 @@ def _rank_signals(
     no_universe: dict[str, int] = {}
     for name in sorted(active_names):
         branch = strategy.sub_strategies[name]
+        branch_filters = strategy.branch_filters(name)
         count_columns = {
             factor.id: f"_coverage_count_{index}"
             for index, factor in enumerate(branch.factors)
@@ -214,14 +259,14 @@ def _rank_signals(
                 (
                     "trade_date",
                     *raw_columns.values(),
-                    *(rule.field for rule in strategy.universe_filters),
+                    *(rule.field for rule in branch_filters),
                 )
             )
         )
         branch_panel = (
             scored.filter(pl.col("branch") == name)
             .select(coverage_columns)
-            .filter(*(rule.expression() for rule in strategy.universe_filters))
+            .filter(*(rule.expression() for rule in branch_filters))
         )
         daily_coverage = branch_panel.group_by("trade_date").agg(
             pl.len().alias("_eligible_count"),
@@ -270,7 +315,9 @@ def _rank_signals(
     scorer = CrossSectionalScorer(registry)
     ranked = [
         scorer.score(
-            scored.filter(pl.col("branch") == name), branch, strategy.universe_filters
+            scored.filter(pl.col("branch") == name),
+            branch,
+            strategy.branch_filters(name),
         ).select(_RANK_SCHEMA.keys())
         for name, branch in strategy.sub_strategies.items()
         if name in active_names
@@ -409,7 +456,8 @@ def run_backtest(
     if progress_callback is not None:
         progress_callback(2.0, "WARMUP", "Loading warmed market snapshot")
     settings = settings or PortfolioSettings(
-        rebalance_period_days=rebalance_interval(strategy.id)
+        rebalance_period_days=rebalance_interval(strategy.id),
+        rebalance_on_regime_change=default_regime_rebalance(strategy.id),
     )
     strategy.check_registry(registry)
     metadata = [
@@ -418,15 +466,18 @@ def run_backtest(
         for weight in branch.factors
     ]
     window = max((item.lookback_days for item in metadata), default=0)
-    if any(rule.field == "med_amount_20d" for rule in strategy.universe_filters):
+    if "med_amount_20d" in strategy.all_filter_fields():
         window = max(window, 20)
     begins = warmup_start(start, window)
     needs_pit = any(item.requires_fundamental for item in metadata)
     store = ParquetStore(config.data_dir)
+    macro_regimes: pl.DataFrame | None = None
     with store.read_snapshot() as read:
         # CURRENT can change during scoring. Record only the pinned input.
         market_generation = read.directory.name if read.immutable else "flat"
         regimes = snapshot_market_regime(read)
+        if strategy.uses_macro_routes():
+            macro_regimes = snapshot_macro_regime(read, end=end)
         # Factor preparation and quote indexing sort their own narrow panels.
         # Avoid a third sort of the full-width data across yearly partitions.
         bars = read.scan("daily_bars", start=begins).collect()
@@ -473,6 +524,7 @@ def run_backtest(
         financial,
         valuation,
         stocks,
+        macro_regimes=macro_regimes,
     )
     _check_cancel(cancel_event)
     pit_mode = None

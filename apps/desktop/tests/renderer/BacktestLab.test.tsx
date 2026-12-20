@@ -161,6 +161,21 @@ describe('BacktestLab chart diagnostics', () => {
     }));
   });
 
+  it('offers core three-factor V2 when all-A V2 lacks financial reports', async () => {
+    const api = defaultApi();
+    api.listStrategies.mockResolvedValue({ data: {
+      items: ['a_share_mf_core_v1', 'a_share_mf_core_v2', 'a_share_mf_all_a_v2'].map((id) => ({
+        id, version: id.endsWith('_v2') ? '2' : '1', is_builtin: true, is_active: true, content_hash: 'abc',
+      })), total: 3,
+    } });
+    api.getDataCoverage.mockResolvedValue({ data: { financial_pit: { covered_sessions: 0 } } });
+    renderPage(api, undefined, { strategyId: 'a_share_mf_all_a_v2' });
+    const switchButton = await screen.findByRole('button', { name: '切换到全 A 核心三因子 V2' });
+    expect(screen.getByLabelText('策略')).toHaveProperty('value', 'a_share_mf_all_a_v2');
+    fireEvent.click(switchButton);
+    expect(screen.getByLabelText('策略')).toHaveProperty('value', 'a_share_mf_core_v2');
+  });
+
   it('uses a directory match for bare codes and submits the reason as one exact filter', async () => {
     const { api } = renderPage();
     const trades = within(await screen.findByRole('region', { name: '成交明细' }));

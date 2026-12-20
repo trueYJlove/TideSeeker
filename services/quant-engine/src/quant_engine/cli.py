@@ -15,7 +15,11 @@ import polars as pl
 
 from quant_engine.api.errors import ApiError
 from quant_engine.api.strategy_service import load_strategy
-from quant_engine.backtest.portfolio import PortfolioSettings, rebalance_interval
+from quant_engine.backtest.portfolio import (
+    PortfolioSettings,
+    default_regime_rebalance,
+    rebalance_interval,
+)
 from quant_engine.backtest.run import run_backtest
 from quant_engine.config import WorkspaceConfig, initialize_workspace
 from quant_engine.data.base import BaseDataProvider, DateRange, ProviderError
@@ -241,7 +245,9 @@ def _backtest(
         rebalance_period_days=rebalance_interval(
             strategy.id, args.rebalance_period_days
         ),
-        rebalance_on_regime_change=not args.no_regime_rebalance,
+        rebalance_on_regime_change=default_regime_rebalance(
+            strategy.id, False if args.no_regime_rebalance else None
+        ),
         delist_haircut=args.delist_haircut,
         lot_size_100=args.lot_size_100,
         minimum_commission=args.minimum_commission,

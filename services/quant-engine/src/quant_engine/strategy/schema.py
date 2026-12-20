@@ -13,6 +13,7 @@ from yaml.nodes import MappingNode
 from quant_engine.factors.base import FACTOR_ID_PATTERN, Direction
 from quant_engine.factors.registry import FactorRegistry
 from quant_engine.regime.classifier import MarketRegime
+from quant_engine.regime.macro import MacroRegime
 
 BUILTIN_STRATEGIES = Path(__file__).resolve().parents[5] / "strategies" / "builtin"
 
@@ -106,6 +107,7 @@ class FactorWeight(_StrictModel):
 class SubStrategy(_StrictModel):
     top_k: int = Field(ge=0)
     sell_rank_buffer: int | None = Field(default=None, ge=1)
+    universe_filters: list[UniverseFilter] | None = None
     factors: list[FactorWeight] = Field(default_factory=list)
 
     @model_validator(mode="after")
@@ -147,6 +149,7 @@ class StrategyConfig(_StrictModel):
     universe_filters: list[UniverseFilter] = Field(default_factory=list)
     sub_strategies: dict[str, SubStrategy]
     routes: dict[str, str]
+    macro_routes: dict[str, str] | None = None
 
     @model_validator(mode="after")
     def check_routes(self) -> Self:
@@ -159,7 +162,32 @@ class StrategyConfig(_StrictModel):
             raise ValueError(
                 f"Routes reference unknown sub-strategies: {sorted(unknown)}"
             )
+        if self.macro_routes is not None:
+            if set(self.macro_routes) != {str(regime) for regime in MacroRegime}:
+                raise ValueError(
+                    "macro_routes must cover exactly MACRO_BULL and MACRO_DEFENSIVE"
+                )
+            unknown_macro = set(self.macro_routes.values()) - self.sub_strategies.keys()
+            if unknown_macro:
+                raise ValueError(
+                    f"macro_routes reference unknown sub-strategies: "
+                    f"{sorted(unknown_macro)}"
+                )
         return self
+
+    def uses_macro_routes(self) -> bool:
+        return self.macro_routes is not None
+
+    def branch_filters(self, branch_name: str) -> list[UniverseFilter]:
+        extra = self.sub_strategies[branch_name].universe_filters or []
+        return [*self.universe_filters, *extra]
+
+    def all_filter_fields(self) -> set[str]:
+        fields = {rule.field for rule in self.universe_filters}
+        for branch in self.sub_strategies.values():
+            for rule in branch.universe_filters or ():
+                fields.add(rule.field)
+        return fields
 
     def check_registry(self, registry: FactorRegistry) -> None:
         for branch in self.sub_strategies.values():
