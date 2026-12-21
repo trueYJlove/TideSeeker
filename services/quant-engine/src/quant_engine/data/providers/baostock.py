@@ -34,7 +34,10 @@ from quant_engine.data.market_repair import (
     repair_suspensions,
     repair_trade_totals,
 )
-from quant_engine.data.providers._bao_units import FactorContext
+from quant_engine.data.providers._bao_units import (
+    FactorContext,
+    reconcile_ex_discontinuities,
+)
 from quant_engine.data.providers._rows import portable_row, stock_row
 from quant_engine.data.providers._worker import AdapterWorker
 from quant_engine.data.providers.akshare import AKShareIndexProvider
@@ -241,6 +244,7 @@ class BaoStockProvider(BaseDataProvider):
                 }
             )
         result.sort(key=lambda row: required_date(row["trade_date"]))
+        raw_natives = [number(bar["adj_factor"]) or 0.0 for bar in result]
         corrections = self.market_corrections.get(symbol, ())
         if corrections:
             repair_suspensions(result, corrections)
@@ -262,6 +266,17 @@ class BaoStockProvider(BaseDataProvider):
                 self.factor_context.repair_right_seam(
                     symbol, native_last, result[-1], scale
                 )
+        canonical = normalize_code(symbol)
+        reconcile_ex_discontinuities(
+            canonical,
+            result,
+            actions,
+            raw_natives,
+            has_left_anchor=any(
+                code == canonical and day < window.start
+                for code, day in self.factor_context.edges
+            ),
+        )
         previous: Row | None = None
         for pos, bar in enumerate(result):
             if bar["is_suspended"] or (
@@ -333,6 +348,19 @@ class BaoStockProvider(BaseDataProvider):
             )
         return rows
 
+    def fetch_index_fallback(
+        self, partition: Partition, window: DateRange
+    ) -> Batch | None:
+        if partition.scope != "index" or partition.key not in INDICES:
+            return None
+        logging.getLogger(__name__).warning(
+            "BAOSTOCK_INDEX_AKSHARE_FALLBACK %s %s..%s",
+            partition.key,
+            window.start,
+            window.end,
+        )
+        return self._index_source.fetch(partition, window)
+
     def fetch(self, partition: Partition, window: DateRange) -> Batch:
         if partition.scope == "reference":
             batch: Batch = {"stock_basic": self._stocks()}
@@ -352,7 +380,7 @@ class BaoStockProvider(BaseDataProvider):
         if partition.scope == "index":
             rows = self._history(code, _INDEX_FIELDS, window)
             if not rows:
-                if symbol == "000985.CSI":
+                if symbol in INDICES:
                     return self._index_source.fetch(partition, window)
                 raise ProviderError(f"BaoStock returned no index history for {symbol}")
             return {

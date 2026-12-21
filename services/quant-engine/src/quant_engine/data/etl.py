@@ -428,11 +428,25 @@ class IncrementalETL:
         try:
             data = source.fetch(part, window)
             if part.scope == "index":
-                dates = {
-                    required_date(row["trade_date"]) for row in data["index_daily"]
-                }
+                rows = [
+                    row
+                    for row in data["index_daily"]
+                    if required_date(row["trade_date"]) in sessions
+                ]
+                dates = {required_date(row["trade_date"]) for row in rows}
                 if missing := sessions - dates:
+                    fallback = source.fetch_index_fallback(part, window)
+                    if fallback is not None:
+                        rows = [
+                            row
+                            for row in fallback["index_daily"]
+                            if required_date(row["trade_date"]) in sessions
+                        ]
+                        dates = {required_date(row["trade_date"]) for row in rows}
+                        missing = sessions - dates
+                if missing:
                     raise ProviderError(f"Missing {part.key} history on {min(missing)}")
+                data = {**data, "index_daily": rows}
             return _Fetched(part, data, source.retry_count - previous)
         except ProviderCancelled:
             return _Fetched(part, None, source.retry_count - previous, cancelled=True)

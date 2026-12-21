@@ -3,7 +3,7 @@
 import logging
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from math import isclose, isfinite
 
 import polars as pl
@@ -60,6 +60,153 @@ def _resets(actions: list[Row]) -> dict[date, tuple[float, float]]:
         ):
             result[required_date(new["dividOperateDate"])] = (before, after)
     return result
+
+
+def reconcile_ex_discontinuities(
+    symbol: str,
+    bars: list[Row],
+    actions: list[Row],
+    raw_natives: list[float],
+    *,
+    has_left_anchor: bool,
+) -> None:
+    """Reconcile late-dated, pre-first-action, or missing ex-rights BaoStock factors."""
+    if not bars or not actions:
+        return
+    action_entries: list[tuple[date, float, float | None]] = []
+    for action in actions:
+        back = number(action.get("backAdjustFactor"))
+        if back is None or back <= 0:
+            continue
+        fore = number(action.get("foreAdjustFactor"))
+        action_entries.append((required_date(action["dividOperateDate"]), back, fore))
+    if not action_entries:
+        return
+    action_entries.sort(key=lambda item: item[0])
+    first_action_date, first_action_back, first_action_fore = action_entries[0]
+
+    traded = [
+        idx
+        for idx, bar in enumerate(bars)
+        if not bar["is_suspended"]
+        and not (not bar["volume"] and not bar["amount"] and not bar["close"])
+    ]
+    for prev_idx, curr_idx in zip(traded, traded[1:]):
+        prev = bars[prev_idx]
+        curr = bars[curr_idx]
+        try:
+            validate_adjustment_continuity(prev, curr)
+        except MarketValidationError:
+            pass
+        else:
+            continue
+        try:
+            validate_stock_bar(prev)
+            validate_stock_bar(curr)
+        except MarketValidationError:
+            continue
+        prev_close = number(prev["close"])
+        pre_close = number(curr["pre_close"])
+        prev_factor = number(prev["adj_factor"])
+        curr_factor = number(curr["adj_factor"])
+        if (
+            prev_close is None
+            or prev_close <= 0
+            or pre_close is None
+            or pre_close <= 0
+            or prev_factor is None
+            or prev_factor <= 0
+            or curr_factor is None
+            or curr_factor <= 0
+        ):
+            continue
+        price_ratio = pre_close / prev_close
+        prev_day = required_date(prev["trade_date"])
+        curr_day = required_date(curr["trade_date"])
+        prev_native = raw_natives[prev_idx]
+        curr_native = raw_natives[curr_idx]
+
+        # Pattern A: Late-recorded ex-rights factor within 10 calendar days.
+        if 0.20 <= price_ratio < 1.0 and isclose(
+            curr_native, prev_native, rel_tol=1e-12
+        ):
+            expected_jump = prev_close / pre_close
+            late_match: tuple[date, float] | None = None
+            for action_day, action_back, _ in action_entries:
+                if curr_day < action_day <= curr_day + timedelta(days=10) and isclose(
+                    action_back / curr_native, expected_jump, rel_tol=0.01
+                ):
+                    late_match = (action_day, action_back)
+                    break
+            if late_match is not None:
+                late_day, late_back = late_match
+                ratio = late_back / curr_native
+                for j in range(curr_idx, len(bars)):
+                    if required_date(bars[j]["trade_date"]) >= late_day:
+                        break
+                    bars[j]["adj_factor"] = (
+                        number(bars[j]["adj_factor"]) or 0.0
+                    ) * ratio
+                    raw_natives[j] = late_back
+                _LOG.warning(
+                    "BAOSTOCK_LATE_EX_FACTOR_ALIGNED %s %s -> %s ratio=%.6f",
+                    symbol,
+                    curr_day,
+                    late_day,
+                    ratio,
+                )
+                continue
+
+        # Pattern B: Re-coded stock first-action jump from synthetic 1.0 placeholder.
+        if (
+            prev_day < first_action_date <= curr_day
+            and first_action_fore is not None
+            and 0 < first_action_fore <= 1.0
+            and not has_left_anchor
+            and (
+                isclose(pre_close, prev_close, rel_tol=1e-12)
+                or 0.20 <= price_ratio < 1.0
+            )
+        ):
+            prefix_scale = (curr_factor * price_ratio) / prev_factor
+            if isfinite(prefix_scale) and prefix_scale > 0:
+                for j in range(0, curr_idx):
+                    bars[j]["adj_factor"] = (
+                        number(bars[j]["adj_factor"]) or 0.0
+                    ) * prefix_scale
+                _LOG.warning(
+                    "BAOSTOCK_PRE_FIRST_FACTOR_ANCHORED %s %s scale=%.6f",
+                    symbol,
+                    curr_day,
+                    prefix_scale,
+                )
+                continue
+
+        # Pattern C: Pre-first-action ex-dividend / ex-rights on a re-coded stock
+        # before BaoStock starts emitting query_adjust_factor records.
+        if (
+            curr_day < first_action_date
+            and first_action_fore is not None
+            and 0 < first_action_fore <= 1.0
+            and first_action_back > 1.0
+            and not has_left_anchor
+            and 0.20 <= price_ratio < 1.0
+            and isclose(curr_native, prev_native, rel_tol=1e-12)
+        ):
+            prefix_scale = (curr_factor * price_ratio) / prev_factor
+            if isfinite(prefix_scale) and prefix_scale > 0:
+                for j in range(0, curr_idx):
+                    bars[j]["adj_factor"] = (
+                        number(bars[j]["adj_factor"]) or 0.0
+                    ) * prefix_scale
+                _LOG.warning(
+                    "BAOSTOCK_MISSING_EX_FACTOR_REPAIRED %s %s "
+                    "prev_close=%.4f pre_close=%.4f",
+                    symbol,
+                    curr_day,
+                    prev_close,
+                    pre_close,
+                )
 
 
 @dataclass

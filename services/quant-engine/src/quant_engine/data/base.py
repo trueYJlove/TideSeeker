@@ -162,6 +162,12 @@ class BaseDataProvider(ABC):
     @abstractmethod
     def fetch(self, partition: Partition, window: DateRange) -> Batch: ...
 
+    def fetch_index_fallback(
+        self, partition: Partition, window: DateRange
+    ) -> Batch | None:
+        """Optional fallback when a primary provider has incomplete index history."""
+        return None
+
     def close(self) -> None:
         """Release provider resources. Reconnect lazily on the next request."""
 
