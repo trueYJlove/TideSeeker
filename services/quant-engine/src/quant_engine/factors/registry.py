@@ -355,3 +355,86 @@ class FactorRegistry:
             include_med_amount_20d=include_med_amount_20d,
             include_one_word_limit_up=include_one_word_limit_up,
         )
+
+
+def compute_industry_amt_share_pct(
+    daily: pl.DataFrame, stocks: pl.DataFrame
+) -> pl.DataFrame:
+    """Compute strictly-causal 5d industry turnover-share cross-sectional percentile."""
+    empty_schema = {
+        "industry_l1": pl.String,
+        "trade_date": pl.Date,
+        "industry_amt_share_pct": pl.Float64,
+    }
+    if (
+        daily.is_empty()
+        or stocks.is_empty()
+        or "amount" not in daily.columns
+        or "industry_l1" not in stocks.columns
+    ):
+        return pl.DataFrame(schema=empty_schema)
+
+    active_filter = (
+        (~pl.col("is_suspended").fill_null(True))
+        & pl.col("amount").is_finite()
+        & (pl.col("amount") > 0)
+    )
+    if "is_st" in daily.columns:
+        active_filter = active_filter & (~pl.col("is_st").fill_null(True))
+
+    active = daily.filter(active_filter).select(
+        "ts_code",
+        "trade_date",
+        pl.col("amount").cast(pl.Float64),
+    )
+    if active.is_empty():
+        return pl.DataFrame(schema=empty_schema)
+
+    mkt_amt = active.group_by("trade_date").agg(
+        pl.col("amount").sum().alias("_mkt_amt")
+    )
+    ind = (
+        active.join(
+            stocks.select("ts_code", pl.col("industry_l1").cast(pl.String)),
+            on="ts_code",
+            how="left",
+            validate="m:1",
+        )
+        .filter(
+            pl.col("industry_l1").is_not_null() & (pl.col("industry_l1") != "")
+        )
+        .group_by(["industry_l1", "trade_date"])
+        .agg(
+            pl.len().alias("_ind_n"),
+            pl.col("amount").sum().alias("_ind_amt"),
+        )
+        .join(mkt_amt, on="trade_date", how="left", validate="m:1")
+        .sort(["industry_l1", "trade_date"])
+        .with_columns(
+            _share=pl.col("_ind_amt") / (pl.col("_mkt_amt") + 1e-12),
+        )
+        .with_columns(
+            _share5=pl.col("_share").rolling_mean(5).over("industry_l1"),
+        )
+        .filter(pl.col("_share5").is_finite())
+    )
+    if ind.is_empty():
+        return pl.DataFrame(schema=empty_schema)
+
+    return (
+        ind.with_columns(
+            _has_large=(pl.col("_ind_n") >= 15).any().over("trade_date")
+        )
+        .filter(
+            pl.when(pl.col("_has_large"))
+            .then(pl.col("_ind_n") >= 15)
+            .otherwise(pl.col("_ind_n") >= 1)
+        )
+        .with_columns(
+            industry_amt_share_pct=(
+                pl.col("_share5").rank("average").over("trade_date")
+                / pl.len().over("trade_date")
+            ).cast(pl.Float64)
+        )
+        .select("industry_l1", "trade_date", "industry_amt_share_pct")
+    )

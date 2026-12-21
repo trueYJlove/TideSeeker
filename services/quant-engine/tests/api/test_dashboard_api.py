@@ -505,6 +505,25 @@ def test_short_term_strategy_api_and_sentiment_envelope(workspace: Path) -> None
         schema = detail["universe_filter_schema"]
         assert "is_one_word_limit_up" in schema["boolean_fields"]
         assert "med_amount_20d" in schema["numeric_fields"]
+        assert "industry_amt_share_pct" in schema["numeric_fields"]
+
+        st20_res = client.get(
+            "/api/v1/strategies/a_share_st_20cm_v1", headers=headers
+        )
+        assert st20_res.status_code == 200
+        st20_parsed = st20_res.json()["parsed_config"]
+        assert st20_parsed["sentiment_routes"]["ST_BULL_ACTIVE"] == "bull_20cm_theme"
+
+        st20_screen = client.post(
+            "/api/v1/screening/run",
+            headers=headers,
+            json={
+                "strategy_id": "a_share_st_20cm_v1",
+                "trade_date": days[-1].isoformat(),
+            },
+        )
+        assert st20_screen.status_code == 200
+        assert st20_screen.json()["status"] in ("ok", "cash_only")
 
         auto_res = client.post(
             "/api/v1/screening/run",

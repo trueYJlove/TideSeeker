@@ -57,7 +57,7 @@ _MULTI_FACTOR_20D = (
     "a_share_mf_core_v2",
     "a_share_mf_all_a_v2",
 )
-_SHORT_TERM_1D = ("a_share_st_momentum_v1",)
+_SHORT_TERM_1D = ("a_share_st_momentum_v1", "a_share_st_20cm_v1")
 _MACRO_NO_FORCE_REBALANCE = ("a_share_mf_core_v2", "a_share_mf_all_a_v2")
 
 

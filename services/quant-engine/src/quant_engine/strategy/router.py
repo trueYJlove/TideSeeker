@@ -8,7 +8,7 @@ from pathlib import Path
 import polars as pl
 
 from quant_engine.data.store import ParquetStore, SnapshotReader
-from quant_engine.factors.registry import FactorRegistry
+from quant_engine.factors.registry import FactorRegistry, compute_industry_amt_share_pct
 from quant_engine.factors.scorer import CrossSectionalScorer
 from quant_engine.regime.classifier import MarketRegime, build_market_regime
 from quant_engine.regime.macro import MacroRegime, snapshot_macro_regime
@@ -196,9 +196,14 @@ class StrategyRouter:
         needs_one_word = any(
             rule.field == "is_one_word_limit_up" for rule in effective_filters
         )
+        needs_ind_amt_pct = any(
+            rule.field == "industry_amt_share_pct" for rule in effective_filters
+        )
         window = self._registry.builtin_window(factor_ids)
         if window is not None and needs_med_amount_20d:
             window = max(window, 20)
+        if window is not None and needs_ind_amt_pct:
+            window = max(window, 5)
         daily = (
             read.factor_history(day, window)
             if window is not None
@@ -228,9 +233,12 @@ class StrategyRouter:
             if needs_pit
             else None
         )
-        fields = sorted(
-            {rule.field for rule in effective_filters} & REFERENCE_FILTER_FIELDS
-        )
+        fields_set = {
+            rule.field for rule in effective_filters
+        } & REFERENCE_FILTER_FIELDS
+        if needs_ind_amt_pct:
+            fields_set.add("industry_l1")
+        fields = sorted(fields_set)
         reference = (
             read.scan("stock_basic")
             .filter(pl.col("ts_code").is_in(codes))
@@ -253,6 +261,16 @@ class StrategyRouter:
             scored_day = scored_day.join(
                 reference, on="ts_code", how="left", validate="m:1"
             )
+            if needs_ind_amt_pct:
+                ind_pct = compute_industry_amt_share_pct(daily, reference).filter(
+                    pl.col("trade_date") == day
+                )
+                scored_day = scored_day.join(
+                    ind_pct,
+                    on=["industry_l1", "trade_date"],
+                    how="left",
+                    validate="m:1",
+                )
         ranking = self._scorer.score(
             scored_day, decision.sub_strategy, effective_filters
         )

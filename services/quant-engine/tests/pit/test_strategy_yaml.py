@@ -125,7 +125,9 @@ def test_short_term_builtin_strategy_loads_and_validates(tmp_path: Path) -> None
     factor_ids = {f.id for f in st.sub_strategies["bull_momentum"].factors}
     assert {"log_price", "turnover_5d"}.issubset(factor_ids)
     assert st.sub_strategies["osc_pullback"].top_k == 2
-    assert st.sub_strategies["bear_rebound"].max_position_weight == 0.25
+    assert st.sub_strategies["osc_pullback"].max_position_weight == 0.5
+    assert st.sub_strategies["bear_rebound"].top_k == 1
+    assert st.sub_strategies["bear_rebound"].max_position_weight == 0.5
     assert st.sub_strategies["cash_defense"].top_k == 0
 
     original = (builtin_dir / "a_share_st_momentum_v1.yaml").read_text(encoding="utf-8")
@@ -181,4 +183,21 @@ def test_short_term_builtin_strategy_loads_and_validates(tmp_path: Path) -> None
     )
     with pytest.raises(ValueError, match="cash-only sub-strategy"):
         load_strategy(cash_risk, registry)
+
+
+def test_st_20cm_main_theme_builtin_strategy_loads_and_validates() -> None:
+    builtin_dir = Path(__file__).resolve().parents[4] / "strategies/builtin"
+    registry = FactorRegistry()
+    st = load_strategy(builtin_dir / "a_share_st_20cm_v1.yaml", registry)
+    assert st.uses_sentiment_routes()
+    bull = st.sub_strategies["bull_20cm_theme"]
+    assert bull.top_k == 3
+    assert bull.sell_rank_buffer == 400
+    assert bull.exit_mode == "rank"
+    assert len(bull.factors) == 6
+    assert bull.universe_filters is not None
+    filter_fields = {rule.field for rule in bull.universe_filters}
+    assert {"board", "industry_amt_share_pct"}.issubset(filter_fields)
+    assert len(st.sub_strategies["osc_all_a"].factors) == 7
+    assert st.sub_strategies["cash_defense"].top_k == 0
 

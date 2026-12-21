@@ -82,7 +82,7 @@ def _uniform_panel(
 
 def test_short_term_ew_trend_states_and_systemic_crash_veto() -> None:
     # 0..59: steady uptrend -> ew_nav > ew_ma60 on day 59 => ST_BULL_ACTIVE
-    # 60..89: prolonged decline -> ew_nav < ew_ma20 and ew_nav < ew_ma60 => ST_CASH_DEFENSE
+    # 60..89: prolonged decline -> ew_nav < ma20 & ma60 => ST_CASH_DEFENSE
     # 90..92: rebound -> ew_nav > ew_ma20 and <= ew_ma60 => ST_OSC_ACTIVE
     # 93: mild 6% panic drop (below 12% threshold) -> NOT panic veto!
     # 94: systemic crash 15% drop (>= 12%) -> panic veto => ST_CASH_DEFENSE
@@ -175,6 +175,30 @@ def test_short_term_sentiment_is_strictly_causal() -> None:
         calendar.filter(pl.col("trade_date") <= cutoff),
     )
     assert_frame_equal(full, truncated)
+
+
+def test_ma120_guard_prevents_bull_pullback_liquidation() -> None:
+    # 0..119: long steady uptrend so ew_nav > ew_ma120 strongly
+    # 120..125: quick sharp pullback -> below ma20 & ma60, STILL above ma120
+    #   => ST_OSC_ACTIVE (protected from bull-dip whipsaw liquidation!)
+    # 126..155: prolonged bear drop -> below ma20, ma60, AND ma120
+    #   => ST_CASH_DEFENSE immediately (0-day bear exit)
+    days = _dates(156)
+    rets = [0.004] * 120 + [-0.025] * 6 + [-0.015] * 30
+    bars = _uniform_panel(days, rets, num_stocks=50)
+    regimes = pl.DataFrame(
+        {
+            "trade_date": days,
+            "confirmed_regime": ["OSC_LARGE"] * 156,
+            "is_circuit_breaker": [False] * 156,
+        }
+    )
+    out = compute_short_term_sentiment(
+        bars, regimes, pl.DataFrame({"trade_date": days})
+    )
+    assert out["short_term_state"][119] == ShortTermState.ST_BULL_ACTIVE.value
+    assert out["short_term_state"][125] == ShortTermState.ST_OSC_ACTIVE.value
+    assert out["short_term_state"][155] == ShortTermState.ST_CASH_DEFENSE.value
 
 
 def test_position_guidance_mapping() -> None:

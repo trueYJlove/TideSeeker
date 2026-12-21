@@ -1,0 +1,70 @@
+id: a_share_st_20cm_v1
+version: "1"
+
+# Concentrated 20cm main-theme high-elasticity short-term strategy (<=3 holdings).
+# Bull: ChiNext/STAR 20cm stocks in top-50% turnover-share main-theme industries.
+# Oscillation/Rebound: All-A 7-factor defensive core with MA120 bull pullback guard.
+universe_filters:
+  - {field: is_suspended, op: eq, value: false}
+  - {field: is_st, op: eq, value: false}
+  - {field: is_one_word_limit_up, op: eq, value: false}
+  - {field: exchange, op: in, value: [SH, SZ]}
+  - {field: med_amount_20d, op: gte, value: 30000000}
+
+routes:
+  BULL_LARGE: bull_20cm_theme
+  BULL_SMALL: bull_20cm_theme
+  OSC_LARGE: osc_all_a
+  OSC_SMALL: osc_all_a
+  BEAR_RISK_OFF: cash_defense
+
+sentiment_routes:
+  ST_BULL_ACTIVE: bull_20cm_theme
+  ST_OSC_ACTIVE: osc_all_a
+  ST_BEAR_REBOUND: bear_rebound
+  ST_CASH_DEFENSE: cash_defense
+
+sub_strategies:
+  bull_20cm_theme:
+    top_k: 3
+    sell_rank_buffer: 400
+    max_position_weight: 0.3334
+    exit_mode: rank
+    universe_filters:
+      - {field: board, op: in, value: [CHINEXT, STAR]}
+      - {field: industry_amt_share_pct, op: gte, value: 0.5}
+    factors:
+      - {id: implied_circ_mv_20d, direction: asc, weight: 0.30}
+      - {id: log_price, direction: asc, weight: 0.20}
+      - {id: turnover_5d, direction: asc, weight: 0.15}
+      - {id: turnover_std_10d, direction: asc, weight: 0.10}
+      - {id: ov_minus_id_10d, direction: desc, weight: 0.15}
+      - {id: corr_pv_10d, direction: asc, weight: 0.10}
+  osc_all_a:
+    top_k: 2
+    sell_rank_buffer: 400
+    max_position_weight: 0.3334
+    exit_mode: rank
+    factors:
+      - {id: implied_circ_mv_20d, direction: asc, weight: 0.25}
+      - {id: log_price, direction: asc, weight: 0.15}
+      - {id: turnover_5d, direction: asc, weight: 0.15}
+      - {id: turnover_std_10d, direction: asc, weight: 0.10}
+      - {id: ov_minus_id_10d, direction: desc, weight: 0.15}
+      - {id: corr_pv_10d, direction: asc, weight: 0.10}
+      - {id: ep_ttm, direction: desc, weight: 0.10}
+  bear_rebound:
+    top_k: 2
+    sell_rank_buffer: 400
+    max_position_weight: 0.25
+    exit_mode: rank
+    factors:
+      - {id: implied_circ_mv_20d, direction: asc, weight: 0.25}
+      - {id: log_price, direction: asc, weight: 0.15}
+      - {id: turnover_5d, direction: asc, weight: 0.15}
+      - {id: turnover_std_10d, direction: asc, weight: 0.10}
+      - {id: ov_minus_id_10d, direction: desc, weight: 0.15}
+      - {id: corr_pv_10d, direction: asc, weight: 0.10}
+      - {id: ep_ttm, direction: desc, weight: 0.10}
+  cash_defense:
+    top_k: 0

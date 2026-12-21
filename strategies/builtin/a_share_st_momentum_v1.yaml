@@ -41,7 +41,7 @@ sub_strategies:
   osc_pullback:
     top_k: 2
     sell_rank_buffer: 400
-    max_position_weight: 0.3334
+    max_position_weight: 0.5
     exit_mode: rank
     factors:
       - {id: implied_circ_mv_20d, direction: asc, weight: 0.25}
@@ -52,9 +52,9 @@ sub_strategies:
       - {id: corr_pv_10d, direction: asc, weight: 0.10}
       - {id: ep_ttm, direction: desc, weight: 0.10}
   bear_rebound:
-    top_k: 2
+    top_k: 1
     sell_rank_buffer: 400
-    max_position_weight: 0.25
+    max_position_weight: 0.5
     exit_mode: rank
     factors:
       - {id: implied_circ_mv_20d, direction: asc, weight: 0.25}

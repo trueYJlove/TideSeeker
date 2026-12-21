@@ -940,6 +940,8 @@ def test_short_term_defaults_and_rule_based_exits() -> None:
     assert rebalance_interval("a_share_st_momentum_v1") == 1
     assert rebalance_interval("a_share_st_momentum_v1", 3) == 3
     assert default_regime_rebalance("a_share_st_momentum_v1") is True
+    assert rebalance_interval("a_share_st_20cm_v1") == 1
+    assert default_regime_rebalance("a_share_st_20cm_v1") is True
 
     days = _dates(10)
     # Stock A: steady price -> should hit MAX_HOLD at day 6 (bought at day 1 open).
@@ -1393,5 +1395,103 @@ def test_sentiment_rank_mode_trims_worst_rank_and_exits_immediately() -> None:
     assert exits["ts_code"].to_list() == ["B", "C"]
     assert exits["trade_date"].to_list() == [days[4], days[4]]
     assert sim.daily_nav.filter(pl.col("trade_date") == days[4])["positions"][0] == 0
+
+
+def test_st_20cm_main_theme_backtest_runs_without_financials(workspace: Path) -> None:
+    config = initialize_workspace()
+    store = ParquetStore(config.data_dir)
+    days = tuple(date(2025, 1, 2) + timedelta(days=i) for i in range(60))
+    codes = ["300001.SZ", "300002.SZ", "688001.SH", "600001.SH"]
+    stocks = pl.DataFrame(
+        {
+            "ts_code": codes,
+            "name": ["创甲", "创乙", "科甲", "主甲"],
+            "exchange": ["SZ", "SZ", "SH", "SH"],
+            "board": ["CHINEXT", "CHINEXT", "STAR", "MAIN"],
+            "industry_l1": ["电子", "电子", "医药", "银行"],
+            "list_date": [date(2020, 1, 1)] * 4,
+            "delist_date": pl.Series([None] * 4, dtype=pl.Date),
+            "is_delisted": [False] * 4,
+        }
+    )
+    bar_rows: list[dict[str, object]] = []
+    val_rows: list[dict[str, object]] = []
+    for idx, code in enumerate(codes):
+        prev = 10.0 + idx
+        for t, day in enumerate(days):
+            close = round(prev * 1.006, 2)
+            amt = 200_000_000.0 if code.startswith("300") else 80_000_000.0
+            bar_rows.append(
+                {
+                    "ts_code": code,
+                    "trade_date": day,
+                    "open": prev,
+                    "high": round(max(prev, close) * 1.01, 2),
+                    "low": round(min(prev, close) * 0.99, 2),
+                    "close": close,
+                    "pre_close": prev,
+                    "adj_factor": 1.0,
+                    "volume": 10_000_000.0,
+                    "amount": amt + t * 500_000.0,
+                    "turnover_rate": 3.0,
+                    "total_mv": 10_000_000_000.0,
+                    "circ_mv": 8_000_000_000.0,
+                    "up_limit": round(prev * (1.2 if idx < 3 else 1.1), 2),
+                    "down_limit": round(prev * (0.8 if idx < 3 else 0.9), 2),
+                    "is_suspended": False,
+                    "is_st": False,
+                }
+            )
+            val_rows.append(
+                {
+                    "ts_code": code,
+                    "trade_date": day,
+                    "pe_ttm": 20.0,
+                    "pb": None,
+                    "ps_ttm": None,
+                    "dv_ttm": None,
+                    "total_mv": 10_000_000_000.0,
+                    "circ_mv": 8_000_000_000.0,
+                }
+            )
+            prev = close
+    index_rows = [
+        {
+            "index_code": ic,
+            "trade_date": day,
+            "open": 3000.0 * (1.004**t),
+            "high": 3000.0 * (1.004**t) * 1.005,
+            "low": 3000.0 * (1.004**t) * 0.995,
+            "close": 3000.0 * (1.004**t),
+            "pct_chg": 0.4,
+            "amount": 1e11,
+        }
+        for ic in ("000300.SH", "000852.SH")
+        for t, day in enumerate(days)
+    ]
+    store.write("stock_basic", stocks)
+    store.write("daily_bars", pl.DataFrame(bar_rows), year=2025)
+    store.write(
+        "index_daily",
+        pl.DataFrame(index_rows, schema=store.schema("index_daily")),
+    )
+    store.write(
+        "valuation_daily",
+        pl.DataFrame(val_rows, schema=store.schema("valuation_daily")),
+    )
+    store.write(
+        "trade_calendar",
+        pl.DataFrame(
+            {"trade_date": list(days)}, schema=store.schema("trade_calendar")
+        ),
+    )
+    refresh_market_regime(store)
+
+    registry = FactorRegistry()
+    strategy = load_strategy(BUILTIN_STRATEGIES / "a_share_st_20cm_v1.yaml", registry)
+    run = run_backtest(config, strategy, registry, days[40], days[-1])
+    summary = json.loads((run.artifact_dir / "audit_summary.json").read_text("utf-8"))
+    assert summary["portfolio_settings"]["rebalance_period_days"] == 1
+    assert max(run.validation.portfolio.daily_nav["positions"].to_list()) <= 3
 
 

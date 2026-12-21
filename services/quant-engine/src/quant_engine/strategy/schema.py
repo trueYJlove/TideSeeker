@@ -29,6 +29,7 @@ _NUMBER_FIELDS = {
     "total_mv",
     "circ_mv",
     "med_amount_20d",
+    "industry_amt_share_pct",
 }
 _COMPARISONS = {"eq", "ne", "gt", "gte", "lt", "lte"}
 _WEIGHT_TOLERANCE = 1e-6

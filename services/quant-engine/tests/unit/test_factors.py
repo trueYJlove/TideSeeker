@@ -586,3 +586,50 @@ def test_short_term_builtins_and_one_word_limit_up_filter() -> None:
     assert out["raw_limit_up_count_10d"][-1] == pytest.approx(2.0)
 
 
+def test_industry_amt_share_pct_is_strictly_causal() -> None:
+    days = [_DAY + timedelta(days=i) for i in range(12)]
+    stocks = pl.DataFrame(
+        {
+            "ts_code": ["000001.SZ", "000002.SZ", "000003.SZ"],
+            "industry_l1": ["电子", "银行", "医药"],
+        }
+    )
+    rows: list[dict[str, object]] = []
+    for i, d in enumerate(days):
+        # Day 0..8: 电子 dominates turnover; day 9..11: 医药 surges
+        amts = (
+            (500.0, 200.0, 100.0)
+            if i < 9
+            else (100.0, 100.0, 2000.0)
+        )
+        for code, amt in zip(
+            ["000001.SZ", "000002.SZ", "000003.SZ"], amts, strict=True
+        ):
+            rows.append(
+                {
+                    "ts_code": code,
+                    "trade_date": d,
+                    "amount": amt,
+                    "is_suspended": False,
+                    "is_st": False,
+                }
+            )
+    daily = pl.DataFrame(rows)
+    full = factor_registry.compute_industry_amt_share_pct(daily, stocks)
+    day6 = full.filter(pl.col("trade_date") == days[6]).sort(
+        "industry_amt_share_pct", descending=True
+    )
+    assert day6["industry_l1"][0] == "电子"
+    assert day6["industry_amt_share_pct"][0] == pytest.approx(1.0)
+    cutoff = days[7]
+    truncated = factor_registry.compute_industry_amt_share_pct(
+        daily.filter(pl.col("trade_date") <= cutoff), stocks
+    )
+    assert_frame_equal(
+        full.filter(pl.col("trade_date") <= cutoff).sort(
+            ["industry_l1", "trade_date"]
+        ),
+        truncated.sort(["industry_l1", "trade_date"]),
+    )
+
+

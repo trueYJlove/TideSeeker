@@ -56,6 +56,7 @@ const MF_QUALITY_V1 = 'a_share_mf_quality_v1';
 const MF_CORE_V2 = 'a_share_mf_core_v2';
 const MF_ALL_A_V2 = 'a_share_mf_all_a_v2';
 const ST_MOMENTUM_V1 = 'a_share_st_momentum_v1';
+const ST_20CM_V1 = 'a_share_st_20cm_v1';
 const DIAGNOSTIC_LABELS: Record<string, string> = {
   FACTOR_UNAVAILABLE: '因子失效',
   FACTOR_WARMUP: '预热不足',
@@ -478,7 +479,7 @@ export function BacktestLabPage({
   const noReports = coverage.data?.financial_pit?.covered_sessions === 0;
   const isMacroV2 = strategyId === MF_CORE_V2 || strategyId === MF_ALL_A_V2;
   const isMultiFactor20d = strategyId === MF_CORE_V1 || strategyId === MF_QUALITY_V1 || isMacroV2;
-  const isShortTerm1d = strategyId === ST_MOMENTUM_V1;
+  const isShortTerm1d = strategyId === ST_MOMENTUM_V1 || strategyId === ST_20CM_V1;
   const defaultInterval = isMultiFactor20d ? 20 : isShortTerm1d ? 1 : 5;
   const archivedStrategies = useQuery({
     queryKey: ['strategies', 'archived'],
@@ -819,7 +820,9 @@ export function BacktestLabPage({
               </label>
               <button className="flex w-full items-center justify-between rounded-lg border border-line px-3 py-2.5 text-left text-xs font-semibold text-ink transition-colors hover:bg-surface" type="button" aria-expanded={settingsOpen} onClick={() => setSettingsOpen((value) => !value)}><span className="flex items-center gap-2"><Settings2 size={15} className="text-muted" />组合成本与约束</span><ChevronDown size={15} className={`text-muted transition-transform ${settingsOpen ? 'rotate-180' : ''}`} /></button>
               {isShortTerm1d && <p className="text-xs leading-5 text-muted">
-                超短线集中自适应策略（免财报，≤3 只持仓，单票封顶 ≤33.3%，全 A 等权双均线牛熊门控 + 熊市赚钱脉冲 + 动态排名缓冲退出）。默认每日盘后检查槽位（{numbers.rebalance_period_days || '1'} 日），可在下方修改。
+                {strategyId === ST_20CM_V1
+                  ? `20cm 主线高弹性超短线策略（免财报，≤3 只持仓，牛市聚焦创业板/科创板且成交额占比前 50% 主线行业，震荡/反抽切回全 A 防守 + MA120 护盘 + 动态排名缓冲退出）。默认每日盘后检查槽位（${numbers.rebalance_period_days || '1'} 日），可在下方修改。`
+                  : `超短线集中自适应策略（免财报，≤3 只持仓，牛市 3 只满仓 / 震荡 2 只满仓 / 熊市脉冲 1 只半仓，全 A 等权双均线 + MA120 牛市护盘 + 动态排名缓冲退出）。默认每日盘后检查槽位（${numbers.rebalance_period_days || '1'} 日），可在下方修改。`}
               </p>}
               {settingsOpen && <SettingsFields interval={defaultInterval} numbers={numbers} booleans={booleans} setNumber={(key, value) => setNumbers((current) => ({ ...current, [key]: value }))} setBoolean={(key, value) => setBooleans((current) => ({ ...current, [key]: value }))} />}
               {formError && <ErrorBanner error={formError} onDismiss={() => setFormError(null)} />}

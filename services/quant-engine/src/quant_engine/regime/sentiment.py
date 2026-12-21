@@ -266,6 +266,7 @@ def compute_short_term_sentiment(
             .otherwise(None),
             _ew_ma20=pl.col("_ew_nav").rolling_mean(20),
             _ew_ma60=pl.col("_ew_nav").rolling_mean(60),
+            _ew_ma120=pl.col("_ew_nav").rolling_mean(120),
         )
         .drop("_prev_med_amt", "market_amount", "ew_ret")
     )
@@ -291,6 +292,7 @@ def compute_short_term_sentiment(
         ew_nav = _finite(row.get("_ew_nav"))
         ew_ma20 = _finite(row.get("_ew_ma20"))
         ew_ma60 = _finite(row.get("_ew_ma60"))
+        ew_ma120 = _finite(row.get("_ew_ma120"))
 
         is_panic_veto = breaker or (panic is not None and panic >= 0.12)
         is_bull_trend = (
@@ -302,8 +304,10 @@ def compute_short_term_sentiment(
             not is_panic_veto
             and not is_bull_trend
             and ew_nav is not None
-            and ew_ma20 is not None
-            and ew_nav > ew_ma20
+            and (
+                (ew_ma20 is not None and ew_nav > ew_ma20)
+                or (ew_ma120 is not None and ew_nav > ew_ma120)
+            )
         )
         is_bear_pulse = not is_panic_veto and (
             (

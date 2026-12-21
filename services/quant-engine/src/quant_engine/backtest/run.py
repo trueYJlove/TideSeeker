@@ -25,7 +25,7 @@ from quant_engine.backtest.portfolio import (
 from quant_engine.backtest.quantile import quantile_statistics
 from quant_engine.config import WorkspaceConfig
 from quant_engine.data.store import ParquetStore, SnapshotReader
-from quant_engine.factors.registry import FactorRegistry
+from quant_engine.factors.registry import FactorRegistry, compute_industry_amt_share_pct
 from quant_engine.factors.scorer import CrossSectionalScorer
 from quant_engine.regime.classifier import snapshot_market_regime
 from quant_engine.regime.macro import MacroRegime, snapshot_macro_regime
@@ -270,6 +270,7 @@ def _rank_signals(
     filter_fields = strategy.all_filter_fields()
     needs_med_amount_20d = "med_amount_20d" in filter_fields
     needs_one_word = "is_one_word_limit_up" in filter_fields
+    needs_ind_amt_pct = "industry_amt_share_pct" in filter_fields
     scored = registry.compute(
         daily,
         ids,
@@ -283,10 +284,18 @@ def _rank_signals(
         how="inner",
         validate="m:1",
     )
-    fields = sorted(filter_fields & REFERENCE_FILTER_FIELDS)
+    fields_set = filter_fields & REFERENCE_FILTER_FIELDS
+    if needs_ind_amt_pct:
+        fields_set.add("industry_l1")
+    fields = sorted(fields_set)
     if fields:
         scored = scored.join(
             stocks.select("ts_code", *fields), on="ts_code", how="left", validate="m:1"
+        )
+    if needs_ind_amt_pct:
+        ind_pct = compute_industry_amt_share_pct(daily, stocks)
+        scored = scored.join(
+            ind_pct, on=["industry_l1", "trade_date"], how="left", validate="m:1"
         )
     # Count only quoted sessions up to each signal, including loaded prehistory.
     quote_days = sorted(daily["trade_date"].unique().to_list())
@@ -521,6 +530,8 @@ def run_backtest(
         window = max(window, 20)
     if "is_one_word_limit_up" in filter_fields:
         window = max(window, 1)
+    if "industry_amt_share_pct" in filter_fields:
+        window = max(window, 5)
     if strategy.uses_sentiment_routes():
         window = max(window, 25)
     begins = warmup_start(start, window)
