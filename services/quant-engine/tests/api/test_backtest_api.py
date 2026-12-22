@@ -42,8 +42,8 @@ def test_distinguishes_warmup_missing_and_intermittent_coverage() -> None:
         ("LOW_FACTOR_COVERAGE", "warning"),
         ("FACTOR_WARMUP", "info"),
     ]
-    assert "核心三因子 V1" in warnings[1]["message"]
-    assert "核心三因子 V1" in warnings[2]["message"]
+    assert "sync-financials" in warnings[1]["message"]
+    assert "sync-financials" in warnings[2]["message"]
     assert "7/30" in warnings[3]["message"]
 
 
@@ -94,7 +94,7 @@ def _artifact(directory: Path, *, start: date, count: int = 6) -> None:
     (directory / "audit_summary.json").write_text(
         json.dumps(
             {
-                "strategy": "a_share_mf_core_v1",
+                "strategy": "a_share_mf_focus_v3",
                 "strategy_version": "1",
                 "strategy_hash": "test-hash",
                 "start_date": dates[0].isoformat(),
@@ -153,7 +153,7 @@ def test_backtest_endpoints_and_async_completion(
         Path(__file__).resolve().parents[4]
         / "strategies"
         / "builtin"
-        / "a_share_mf_core_v1.yaml",
+        / "a_share_mf_focus_v3.yaml",
         registry,
     )
     cancellation = Event()
@@ -188,7 +188,7 @@ def test_backtest_endpoints_and_async_completion(
         strategies = client.get("/api/v1/strategies", headers=headers)
         assert strategies.status_code == 200
         assert any(
-            item["id"] == "a_share_mf_core_v1" for item in strategies.json()["items"]
+            item["id"] == "a_share_mf_focus_v3" for item in strategies.json()["items"]
         )
         unknown_strategy = client.post(
             "/api/v1/backtests",
@@ -217,7 +217,7 @@ def test_backtest_endpoints_and_async_completion(
         repository.save_backtest(
             missing_id,
             config.root / "backtest_artifacts" / missing_id,
-            {"strategy_hash": "hash", "strategy": "a_share_mf_core_v1"},
+            {"strategy_hash": "hash", "strategy": "a_share_mf_focus_v3"},
         )
         missing = client.get(f"/api/v1/backtests/{missing_id}", headers=headers)
         assert missing.status_code == 404
@@ -286,7 +286,7 @@ def test_backtest_endpoints_and_async_completion(
             "/api/v1/backtests",
             headers=headers,
             json={
-                "strategy_id": "a_share_mf_core_v1",
+                "strategy_id": "a_share_mf_focus_v3",
                 "start": start.isoformat(),
                 "end": (start + timedelta(days=5)).isoformat(),
                 "groups": 5,
@@ -309,7 +309,7 @@ def test_backtest_endpoints_and_async_completion(
             "/api/v1/backtests",
             headers=headers,
             json={
-                "strategy_id": "a_share_mf_core_v1",
+                "strategy_id": "a_share_mf_focus_v3",
                 "start": start.isoformat(),
                 "end": (start + timedelta(days=5)).isoformat(),
             },
@@ -352,9 +352,9 @@ def test_backtest_list_preserves_run_version_after_strategy_edits(
         base_url="http://127.0.0.1:8766",
         headers={"X-Session-Token": "version-test"},
     ) as client:
-        current = client.get("/api/v1/strategies/a_share_mf_core_v1").json()
-        content = current["yaml_content"].replace("a_share_mf_core_v1", "custom")
-        content = content.replace('version: "1"', 'version: "2"')
+        current = client.get("/api/v1/strategies/a_share_mf_focus_v3").json()
+        content = current["yaml_content"].replace("a_share_mf_focus_v3", "custom")
+        content = content.replace('version: "3"', 'version: "2"')
         create = client.post(
             "/api/v1/strategies", json={"id": "custom", "yaml_content": content}
         )
@@ -419,7 +419,7 @@ def test_invalid_financial_dates_block_only_visible_reports_and_explain_failure(
         base_url="http://127.0.0.1:8766",
         headers={"X-Session-Token": "pit-test"},
     ) as client:
-        strategy = {"strategy_id": "a_share_mf_core_v1"}
+        strategy = {"strategy_id": "a_share_mf_focus_v3"}
         for end, expected in (("2025-06-04", "SUCCEEDED"), ("2025-06-05", "FAILED")):
             submitted = client.post(
                 "/api/v1/backtests",
@@ -473,7 +473,7 @@ def test_requested_period_distinguishes_absent_bars_from_no_trades(
             response = client.post(
                 "/api/v1/backtests",
                 json={
-                    "strategy_id": "a_share_mf_core_v1",
+                    "strategy_id": "a_share_mf_focus_v3",
                     "start": date(2025, 6, start).isoformat(),
                     "end": date(2025, 6, end).isoformat(),
                 },

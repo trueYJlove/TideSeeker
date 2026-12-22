@@ -8,9 +8,17 @@ from pathlib import Path
 import polars as pl
 
 from quant_engine.data.store import ParquetStore, SnapshotReader
-from quant_engine.factors.registry import FactorRegistry, compute_industry_amt_share_pct
+from quant_engine.factors.registry import (
+    FactorRegistry,
+    compute_industry_amt_share_pct,
+    resolve_pit_industry,
+)
 from quant_engine.factors.scorer import CrossSectionalScorer
 from quant_engine.regime.classifier import MarketRegime, build_market_regime
+from quant_engine.regime.exposure import (
+    compute_exposure_schedule,
+    snapshot_market_volatility,
+)
 from quant_engine.regime.macro import MacroRegime, snapshot_macro_regime
 from quant_engine.regime.sentiment import ShortTermState, snapshot_short_term_sentiment
 from quant_engine.strategy.schema import (
@@ -54,6 +62,8 @@ class RouteDecision:
     is_manual_override: bool
     active_sub_strategy: str
     sub_strategy: SubStrategy
+    target_exposure: float | None = None
+    market_vol_20d: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,7 +74,27 @@ class DailyScreen:
     @property
     def candidates(self) -> pl.DataFrame:
         top_k = self.route.sub_strategy.top_k if self.route is not None else 0
-        return self.ranking.head(top_k)
+        if top_k <= 0 or self.ranking.is_empty():
+            return self.ranking.head(top_k)
+        max_ind = (
+            self.route.sub_strategy.max_industry_positions
+            if self.route is not None
+            else None
+        )
+        if max_ind is None or "industry_l1" not in self.ranking.columns:
+            return self.ranking.head(top_k)
+        selected: list[int] = []
+        counts: dict[str, int] = {}
+        for idx, ind in enumerate(self.ranking["industry_l1"].to_list()):
+            key = str(ind) if ind is not None and str(ind) != "" else ""
+            if key and counts.get(key, 0) >= max_ind:
+                continue
+            selected.append(idx)
+            if key:
+                counts[key] = counts.get(key, 0) + 1
+            if len(selected) >= top_k:
+                break
+        return self.ranking[selected]
 
 
 class StrategyRouter:
@@ -129,14 +159,14 @@ class StrategyRouter:
             current.item(0, "confirmed_regime") if not current.is_empty() else None
         )
         decision = self.route(automatic, manual_override)
+        macro_all: pl.DataFrame | None = None
         if (
             self._strategy.macro_routes is not None
             and manual_override is None
             and decision is not None
         ):
-            macro = snapshot_macro_regime(read, end=day).filter(
-                pl.col("trade_date") == day
-            )
+            macro_all = snapshot_macro_regime(read, end=day)
+            macro = macro_all.filter(pl.col("trade_date") == day)
             macro_state = (
                 str(macro.item(0, "macro_regime"))
                 if not macro.is_empty()
@@ -176,6 +206,130 @@ class StrategyRouter:
                 selected,
                 self._strategy.sub_strategies[selected],
             )
+        if (
+            self._strategy.exposure_overlay is not None
+            and manual_override is None
+            and decision is not None
+        ):
+            if macro_all is None:
+                macro_all = snapshot_macro_regime(read, end=day)
+            market_vol = snapshot_market_volatility(read, end=day)
+            base_top_k = max(
+                (branch.top_k for branch in self._strategy.sub_strategies.values()),
+                default=0,
+            )
+            plan_row = pl.DataFrame(
+                [
+                    (
+                        day,
+                        decision.sub_strategy.top_k,
+                        (
+                            decision.sub_strategy.sell_rank_buffer
+                            if decision.sub_strategy.sell_rank_buffer is not None
+                            else decision.sub_strategy.top_k
+                        ),
+                        decision.sub_strategy.max_position_weight,
+                    )
+                ],
+                schema={
+                    "trade_date": pl.Date,
+                    "top_k": pl.Int32,
+                    "sell_rank_buffer": pl.Int32,
+                    "max_position_weight": pl.Float64,
+                },
+                orient="row",
+            )
+            full_limits: pl.DataFrame | None = None
+            if (
+                self._strategy.macro_routes is not None
+                and not macro_all.is_empty()
+            ):
+                route_rows = [
+                    (
+                        state,
+                        self._strategy.sub_strategies[branch].top_k,
+                        (
+                            self._strategy.sub_strategies[branch].sell_rank_buffer
+                            if self._strategy.sub_strategies[branch].sell_rank_buffer
+                            is not None
+                            else self._strategy.sub_strategies[branch].top_k
+                        ),
+                        self._strategy.sub_strategies[branch].max_position_weight,
+                    )
+                    for state, branch in self._strategy.macro_routes.items()
+                ]
+                route_table = pl.DataFrame(
+                    route_rows,
+                    schema={
+                        "macro_regime": pl.String,
+                        "top_k": pl.Int32,
+                        "sell_rank_buffer": pl.Int32,
+                        "max_position_weight": pl.Float64,
+                    },
+                    orient="row",
+                )
+                full_limits = (
+                    macro_all.select("trade_date", "macro_regime")
+                    .with_columns(
+                        macro_regime=pl.col("macro_regime").fill_null(
+                            MacroRegime.MACRO_DEFENSIVE.value
+                        )
+                    )
+                    .join(route_table, on="macro_regime", how="inner", validate="m:1")
+                    .select(
+                        "trade_date",
+                        "top_k",
+                        "sell_rank_buffer",
+                        "max_position_weight",
+                    )
+                    .sort("trade_date")
+                )
+            sched = compute_exposure_schedule(
+                self._strategy.exposure_overlay,
+                plan_row,
+                market_vol,
+                macro_all,
+                base_top_k,
+                full_branch_limits=full_limits,
+            )
+            if not sched.is_empty():
+                srow = sched.row(0, named=True)
+                eff_top_k = int(srow["top_k"])
+                eff_buf = int(srow["sell_rank_buffer"]) if eff_top_k > 0 else None
+                eff_mw = srow["max_position_weight"]
+                target_exp = srow["target_exposure"]
+                m_vol = srow["market_vol_20d"]
+                updates: dict[str, object] = {
+                    "top_k": eff_top_k,
+                    "sell_rank_buffer": eff_buf,
+                    "max_position_weight": (
+                        float(eff_mw) if eff_mw is not None else None
+                    ),
+                }
+                if eff_top_k == 0:
+                    updates.update(
+                        {
+                            "max_industry_positions": None,
+                            "exit_mode": None,
+                            "max_holding_days": None,
+                            "stop_loss_pct": None,
+                            "trailing_stop_activate_pct": None,
+                            "trailing_stop_drawdown_pct": None,
+                            "factors": [],
+                        }
+                    )
+                adjusted = decision.sub_strategy.model_copy(update=updates)
+                decision = RouteDecision(
+                    decision.auto_regime,
+                    decision.effective_regime,
+                    decision.is_manual_override,
+                    decision.active_sub_strategy,
+                    adjusted,
+                    target_exposure=(
+                        float(target_exp) if target_exp is not None else None
+                    ),
+                    market_vol_20d=(float(m_vol) if m_vol is not None else None),
+                )
         if decision is None or decision.sub_strategy.top_k == 0:
             empty = pl.DataFrame(
                 schema={
@@ -198,6 +352,15 @@ class StrategyRouter:
         )
         needs_ind_amt_pct = any(
             rule.field == "industry_amt_share_pct" for rule in effective_filters
+        )
+        needs_list_days = any(
+            rule.field == "list_days" for rule in effective_filters
+        )
+        needs_pe_ttm = any(rule.field == "pe_ttm" for rule in effective_filters)
+        needs_industry = (
+            any(rule.field == "industry_l1" for rule in effective_filters)
+            or needs_ind_amt_pct
+            or (decision.sub_strategy.max_industry_positions is not None)
         )
         window = self._registry.builtin_window(factor_ids)
         if window is not None and needs_med_amount_20d:
@@ -230,14 +393,16 @@ class StrategyRouter:
             .filter(pl.col("ts_code").is_in(codes))
             .select("ts_code", "trade_date", "pe_ttm")
             .collect()
-            if needs_pit
+            if (needs_pit or needs_pe_ttm)
             else None
         )
         fields_set = {
             rule.field for rule in effective_filters
         } & REFERENCE_FILTER_FIELDS
-        if needs_ind_amt_pct:
+        if needs_industry:
             fields_set.add("industry_l1")
+        if needs_list_days:
+            fields_set.add("list_date")
         fields = sorted(fields_set)
         reference = (
             read.scan("stock_basic")
@@ -247,6 +412,17 @@ class StrategyRouter:
             if fields
             else None
         )
+        industry_history: pl.DataFrame | None = None
+        if needs_industry:
+            try:
+                industry_history = (
+                    read.scan("industry_history")
+                    .filter(pl.col("ts_code").is_in(codes))
+                    .filter(pl.col("effective_start") <= day)
+                    .collect()
+                )
+            except (FileNotFoundError, KeyError, pl.exceptions.PolarsError):
+                industry_history = None
 
         scored_day = self._registry.compute(
             daily,
@@ -257,20 +433,69 @@ class StrategyRouter:
             include_one_word_limit_up=needs_one_word,
         )
         scored_day = scored_day.filter(pl.col("trade_date") == day)
-        if reference is not None:
+        if (
+            needs_pe_ttm
+            and valuation is not None
+            and "pe_ttm" not in scored_day.columns
+        ):
             scored_day = scored_day.join(
-                reference, on="ts_code", how="left", validate="m:1"
+                valuation.filter(pl.col("trade_date") == day).select(
+                    "ts_code", "trade_date", "pe_ttm"
+                ),
+                on=["ts_code", "trade_date"],
+                how="left",
+                validate="1:1",
             )
-            if needs_ind_amt_pct:
-                ind_pct = compute_industry_amt_share_pct(daily, reference).filter(
-                    pl.col("trade_date") == day
-                )
+        if reference is not None:
+            ref_cols = [c for c in reference.columns if c != "industry_l1"]
+            if len(ref_cols) > 1:
                 scored_day = scored_day.join(
-                    ind_pct,
-                    on=["industry_l1", "trade_date"],
-                    how="left",
-                    validate="m:1",
+                    reference.select(ref_cols), on="ts_code", how="left", validate="m:1"
                 )
+            if needs_list_days and "list_date" in scored_day.columns:
+                scored_day = scored_day.with_columns(
+                    (pl.col("trade_date") - pl.col("list_date"))
+                    .dt.total_days()
+                    .cast(pl.Float64)
+                    .alias("list_days")
+                ).drop("list_date")
+            if needs_industry:
+                if needs_ind_amt_pct:
+                    daily_ind = resolve_pit_industry(
+                        daily, reference, industry_history
+                    )
+                    daily_with_ind = daily.join(
+                        daily_ind,
+                        on=["ts_code", "trade_date"],
+                        how="left",
+                        validate="1:1",
+                    )
+                    ind_day = daily_ind.filter(pl.col("trade_date") == day)
+                    scored_day = scored_day.join(
+                        ind_day,
+                        on=["ts_code", "trade_date"],
+                        how="left",
+                        validate="1:1",
+                    )
+                    ind_pct = compute_industry_amt_share_pct(
+                        daily_with_ind, reference
+                    ).filter(pl.col("trade_date") == day)
+                    scored_day = scored_day.join(
+                        ind_pct,
+                        on=["industry_l1", "trade_date"],
+                        how="left",
+                        validate="m:1",
+                    )
+                else:
+                    ind_day = resolve_pit_industry(
+                        scored_day, reference, industry_history
+                    )
+                    scored_day = scored_day.join(
+                        ind_day,
+                        on=["ts_code", "trade_date"],
+                        how="left",
+                        validate="1:1",
+                    )
         ranking = self._scorer.score(
             scored_day, decision.sub_strategy, effective_filters
         )

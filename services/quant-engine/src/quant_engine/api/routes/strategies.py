@@ -202,6 +202,8 @@ async def get_strategy_detail(
                 "circ_mv",
                 "med_amount_20d",
                 "industry_amt_share_pct",
+                "list_days",
+                "pe_ttm",
             ],
             operators=["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in"],
             units={
@@ -213,6 +215,8 @@ async def get_strategy_detail(
                 "circ_mv": "CNY",
                 "med_amount_20d": "CNY",
                 "industry_amt_share_pct": "pct",
+                "list_days": "days",
+                "pe_ttm": "x",
             },
             boards=["MAIN", "CHINEXT", "STAR", "BSE"],
         ),

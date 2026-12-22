@@ -130,8 +130,8 @@ def normalize_akshare_financial_quarter(
             else None
         )
         ocf_to_eps = (
-            max(-_MAX_OCF_TO_EPS, min(_MAX_OCF_TO_EPS, ocfps / abs(eps)))
-            if ocfps is not None and eps is not None and abs(eps) > 0.01
+            max(-_MAX_OCF_TO_EPS, min(_MAX_OCF_TO_EPS, ocfps / eps))
+            if ocfps is not None and eps is not None and eps > 0.01
             else None
         )
         dedup[ts_code] = {

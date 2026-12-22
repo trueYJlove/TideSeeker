@@ -252,7 +252,7 @@ describe('real quant_engine.main desktop IPC E2E', () => {
       const lastDate = status.market_date_bounds?.end;
       if (!firstDate || !lastDate) throw new Error('Synthetic market date bounds were not published');
       const submitted = unwrap<components['schemas']['JobEnvelopeResponse']>(await invokeApi('startBacktest', {
-        strategy_id: 'a_share_mf_core_v1', start: '2025-08-25', end: lastDate, groups: 5,
+        strategy_id: 'a_share_mf_focus_v3', start: '2025-08-25', end: lastDate, groups: 5,
       }));
       let job: Job | null = null;
       const jobDeadline = Date.now() + 90_000;
@@ -302,11 +302,11 @@ describe('real quant_engine.main desktop IPC E2E', () => {
       expect(unwrap<components['schemas']['BacktestsResponse']>(await invokeApi('listBacktests')).total).toBe(1);
 
       const source = unwrap<components['schemas']['StrategyDetailResponse']>(
-        await invokeApi('getStrategyDetail', 'a_share_mf_core_v1'),
+        await invokeApi('getStrategyDetail', 'a_share_mf_focus_v3'),
       );
       const customId = 'archive_probe';
       const custom = unwrap<components['schemas']['StrategyMutationResponse']>(await invokeApi('createStrategy', {
-        id: customId, yaml_content: source.yaml_content.replace('a_share_mf_core_v1', customId), is_active: false,
+        id: customId, yaml_content: source.yaml_content.replace('a_share_mf_focus_v3', customId), is_active: false,
       }));
       const digest = { expected_content_hash: custom.metadata.content_hash };
       const archived = unwrap<components['schemas']['ArchiveResponse']>(await invokeApi(
@@ -402,15 +402,15 @@ describe('real quant_engine.main desktop IPC E2E', () => {
       )).total).toBe(0);
 
       const noRegime = unwrap<ScreeningRun>(await invokeApi('runScreening', {
-        strategy_id: 'a_share_mf_core_v1', trade_date: firstDate,
+        strategy_id: 'a_share_mf_focus_v3', trade_date: firstDate,
       }));
       expect(noRegime.status).toBe('no_regime');
       const bearOverride = unwrap<ScreeningRun>(await invokeApi('runScreening', {
-        strategy_id: 'a_share_mf_core_v1', trade_date: firstDate, manual_override: 'BEAR_RISK_OFF',
+        strategy_id: 'a_share_mf_focus_v3', trade_date: firstDate, manual_override: 'BEAR_RISK_OFF',
       }));
       expect(bearOverride.status).toBe('ok');
       const screened = unwrap<ScreeningRun>(await invokeApi('runScreening', {
-        strategy_id: 'a_share_mf_core_v1', trade_date: lastDate, manual_override: 'BULL_SMALL',
+        strategy_id: 'a_share_mf_focus_v3', trade_date: lastDate, manual_override: 'BULL_SMALL',
       }));
       expect(screened.status).toBe('ok');
       expect(screened.snapshot_id).not.toBeNull();

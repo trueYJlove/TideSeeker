@@ -51,12 +51,8 @@ const BOOLEAN_SETTINGS: Array<{ key: BooleanSetting; label: string }> = [
   { key: 'lot_size_100', label: '按 100 股整手买入' },
 ];
 const PAGE_SIZE = 10;
-const MF_CORE_V1 = 'a_share_mf_core_v1';
-const MF_QUALITY_V1 = 'a_share_mf_quality_v1';
-const MF_CORE_V2 = 'a_share_mf_core_v2';
-const MF_ALL_A_V2 = 'a_share_mf_all_a_v2';
-const ST_MOMENTUM_V1 = 'a_share_st_momentum_v1';
-const ST_20CM_V1 = 'a_share_st_20cm_v1';
+const MF_FOCUS_V3 = 'a_share_mf_focus_v3';
+const ST_FOCUS_V2 = 'a_share_st_focus_v2';
 const DIAGNOSTIC_LABELS: Record<string, string> = {
   FACTOR_UNAVAILABLE: '因子失效',
   FACTOR_WARMUP: '预热不足',
@@ -431,7 +427,7 @@ export function BacktestLabPage({
   const { resolved } = useTheme();
   const queryClient = useQueryClient();
   const ready = engine.status === 'READY';
-  const [strategyId, setStrategyId] = useState(backtestPreset?.strategyId ?? MF_CORE_V1);
+  const [strategyId, setStrategyId] = useState(backtestPreset?.strategyId ?? MF_FOCUS_V3);
   const [start, setStart] = useState('');
   const [end, setEnd] = useState('');
   const [groups, setGroups] = useState<5 | 10>(5);
@@ -467,20 +463,17 @@ export function BacktestLabPage({
   const system = useQuery({ queryKey: ['system-status'], queryFn: () => requireApiData(window.tideseeker.api.getSystemStatus()), enabled: ready, retry: false });
   const strategies = useQuery({ queryKey: ['strategies'], queryFn: () => requireApiData(window.tideseeker.api.listStrategies()), enabled: ready, retry: false });
   const strategyItems = strategies.data?.items ?? [];
-  const hasMfCore = strategyItems.some((item) => item.id === MF_CORE_V1 && item.is_active && item.is_builtin);
-  const hasMfCoreV2 = strategyItems.some((item) => item.id === MF_CORE_V2 && item.is_active && item.is_builtin);
+  const isMfFocus = strategyId === MF_FOCUS_V3;
+  const isStFocus = strategyId === ST_FOCUS_V2;
   const coverage = useQuery({
     queryKey: ['data-coverage'],
     queryFn: () => requireApiData(window.tideseeker.api.getDataCoverage()),
-    enabled: ready && (hasMfCore || hasMfCoreV2),
+    enabled: ready && (isMfFocus || isStFocus),
     staleTime: 30_000,
     retry: false,
   });
   const noReports = coverage.data?.financial_pit?.covered_sessions === 0;
-  const isMacroV2 = strategyId === MF_CORE_V2 || strategyId === MF_ALL_A_V2;
-  const isMultiFactor20d = strategyId === MF_CORE_V1 || strategyId === MF_QUALITY_V1 || isMacroV2;
-  const isShortTerm1d = strategyId === ST_MOMENTUM_V1 || strategyId === ST_20CM_V1;
-  const defaultInterval = isMultiFactor20d ? 20 : isShortTerm1d ? 1 : 5;
+  const defaultInterval = isMfFocus ? 20 : 5;
   const archivedStrategies = useQuery({
     queryKey: ['strategies', 'archived'],
     queryFn: () => requireApiData(window.tideseeker.api.listStrategies({ archived: true })),
@@ -788,28 +781,13 @@ export function BacktestLabPage({
                   {strategyItems.map((item) => <option value={item.id} key={item.id} disabled={!item.is_active}>{item.id}{item.is_builtin ? ' · 内置' : ''} · {item.version}{item.is_active ? '' : ' · 已停用'}</option>)}
                 </select>
               </label>
-              {hasMfCore && noReports && strategyId === MF_QUALITY_V1 && (
+              {noReports && (isMfFocus || isStFocus) && (
                 <div className="rounded-lg bg-warning-soft p-3 text-xs leading-5 text-warning" role="status">
-                  本地暂无生效财报，质量版的年化 ROE 和经营现金流/净资产无法参与选股。
-                  <button type="button" className="mt-1 block font-semibold underline underline-offset-4" onClick={() => setStrategyId(MF_CORE_V1)}>切换到核心三因子 V1</button>
+                  本地暂无生效财报，现金流质量因子（ocf_to_eps）将以中性分参与选股，建议在数据中心同步财报。
                 </div>
               )}
-              {(hasMfCoreV2 || hasMfCore) && noReports && strategyId === MF_ALL_A_V2 && (
-                <div className="rounded-lg bg-warning-soft p-3 text-xs leading-5 text-warning" role="status">
-                  本地暂无生效财报，全 A 增强版的经营现金流/每股收益（ocf_to_eps）无法参与选股。
-                  <button
-                    type="button"
-                    className="mt-1 block font-semibold underline underline-offset-4"
-                    onClick={() => setStrategyId(hasMfCoreV2 ? MF_CORE_V2 : MF_CORE_V1)}
-                  >
-                    {hasMfCoreV2 ? '切换到全 A 核心三因子 V2' : '切换到核心三因子 V1'}
-                  </button>
-                </div>
-              )}
-              {isMultiFactor20d && <p className="text-xs leading-5 text-muted">
-                {isMacroV2
-                  ? `全 A 股宏观自适应策略（牛市全沪深 / 防御期主板，Top 10 / 40 缓冲带）。定期调仓间隔为 ${numbers.rebalance_period_days || '20'} 个交易日，默认不因状态切换强制换仓，可在下方修改。`
-                  : `全天候多因子策略（主板，Top 10 / 40 缓冲带）。定期调仓间隔为 ${numbers.rebalance_period_days || '20'} 个交易日，可在下方修改。`}
+              {isMfFocus && <p className="text-xs leading-5 text-muted">
+                {`中长线宏观自适应核心（牛市全沪深 / 防御期主板，≤5 支，单行业 ≤1 支）。定期调仓间隔为 ${numbers.rebalance_period_days || '20'} 个交易日，默认不因状态切换强制换仓，可在下方修改。`}
               </p>}
               <div className="grid grid-cols-2 gap-3">
                 <label className="field-label">开始日期<input className="field-input" type="date" value={start} min={system.data?.market_date_bounds?.start ?? undefined} max={system.data?.market_date_bounds?.end ?? undefined} onChange={(event) => setStart(event.target.value)} /></label>
@@ -819,10 +797,8 @@ export function BacktestLabPage({
                 <select className="field-input" value={groups} onChange={(event) => setGroups(Number(event.target.value) as 5 | 10)}><option value={5}>5 组</option><option value={10}>10 组</option></select>
               </label>
               <button className="flex w-full items-center justify-between rounded-lg border border-line px-3 py-2.5 text-left text-xs font-semibold text-ink transition-colors hover:bg-surface" type="button" aria-expanded={settingsOpen} onClick={() => setSettingsOpen((value) => !value)}><span className="flex items-center gap-2"><Settings2 size={15} className="text-muted" />组合成本与约束</span><ChevronDown size={15} className={`text-muted transition-transform ${settingsOpen ? 'rotate-180' : ''}`} /></button>
-              {isShortTerm1d && <p className="text-xs leading-5 text-muted">
-                {strategyId === ST_20CM_V1
-                  ? `20cm 主线高弹性超短线策略（免财报，≤3 只持仓，牛市聚焦创业板/科创板且成交额占比前 50% 主线行业，震荡/反抽切回全 A 防守 + MA120 护盘 + 动态排名缓冲退出）。默认每日盘后检查槽位（${numbers.rebalance_period_days || '1'} 日），可在下方修改。`
-                  : `超短线集中自适应策略（免财报，≤3 只持仓，牛市 3 只满仓 / 震荡 2 只满仓 / 熊市脉冲 1 只半仓，全 A 等权双均线 + MA120 牛市护盘 + 动态排名缓冲退出）。默认每日盘后检查槽位（${numbers.rebalance_period_days || '1'} 日），可在下方修改。`}
+              {isStFocus && <p className="text-xs leading-5 text-muted">
+                {`短线宏观自适应聚焦（牛市 ≤3 支全 A / 防御期 ≤2 支主板半仓，单行业 ≤1 支）。默认调仓间隔为 ${numbers.rebalance_period_days || '5'} 个交易日，可在下方修改。`}
               </p>}
               {settingsOpen && <SettingsFields interval={defaultInterval} numbers={numbers} booleans={booleans} setNumber={(key, value) => setNumbers((current) => ({ ...current, [key]: value }))} setBoolean={(key, value) => setBooleans((current) => ({ ...current, [key]: value }))} />}
               {formError && <ErrorBanner error={formError} onDismiss={() => setFormError(null)} />}

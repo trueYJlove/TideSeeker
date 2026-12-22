@@ -94,6 +94,12 @@ def _screen(
         "active_sub_strategy": decision.active_sub_strategy if decision else None,
         "universe_size": result.ranking.height,
         "candidates": candidates,
+        "target_exposure": decision.target_exposure if decision else None,
+        "target_positions": decision.sub_strategy.top_k if decision else None,
+        "max_position_weight": (
+            decision.sub_strategy.max_position_weight if decision else None
+        ),
+        "market_vol_20d": decision.market_vol_20d if decision else None,
     }
 
 

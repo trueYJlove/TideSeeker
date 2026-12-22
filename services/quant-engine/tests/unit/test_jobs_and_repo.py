@@ -47,7 +47,7 @@ def test_v0_and_v1_migrations_backfill_idempotently(workspace: Path) -> None:
                 "hash",
                 json.dumps(
                     {
-                        "strategy": "a_share_mf_core_v1",
+                        "strategy": "a_share_mf_focus_v3",
                         "start_date": "2025-01-01",
                         "end_date": "2025-03-01",
                     }
@@ -61,7 +61,7 @@ def test_v0_and_v1_migrations_backfill_idempotently(workspace: Path) -> None:
         assert db.execute("PRAGMA user_version").fetchone() == (8,)
         assert db.execute(
             "SELECT strategy_id, start_date, end_date, created_at FROM backtest_runs"
-        ).fetchone() == ("a_share_mf_core_v1", "2025-01-01", "2025-03-01", None)
+        ).fetchone() == ("a_share_mf_focus_v3", "2025-01-01", "2025-03-01", None)
 
 
 def test_v3_migration_preserves_annotated_members(workspace: Path) -> None:

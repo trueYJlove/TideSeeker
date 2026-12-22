@@ -21,7 +21,7 @@ from quant_engine.strategy.schema import (
 )
 
 _ROOT = Path(__file__).resolve().parents[4]
-_TEMPLATE = _ROOT / "strategies/builtin/a_share_mf_quality_v1.yaml"
+_TEMPLATE = _ROOT / "strategies/builtin/a_share_mf_focus_v3.yaml"
 _DAY = date(2024, 1, 2)
 
 
@@ -315,13 +315,17 @@ def test_builtin_strategy_routes_all_states_and_applies_manual_override() -> Non
     router = StrategyRouter(template, registry)
     routes = [router.route(state) for state in MarketRegime]
     assert [route.active_sub_strategy for route in routes if route is not None] == [
-        "quality_all_weather"
-    ] * 5
+        "bull_all_a",
+        "bull_all_a",
+        "defensive_main",
+        "defensive_main",
+        "defensive_main",
+    ]
     change = router.route(MarketRegime.BULL_LARGE, MarketRegime.BEAR_RISK_OFF)
     assert change is not None
     assert change.auto_regime == MarketRegime.BULL_LARGE
-    assert change.is_manual_override and change.sub_strategy.top_k == 10
-    assert change.sub_strategy.sell_rank_buffer == 40
+    assert change.is_manual_override and change.sub_strategy.top_k == 5
+    assert change.sub_strategy.sell_rank_buffer == 25
     assert router.route(None) is None
 
 
@@ -357,6 +361,19 @@ def test_workspace_screen_reads_confirmed_regime_and_returns_daily_attribution(
         pl.lit(None, dtype=pl.Float64).alias("gross_margin"),
     ).select(fin_schema.names())
     store.write("financial_pit", fin_both)
+    store.write(
+        "valuation_daily",
+        bars.select("ts_code", "trade_date")
+        .with_columns(
+            pl.lit(15.0, dtype=pl.Float64).alias("pe_ttm"),
+            *(
+                pl.lit(None, dtype=dtype).alias(name)
+                for name, dtype in store.schema("valuation_daily").items()
+                if name not in ("ts_code", "trade_date", "pe_ttm")
+            ),
+        )
+        .select(store.schema("valuation_daily").names()),
+    )
     stock_schema = store.schema("stock_basic")
     store.write(
         "stock_basic",
@@ -365,12 +382,13 @@ def test_workspace_screen_reads_confirmed_regime_and_returns_daily_attribution(
                 "ts_code": ["000001.SZ", "000002.SZ"],
                 "exchange": ["SZ", "SZ"],
                 "board": ["MAIN", "MAIN"],
+                "list_date": [date(2020, 1, 2), date(2020, 1, 2)],
             }
         )
         .with_columns(
             pl.lit(None, dtype=dtype).alias(name)
             for name, dtype in stock_schema.items()
-            if name not in ("ts_code", "exchange", "board")
+            if name not in ("ts_code", "exchange", "board", "list_date")
         )
         .select(stock_schema.names()),
     )
@@ -390,7 +408,7 @@ def test_workspace_screen_reads_confirmed_regime_and_returns_daily_attribution(
     result = router.screen_day(store, day)
     assert (
         result.route is not None
-        and result.route.active_sub_strategy == "quality_all_weather"
+        and result.route.active_sub_strategy == "defensive_main"
     )
     assert result.ranking["ts_code"].to_list() == ["000001.SZ", "000002.SZ"]
     assert result.candidates["total_score"].to_list() == [50.0, 50.0]
@@ -631,5 +649,43 @@ def test_industry_amt_share_pct_is_strictly_causal() -> None:
         ),
         truncated.sort(["industry_l1", "trade_date"]),
     )
+
+
+def test_ocf_to_eps_masks_non_positive_net_profit() -> None:
+    registry = FactorRegistry()
+    market = _market(5, "000001.SZ")
+    fin = _financial().with_columns(pl.lit(-10.0).alias("net_profit_cum"))
+    out = registry.compute(market, ["ocf_to_eps"], financial=fin)
+    assert out["raw_ocf_to_eps"].null_count() == out.height
+
+
+def test_industry_amt_share_pct_normalizes_headcount_bias() -> None:
+    days = [_DAY + timedelta(days=i) for i in range(6)]
+    codes = [f"0000{i:02d}.SZ" for i in range(11)]
+    # 10 stocks in big industry (each 100 amt -> total 1000, avg 100)
+    # 1 stock in small hot industry (300 amt -> total 300, avg 300)
+    stocks = pl.DataFrame(
+        {
+            "ts_code": codes,
+            "industry_l1": ["大行业"] * 10 + ["小主线"],
+        }
+    )
+    rows = [
+        {
+            "ts_code": code,
+            "trade_date": d,
+            "amount": 100.0 if i < 10 else 300.0,
+            "is_suspended": False,
+            "is_st": False,
+        }
+        for d in days
+        for i, code in enumerate(codes)
+    ]
+    out = factor_registry.compute_industry_amt_share_pct(pl.DataFrame(rows), stocks)
+    day5 = out.filter(pl.col("trade_date") == days[5]).sort(
+        "industry_amt_share_pct", descending=True
+    )
+    assert day5["industry_l1"][0] == "小主线"
+    assert day5["industry_amt_share_pct"][0] == pytest.approx(1.0)
 
 

@@ -1130,6 +1130,41 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** ExposureOverlay */
+        ExposureOverlay: {
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "vol_prop" | "vol_slot";
+            /** Target Vol */
+            target_vol: number;
+            /**
+             * Min Exposure
+             * @default 0.2
+             */
+            min_exposure: number;
+            /**
+             * Defensive Cap
+             * @default 1
+             */
+            defensive_cap: number;
+            /**
+             * Deadband
+             * @default 0.15
+             */
+            deadband: number;
+            /**
+             * Min Slots
+             * @default 1
+             */
+            min_slots: number;
+            /**
+             * Reentry Cooldown Days
+             * @default 10
+             */
+            reentry_cooldown_days: number;
+        };
         /** FactorAttribution */
         FactorAttribution: {
             /** Raw */
@@ -1565,7 +1600,7 @@ export interface components {
         ScreeningRunRequest: {
             /**
              * Strategy Id
-             * @default a_share_mf_core_v1
+             * @default a_share_mf_focus_v3
              */
             strategy_id: string;
             /** Trade Date */
@@ -1601,6 +1636,14 @@ export interface components {
             universe_size: number;
             /** Candidates */
             candidates: components["schemas"]["FlatScreeningCandidate"][];
+            /** Target Exposure */
+            target_exposure?: number | null;
+            /** Target Positions */
+            target_positions?: number | null;
+            /** Max Position Weight */
+            max_position_weight?: number | null;
+            /** Market Vol 20D */
+            market_vol_20d?: number | null;
         } & {
             [key: string]: unknown;
         };
@@ -1910,6 +1953,8 @@ export interface components {
             sell_rank_buffer?: number | null;
             /** Max Position Weight */
             max_position_weight?: number | null;
+            /** Max Industry Positions */
+            max_industry_positions?: number | null;
             /** Exit Mode */
             exit_mode?: ("rank" | "rules") | null;
             /** Max Holding Days */
@@ -1949,6 +1994,7 @@ export interface components {
             sentiment_routes?: {
                 [key: string]: string;
             } | null;
+            exposure_overlay?: components["schemas"]["ExposureOverlay"] | null;
         };
         /** StrategyConfigInput */
         StrategyConfigInput: {
@@ -1974,6 +2020,7 @@ export interface components {
             sentiment_routes?: {
                 [key: string]: string;
             } | null;
+            exposure_overlay?: components["schemas"]["StrategyExposureOverlayInput"] | null;
         };
         /** StrategyCreateRequest */
         StrategyCreateRequest: {
@@ -1996,6 +2043,41 @@ export interface components {
             /** Available Factors */
             available_factors: components["schemas"]["AvailableFactor"][];
             universe_filter_schema: components["schemas"]["UniverseFilterSchema"];
+        };
+        /** StrategyExposureOverlayInput */
+        StrategyExposureOverlayInput: {
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "vol_prop" | "vol_slot";
+            /** Target Vol */
+            target_vol: number;
+            /**
+             * Min Exposure
+             * @default 0.2
+             */
+            min_exposure: number;
+            /**
+             * Defensive Cap
+             * @default 1
+             */
+            defensive_cap: number;
+            /**
+             * Deadband
+             * @default 0.15
+             */
+            deadband: number;
+            /**
+             * Min Slots
+             * @default 1
+             */
+            min_slots: number;
+            /**
+             * Reentry Cooldown Days
+             * @default 10
+             */
+            reentry_cooldown_days: number;
         };
         /** StrategyFactorInput */
         StrategyFactorInput: {
@@ -2090,6 +2172,8 @@ export interface components {
             sell_rank_buffer?: number | null;
             /** Max Position Weight */
             max_position_weight?: number | null;
+            /** Max Industry Positions */
+            max_industry_positions?: number | null;
             /** Exit Mode */
             exit_mode?: ("rank" | "rules") | null;
             /** Max Holding Days */

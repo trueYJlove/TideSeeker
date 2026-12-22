@@ -6,35 +6,73 @@ from quant_engine.factors.registry import FactorRegistry
 from quant_engine.strategy.schema import load_strategy
 
 _TEMPLATE = (
-    Path(__file__).resolve().parents[4] / "strategies/builtin/a_share_mf_core_v1.yaml"
+    Path(__file__).resolve().parents[4] / "strategies/builtin/a_share_mf_focus_v3.yaml"
 )
+
+_SENTIMENT_SAMPLE = """id: custom_sent_sample
+version: "1"
+universe_filters:
+  - {field: is_suspended, op: eq, value: false}
+  - {field: is_st, op: eq, value: false}
+  - {field: is_one_word_limit_up, op: eq, value: false}
+routes:
+  BULL_LARGE: bull_20cm_theme
+  BULL_SMALL: bull_20cm_theme
+  OSC_LARGE: osc_all_a
+  OSC_SMALL: osc_all_a
+  BEAR_RISK_OFF: cash_defense
+sentiment_routes:
+  ST_BULL_ACTIVE: bull_20cm_theme
+  ST_OSC_ACTIVE: osc_all_a
+  ST_BEAR_REBOUND: osc_all_a
+  ST_CASH_DEFENSE: cash_defense
+sub_strategies:
+  bull_20cm_theme:
+    top_k: 3
+    sell_rank_buffer: 40
+    exit_mode: rank
+    universe_filters:
+      - {field: board, op: in, value: [CHINEXT, STAR]}
+      - {field: industry_amt_share_pct, op: gte, value: 0.5}
+    factors:
+      - {id: implied_circ_mv_20d, direction: asc, weight: 0.5}
+      - {id: ep_ttm, direction: desc, weight: 0.5}
+  osc_all_a:
+    top_k: 2
+    sell_rank_buffer: 40
+    exit_mode: rank
+    factors:
+      - {id: ep_ttm, direction: desc, weight: 1.0}
+  cash_defense:
+    top_k: 0
+"""
 
 
 @pytest.mark.parametrize(
     ("before", "after", "expected"),
     [
-        ('version: "1"', 'version: "1"\nversion: "2"', "Duplicate strategy key"),
+        ('version: "3"', 'version: "3"\nversion: "4"', "Duplicate strategy key"),
         (
-            'version: "1"',
-            'version: "1"\nunused_field: true',
+            'version: "3"',
+            'version: "3"\nunused_field: true',
             "Extra inputs are not permitted",
         ),
-        ("top_k: 10", 'top_k: "10"', "valid integer"),
-        ("weight: 0.3333", "weight: 0.35", "sum to one"),
+        ("top_k: 5", 'top_k: "5"', "valid integer"),
+        ("weight: 0.25", "weight: 0.35", "sum to one"),
         (
-            "BULL_LARGE: core_all_weather",
+            "BULL_LARGE: bull_all_a",
             "BULL_LARGE: missing_branch",
             "unknown sub-strategies",
         ),
         (
-            "BULL_LARGE: core_all_weather",
-            "MY_STATE: core_all_weather",
+            "BULL_LARGE: bull_all_a",
+            "MY_STATE: bull_all_a",
             "exactly the five",
         ),
         ("id: implied_circ_mv_20d", "id: unknown_factor", "Unknown factor"),
         (
-            ", direction: asc, weight: 0.3333",
-            ", weight: 0.3333",
+            "turnover_20d, direction: asc, weight: 0.25",
+            "turnover_20d, weight: 0.25",
             "explicit asc or desc",
         ),
         (
@@ -43,7 +81,7 @@ _TEMPLATE = (
             "requires eq or ne and a boolean",
         ),
         (
-            'version: "1"',
+            'version: "3"',
             'version: !!python/name:builtins.str ""',
             "Invalid strategy YAML",
         ),
@@ -63,12 +101,14 @@ def test_invalid_yaml_is_rejected_before_routing(
         load_strategy(path, FactorRegistry())
 
 
-def test_v2_macro_builtin_strategies_load_and_validate() -> None:
+def test_only_two_flagship_builtins_exist_and_validate() -> None:
     builtin_dir = Path(__file__).resolve().parents[4] / "strategies/builtin"
+    yaml_ids = sorted(p.stem for p in builtin_dir.glob("*.yaml"))
+    assert yaml_ids == ["a_share_mf_focus_v3", "a_share_st_focus_v2"]
     registry = FactorRegistry()
-    core_v2 = load_strategy(builtin_dir / "a_share_mf_core_v2.yaml", registry)
-    all_a_v2 = load_strategy(builtin_dir / "a_share_mf_all_a_v2.yaml", registry)
-    for config in (core_v2, all_a_v2):
+    mf = load_strategy(builtin_dir / "a_share_mf_focus_v3.yaml", registry)
+    st = load_strategy(builtin_dir / "a_share_st_focus_v2.yaml", registry)
+    for config in (mf, st):
         assert config.uses_macro_routes()
         assert config.macro_routes == {
             "MACRO_BULL": "bull_all_a",
@@ -78,17 +118,42 @@ def test_v2_macro_builtin_strategies_load_and_validate() -> None:
         def_fields = {r.field for r in config.branch_filters("defensive_main")}
         assert "board" not in bull_fields
         assert "board" in def_fields
-    assert [f.id for f in all_a_v2.sub_strategies["bull_all_a"].factors] == [
+        assert {
+            "is_one_word_limit_up",
+            "close",
+            "list_days",
+            "med_amount_20d",
+            "pe_ttm",
+        }.issubset(bull_fields)
+    assert [f.id for f in mf.sub_strategies["bull_all_a"].factors] == [
         "implied_circ_mv_20d",
         "turnover_20d",
         "ep_ttm",
         "ocf_to_eps",
     ]
+    assert [f.id for f in mf.sub_strategies["defensive_main"].factors] == [
+        "vol_20d",
+        "turnover_20d",
+        "ep_ttm",
+        "ocf_to_eps",
+    ]
+    assert mf.sub_strategies["bull_all_a"].top_k == 5
+    assert mf.exposure_overlay is not None
+    assert mf.exposure_overlay.mode == "vol_prop"
+    assert mf.exposure_overlay.target_vol == 0.22
+    assert mf.exposure_overlay.defensive_cap == 0.70
+    assert st.sub_strategies["bull_all_a"].top_k == 3
+    assert st.sub_strategies["defensive_main"].top_k == 2
+    assert st.sub_strategies["defensive_main"].max_position_weight == 0.28
+    assert st.exposure_overlay is not None
+    assert st.exposure_overlay.mode == "vol_slot"
+    assert st.exposure_overlay.target_vol == 0.22
+    assert st.exposure_overlay.min_slots == 1
+    assert st.exposure_overlay.reentry_cooldown_days == 10
 
 
 def test_invalid_macro_routes_are_rejected(tmp_path: Path) -> None:
-    builtin_dir = Path(__file__).resolve().parents[4] / "strategies/builtin"
-    original = (builtin_dir / "a_share_mf_core_v2.yaml").read_text(encoding="utf-8")
+    original = _TEMPLATE.read_text(encoding="utf-8")
     missing = tmp_path / "missing_macro.yaml"
     missing.write_text(
         original.replace("  MACRO_DEFENSIVE: defensive_main\n", ""),
@@ -105,37 +170,24 @@ def test_invalid_macro_routes_are_rejected(tmp_path: Path) -> None:
         load_strategy(unknown, FactorRegistry())
 
 
-def test_short_term_builtin_strategy_loads_and_validates(tmp_path: Path) -> None:
-    builtin_dir = Path(__file__).resolve().parents[4] / "strategies/builtin"
+def test_sentiment_routes_and_rule_exit_validation(tmp_path: Path) -> None:
     registry = FactorRegistry()
-    st = load_strategy(builtin_dir / "a_share_st_momentum_v1.yaml", registry)
+    sample = tmp_path / "sent.yaml"
+    sample.write_text(_SENTIMENT_SAMPLE, encoding="utf-8")
+    st = load_strategy(sample, registry)
     assert st.uses_sentiment_routes()
     assert not st.uses_macro_routes()
-    assert st.sentiment_routes == {
-        "ST_BULL_ACTIVE": "bull_momentum",
-        "ST_OSC_ACTIVE": "osc_pullback",
-        "ST_BEAR_REBOUND": "bear_rebound",
-        "ST_CASH_DEFENSE": "cash_defense",
-    }
-    assert st.sub_strategies["bull_momentum"].top_k == 3
-    assert st.sub_strategies["bull_momentum"].sell_rank_buffer == 400
-    assert st.sub_strategies["bull_momentum"].exit_mode == "rank"
-    assert st.sub_strategies["bull_momentum"].max_holding_days is None
-    assert len(st.sub_strategies["bull_momentum"].factors) == 7
-    factor_ids = {f.id for f in st.sub_strategies["bull_momentum"].factors}
-    assert {"log_price", "turnover_5d"}.issubset(factor_ids)
-    assert st.sub_strategies["osc_pullback"].top_k == 2
-    assert st.sub_strategies["osc_pullback"].max_position_weight == 0.5
-    assert st.sub_strategies["bear_rebound"].top_k == 1
-    assert st.sub_strategies["bear_rebound"].max_position_weight == 0.5
-    assert st.sub_strategies["cash_defense"].top_k == 0
+    bull = st.sub_strategies["bull_20cm_theme"]
+    assert bull.universe_filters is not None
+    assert {"board", "industry_amt_share_pct"}.issubset(
+        {rule.field for rule in bull.universe_filters}
+    )
 
-    original = (builtin_dir / "a_share_st_momentum_v1.yaml").read_text(encoding="utf-8")
     # Mutually exclusive macro_routes + sentiment_routes
     both = tmp_path / "both.yaml"
     both.write_text(
-        original
-        + "\nmacro_routes:\n  MACRO_BULL: bull_momentum\n"
+        _SENTIMENT_SAMPLE
+        + "\nmacro_routes:\n  MACRO_BULL: bull_20cm_theme\n"
         + "  MACRO_DEFENSIVE: cash_defense\n",
         encoding="utf-8",
     )
@@ -145,7 +197,8 @@ def test_short_term_builtin_strategy_loads_and_validates(tmp_path: Path) -> None
     # Missing sentiment route key
     missing = tmp_path / "missing_st.yaml"
     missing.write_text(
-        original.replace("  ST_CASH_DEFENSE: cash_defense\n", ""), encoding="utf-8"
+        _SENTIMENT_SAMPLE.replace("  ST_CASH_DEFENSE: cash_defense\n", ""),
+        encoding="utf-8",
     )
     with pytest.raises(ValueError, match="sentiment_routes must cover"):
         load_strategy(missing, registry)
@@ -153,7 +206,7 @@ def test_short_term_builtin_strategy_loads_and_validates(tmp_path: Path) -> None
     # Half-set trailing stop
     half_trail = tmp_path / "half_trail.yaml"
     half_trail.write_text(
-        original.replace(
+        _SENTIMENT_SAMPLE.replace(
             "    exit_mode: rank\n",
             "    exit_mode: rank\n    trailing_stop_activate_pct: 0.10\n",
             1,
@@ -166,7 +219,7 @@ def test_short_term_builtin_strategy_loads_and_validates(tmp_path: Path) -> None
     # sell_rank_buffer combined with exit_mode='rules'
     mixed = tmp_path / "mixed.yaml"
     mixed.write_text(
-        original.replace("    exit_mode: rank\n", "    exit_mode: rules\n", 1),
+        _SENTIMENT_SAMPLE.replace("    exit_mode: rank\n", "    exit_mode: rules\n", 1),
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="sell_rank_buffer cannot be combined"):
@@ -175,7 +228,7 @@ def test_short_term_builtin_strategy_loads_and_validates(tmp_path: Path) -> None
     # Risk controls on cash-only branch
     cash_risk = tmp_path / "cash_risk.yaml"
     cash_risk.write_text(
-        original.replace(
+        _SENTIMENT_SAMPLE.replace(
             "  cash_defense:\n    top_k: 0",
             "  cash_defense:\n    top_k: 0\n    max_holding_days: 5",
         ),
@@ -185,19 +238,25 @@ def test_short_term_builtin_strategy_loads_and_validates(tmp_path: Path) -> None
         load_strategy(cash_risk, registry)
 
 
-def test_st_20cm_main_theme_builtin_strategy_loads_and_validates() -> None:
+def test_max_industry_positions_validation(tmp_path: Path) -> None:
     builtin_dir = Path(__file__).resolve().parents[4] / "strategies/builtin"
     registry = FactorRegistry()
-    st = load_strategy(builtin_dir / "a_share_st_20cm_v1.yaml", registry)
-    assert st.uses_sentiment_routes()
-    bull = st.sub_strategies["bull_20cm_theme"]
-    assert bull.top_k == 3
-    assert bull.sell_rank_buffer == 400
-    assert bull.exit_mode == "rank"
-    assert len(bull.factors) == 6
-    assert bull.universe_filters is not None
-    filter_fields = {rule.field for rule in bull.universe_filters}
-    assert {"board", "industry_amt_share_pct"}.issubset(filter_fields)
-    assert len(st.sub_strategies["osc_all_a"].factors) == 7
-    assert st.sub_strategies["cash_defense"].top_k == 0
-
+    raw = (builtin_dir / "a_share_st_focus_v2.yaml").read_text(encoding="utf-8")
+    bad_cash = tmp_path / "bad_cash.yaml"
+    bad_cash.write_text(
+        raw.replace(
+            "  defensive_main:\n    top_k: 2",
+            "  cash_only:\n    top_k: 0\n    max_industry_positions: 1\n"
+            "  defensive_main:\n    top_k: 2",
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="cash-only sub-strategy"):
+        load_strategy(bad_cash, registry)
+    bad_ind = tmp_path / "bad_ind.yaml"
+    bad_ind.write_text(
+        raw.replace("max_industry_positions: 1", "max_industry_positions: 0", 1),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="greater than or equal to 1"):
+        load_strategy(bad_ind, registry)

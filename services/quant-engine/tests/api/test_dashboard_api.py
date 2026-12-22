@@ -220,7 +220,7 @@ def test_dashboard_s1_endpoints_and_strict_errors(
         no_regime = client.post(
             "/api/v1/screening/run",
             headers=headers,
-            json={"strategy_id": "a_share_mf_core_v1", "trade_date": "2025-06-05"},
+            json={"strategy_id": "a_share_mf_focus_v3", "trade_date": "2025-06-05"},
         )
         assert no_regime.status_code == 200
         assert no_regime.json()["status"] == "no_regime"
@@ -480,15 +480,16 @@ def test_short_term_strategy_api_and_sentiment_envelope(workspace: Path) -> None
         assert "suggested_total_exposure" in sentiment
 
         detail_res = client.get(
-            "/api/v1/strategies/a_share_st_momentum_v1", headers=headers
+            "/api/v1/strategies/a_share_st_focus_v2", headers=headers
         )
         assert detail_res.status_code == 200
         detail = detail_res.json()
         parsed = detail["parsed_config"]
-        assert parsed["sentiment_routes"]["ST_BULL_ACTIVE"] == "bull_momentum"
-        assert parsed["sub_strategies"]["bull_momentum"]["exit_mode"] == "rank"
-        assert parsed["sub_strategies"]["bull_momentum"]["sell_rank_buffer"] == 400
-        assert parsed["sub_strategies"]["bull_momentum"]["max_holding_days"] is None
+        assert parsed["macro_routes"]["MACRO_BULL"] == "bull_all_a"
+        assert parsed["sub_strategies"]["bull_all_a"]["top_k"] == 3
+        assert parsed["sub_strategies"]["bull_all_a"]["sell_rank_buffer"] == 40
+        assert parsed["sub_strategies"]["defensive_main"]["top_k"] == 2
+        assert parsed["sub_strategies"]["defensive_main"]["max_position_weight"] == 0.28
         factor_map = {
             item["id"]: item["display_name"] for item in detail["available_factors"]
         }
@@ -506,30 +507,22 @@ def test_short_term_strategy_api_and_sentiment_envelope(workspace: Path) -> None
         assert "is_one_word_limit_up" in schema["boolean_fields"]
         assert "med_amount_20d" in schema["numeric_fields"]
         assert "industry_amt_share_pct" in schema["numeric_fields"]
+        assert "list_days" in schema["numeric_fields"]
+        assert "pe_ttm" in schema["numeric_fields"]
 
-        st20_res = client.get(
-            "/api/v1/strategies/a_share_st_20cm_v1", headers=headers
+        mf_res = client.get(
+            "/api/v1/strategies/a_share_mf_focus_v3", headers=headers
         )
-        assert st20_res.status_code == 200
-        st20_parsed = st20_res.json()["parsed_config"]
-        assert st20_parsed["sentiment_routes"]["ST_BULL_ACTIVE"] == "bull_20cm_theme"
-
-        st20_screen = client.post(
-            "/api/v1/screening/run",
-            headers=headers,
-            json={
-                "strategy_id": "a_share_st_20cm_v1",
-                "trade_date": days[-1].isoformat(),
-            },
-        )
-        assert st20_screen.status_code == 200
-        assert st20_screen.json()["status"] in ("ok", "cash_only")
+        assert mf_res.status_code == 200
+        mf_parsed = mf_res.json()["parsed_config"]
+        assert mf_parsed["macro_routes"]["MACRO_BULL"] == "bull_all_a"
+        assert mf_parsed["sub_strategies"]["bull_all_a"]["top_k"] == 5
 
         auto_res = client.post(
             "/api/v1/screening/run",
             headers=headers,
             json={
-                "strategy_id": "a_share_st_momentum_v1",
+                "strategy_id": "a_share_st_focus_v2",
                 "trade_date": days[-1].isoformat(),
             },
         )
@@ -540,7 +533,7 @@ def test_short_term_strategy_api_and_sentiment_envelope(workspace: Path) -> None
             "/api/v1/screening/run",
             headers=headers,
             json={
-                "strategy_id": "a_share_st_momentum_v1",
+                "strategy_id": "a_share_st_focus_v2",
                 "trade_date": days[-1].isoformat(),
                 "manual_override": "BULL_SMALL",
             },

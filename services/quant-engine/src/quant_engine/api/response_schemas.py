@@ -198,6 +198,10 @@ class ScreeningRunResponse(ResponseModel):
     active_sub_strategy: str | None
     universe_size: int
     candidates: list[FlatScreeningCandidate]
+    target_exposure: float | None = None
+    target_positions: int | None = None
+    max_position_weight: float | None = None
+    market_vol_20d: float | None = None
 
 
 class ScreeningSnapshotSummary(ResponseModel):

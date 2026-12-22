@@ -81,35 +81,35 @@ def _uniform_panel(
 
 
 def test_short_term_ew_trend_states_and_systemic_crash_veto() -> None:
-    # 0..59: steady uptrend -> ew_nav > ew_ma60 on day 59 => ST_BULL_ACTIVE
-    # 60..89: prolonged decline -> ew_nav < ma20 & ma60 => ST_CASH_DEFENSE
-    # 90..92: rebound -> ew_nav > ew_ma20 and <= ew_ma60 => ST_OSC_ACTIVE
-    # 93: mild 6% panic drop (below 12% threshold) -> NOT panic veto!
-    # 94: systemic crash 15% drop (>= 12%) -> panic veto => ST_CASH_DEFENSE
-    days = _dates(95)
-    rets = [0.002] * 60 + [-0.010] * 20 + [-0.002] * 10 + [0.025] * 3 + [0.0, 0.0]
+    # 0..60: uptrend -> ew_nav > ew_ma60 on days 59..60 => ST_BULL_ACTIVE at 60
+    # 61..90: prolonged decline -> ew_nav < ma20 & ma60 => ST_CASH_DEFENSE
+    # 91..93: rebound -> ew_nav > ew_ma20 => ST_OSC_ACTIVE after 2 days
+    # 94: mild 6% panic drop (below 12% threshold) -> NOT panic veto!
+    # 95: systemic crash 15% drop (>= 12%) -> panic veto => ST_CASH_DEFENSE immediately
+    days = _dates(96)
+    rets = [0.002] * 61 + [-0.010] * 20 + [-0.002] * 10 + [0.025] * 3 + [0.0, 0.0]
     bars = _uniform_panel(
         days,
         rets,
         num_stocks=100,
-        panic_on_day={93: 6, 94: 15},
+        panic_on_day={94: 6, 95: 15},
     )
     regimes = pl.DataFrame(
         {
             "trade_date": days,
-            "confirmed_regime": ["OSC_LARGE"] * 95,
-            "is_circuit_breaker": [False] * 95,
+            "confirmed_regime": ["OSC_LARGE"] * 96,
+            "is_circuit_breaker": [False] * 96,
         }
     )
     out = compute_short_term_sentiment(
         bars, regimes, pl.DataFrame({"trade_date": days})
     )
-    assert out["short_term_state"][59] == ShortTermState.ST_BULL_ACTIVE.value
-    assert out["short_term_state"][89] == ShortTermState.ST_CASH_DEFENSE.value
-    assert out["short_term_state"][92] == ShortTermState.ST_OSC_ACTIVE.value
-    assert out["is_panic_veto"][93] is False
-    assert out["is_panic_veto"][94] is True
-    assert out["short_term_state"][94] == ShortTermState.ST_CASH_DEFENSE.value
+    assert out["short_term_state"][60] == ShortTermState.ST_BULL_ACTIVE.value
+    assert out["short_term_state"][90] == ShortTermState.ST_CASH_DEFENSE.value
+    assert out["short_term_state"][93] == ShortTermState.ST_OSC_ACTIVE.value
+    assert out["is_panic_veto"][94] is False
+    assert out["is_panic_veto"][95] is True
+    assert out["short_term_state"][95] == ShortTermState.ST_CASH_DEFENSE.value
 
 
 def test_bear_ice_point_and_hot_money_pulse_unlock_rebound() -> None:
@@ -182,7 +182,7 @@ def test_ma120_guard_prevents_bull_pullback_liquidation() -> None:
     # 120..125: quick sharp pullback -> below ma20 & ma60, STILL above ma120
     #   => ST_OSC_ACTIVE (protected from bull-dip whipsaw liquidation!)
     # 126..155: prolonged bear drop -> below ma20, ma60, AND ma120
-    #   => ST_CASH_DEFENSE immediately (0-day bear exit)
+    #   => ST_CASH_DEFENSE
     days = _dates(156)
     rets = [0.004] * 120 + [-0.025] * 6 + [-0.015] * 30
     bars = _uniform_panel(days, rets, num_stocks=50)
@@ -199,6 +199,58 @@ def test_ma120_guard_prevents_bull_pullback_liquidation() -> None:
     assert out["short_term_state"][119] == ShortTermState.ST_BULL_ACTIVE.value
     assert out["short_term_state"][125] == ShortTermState.ST_OSC_ACTIVE.value
     assert out["short_term_state"][155] == ShortTermState.ST_CASH_DEFENSE.value
+
+
+def test_hysteresis_rebound_hold_panic_cooldown_and_bull_breaker_dampening() -> None:
+    # Days 0..61: uptrend so bull confirmed; day 62: mild V0.1 breaker during bull trend
+    # must NOT liquidate to cash.
+    days_bull = _dates(65)
+    bars_bull = _uniform_panel(days_bull, [0.003] * 65, num_stocks=50)
+    regimes_bull = pl.DataFrame(
+        {
+            "trade_date": days_bull,
+            "confirmed_regime": ["OSC_LARGE"] * 65,
+            "is_circuit_breaker": [i == 62 for i in range(65)],
+        }
+    )
+    out_bull = compute_short_term_sentiment(
+        bars_bull, regimes_bull, pl.DataFrame({"trade_date": days_bull})
+    )
+    assert out_bull["short_term_state"][61] == ShortTermState.ST_BULL_ACTIVE.value
+    assert out_bull["is_panic_veto"][62] is False
+    assert out_bull["short_term_state"][62] == ShortTermState.ST_BULL_ACTIVE.value
+
+    # Bear rebound hold (3 sessions) prevents 1-day churn back to cash,
+    # and systemic crash imposes a 2-session cooldown before re-entry.
+    days = _dates(75)
+    bars = _uniform_panel(
+        days,
+        [-0.005] * 65 + [0.0] * 10,
+        num_stocks=100,
+        lu_on_day={66: 3, 72: 3},
+        up_on_day={65: 20, 66: 75, 67: 20, 68: 20, 69: 20, 72: 75},
+        panic_on_day={70: 15},
+    )
+    regimes = pl.DataFrame(
+        {
+            "trade_date": days,
+            "confirmed_regime": ["BEAR_RISK_OFF"] * 75,
+            "is_circuit_breaker": [False] * 75,
+        }
+    )
+    out = compute_short_term_sentiment(
+        bars, regimes, pl.DataFrame({"trade_date": days})
+    )
+    assert out["short_term_state"][65] == ShortTermState.ST_CASH_DEFENSE.value
+    # Day 66 pulse enters ST_BEAR_REBOUND, holds 67-68 (3 sessions), exits 69
+    assert out["short_term_state"][66] == ShortTermState.ST_BEAR_REBOUND.value
+    assert out["short_term_state"][67] == ShortTermState.ST_BEAR_REBOUND.value
+    assert out["short_term_state"][68] == ShortTermState.ST_BEAR_REBOUND.value
+    assert out["short_term_state"][69] == ShortTermState.ST_CASH_DEFENSE.value
+    # Day 70 systemic crash sets 2-day cooldown (71, 72 stay cash even on pulse)
+    assert out["short_term_state"][70] == ShortTermState.ST_CASH_DEFENSE.value
+    assert out["short_term_state"][71] == ShortTermState.ST_CASH_DEFENSE.value
+    assert out["short_term_state"][72] == ShortTermState.ST_CASH_DEFENSE.value
 
 
 def test_position_guidance_mapping() -> None:

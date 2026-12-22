@@ -30,6 +30,8 @@ _NUMBER_FIELDS = {
     "circ_mv",
     "med_amount_20d",
     "industry_amt_share_pct",
+    "list_days",
+    "pe_ttm",
 }
 _COMPARISONS = {"eq", "ne", "gt", "gte", "lt", "lte"}
 _WEIGHT_TOLERANCE = 1e-6
@@ -112,6 +114,7 @@ class SubStrategy(_StrictModel):
     max_position_weight: float | None = Field(
         default=None, gt=0, le=1, allow_inf_nan=False
     )
+    max_industry_positions: int | None = Field(default=None, ge=1)
     exit_mode: Literal["rank", "rules"] | None = None
     max_holding_days: int | None = Field(default=None, ge=1, le=252)
     stop_loss_pct: float | None = Field(
@@ -134,6 +137,7 @@ class SubStrategy(_StrictModel):
                 for value in (
                     self.sell_rank_buffer,
                     self.max_position_weight,
+                    self.max_industry_positions,
                     self.exit_mode,
                     self.max_holding_days,
                     self.stop_loss_pct,
@@ -191,6 +195,24 @@ def resolve_direction(factor: FactorWeight, registry: FactorRegistry) -> Directi
     return direction
 
 
+class ExposureOverlay(_StrictModel):
+    mode: Literal["vol_prop", "vol_slot"]
+    target_vol: float = Field(gt=0.05, le=1.0, allow_inf_nan=False)
+    min_exposure: float = Field(default=0.20, ge=0.0, le=1.0, allow_inf_nan=False)
+    defensive_cap: float = Field(default=1.0, gt=0.0, le=1.0, allow_inf_nan=False)
+    deadband: float = Field(default=0.15, ge=0.0, le=0.5, allow_inf_nan=False)
+    min_slots: int = Field(default=1, ge=0)
+    reentry_cooldown_days: int = Field(default=10, ge=0, le=60)
+
+    @model_validator(mode="after")
+    def check_bounds(self) -> Self:
+        if self.min_exposure > self.defensive_cap:
+            raise ValueError(
+                "exposure_overlay.min_exposure must be <= defensive_cap"
+            )
+        return self
+
+
 class StrategyConfig(_StrictModel):
     id: str = Field(pattern=FACTOR_ID_PATTERN)
     version: str = Field(min_length=1)
@@ -199,6 +221,7 @@ class StrategyConfig(_StrictModel):
     routes: dict[str, str]
     macro_routes: dict[str, str] | None = None
     sentiment_routes: dict[str, str] | None = None
+    exposure_overlay: ExposureOverlay | None = None
 
     @model_validator(mode="after")
     def check_routes(self) -> Self:
@@ -239,6 +262,15 @@ class StrategyConfig(_StrictModel):
                 raise ValueError(
                     f"sentiment_routes reference unknown sub-strategies: "
                     f"{sorted(unknown_sentiment)}"
+                )
+        if self.exposure_overlay is not None:
+            max_top_k = max(
+                (branch.top_k for branch in self.sub_strategies.values()),
+                default=0,
+            )
+            if self.exposure_overlay.min_slots > max_top_k:
+                raise ValueError(
+                    "exposure_overlay.min_slots must be <= max sub-strategy top_k"
                 )
         return self
 

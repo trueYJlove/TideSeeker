@@ -109,7 +109,7 @@ class DataSyncRequest(_StrictModel):
 
 
 class ScreeningRunRequest(_StrictModel):
-    strategy_id: str = Field(default="a_share_mf_core_v1", pattern=FACTOR_ID_PATTERN)
+    strategy_id: str = Field(default="a_share_mf_focus_v3", pattern=FACTOR_ID_PATTERN)
     trade_date: date | None = None
     manual_override: (
         Literal["BULL_LARGE", "BULL_SMALL", "OSC_LARGE", "OSC_SMALL", "BEAR_RISK_OFF"]
@@ -206,6 +206,7 @@ class StrategyBranchInput(_StrategyInputModel):
     top_k: int
     sell_rank_buffer: int | None = None
     max_position_weight: float | None = None
+    max_industry_positions: int | None = None
     exit_mode: Literal["rank", "rules"] | None = None
     max_holding_days: int | None = None
     stop_loss_pct: float | None = None
@@ -213,6 +214,16 @@ class StrategyBranchInput(_StrategyInputModel):
     trailing_stop_drawdown_pct: float | None = None
     universe_filters: list[StrategyUniverseFilterInput] | None = None
     factors: list[StrategyFactorInput] = Field(default_factory=list)
+
+
+class StrategyExposureOverlayInput(_StrategyInputModel):
+    mode: Literal["vol_prop", "vol_slot"]
+    target_vol: float
+    min_exposure: float = 0.20
+    defensive_cap: float = 1.0
+    deadband: float = 0.15
+    min_slots: int = 1
+    reentry_cooldown_days: int = 10
 
 
 class StrategyConfigInput(_StrategyInputModel):
@@ -223,6 +234,7 @@ class StrategyConfigInput(_StrategyInputModel):
     routes: dict[str, str]
     macro_routes: dict[str, str] | None = None
     sentiment_routes: dict[str, str] | None = None
+    exposure_overlay: StrategyExposureOverlayInput | None = None
 
 
 class StrategyValidateRequest(_StrictModel):

@@ -23,7 +23,7 @@ from quant_engine.local_api import create_app
 
 def _strategy_yaml(strategy_id: str) -> str:
     root = Path(__file__).resolve().parents[4]
-    source = root / "strategies" / "builtin" / "a_share_mf_core_v1.yaml"
+    source = root / "strategies" / "builtin" / "a_share_mf_focus_v3.yaml"
     document = yaml.safe_load(source.read_text(encoding="utf-8"))
     document["id"] = strategy_id
     return yaml.safe_dump(document, allow_unicode=True, sort_keys=False)
@@ -58,6 +58,7 @@ def test_same_snapshot_rerun_separates_notes_from_members_and_benchmark(
         "daily_bars", pl.DataFrame(rows, schema=store.schema("daily_bars")), year=2025
     )
     strategy = yaml.safe_load(_strategy_yaml("top_one"))
+    strategy.pop("macro_routes", None)
     strategy["routes"] = dict.fromkeys(strategy["routes"], "one")
     strategy["sub_strategies"] = {
         "one": {"top_k": 1, "factors": [{"id": "ret_5d", "weight": 1.0}]}
@@ -340,7 +341,7 @@ def test_strategy_create_check_allows_concurrent_health(
                 release.set()
                 responses = await asyncio.gather(first, second)
             assert sorted(response.status_code for response in responses) == [201, 409]
-            builtin_id = "a_share_mf_core_v1"
+            builtin_id = "a_share_mf_focus_v3"
             builtin = await client.post(
                 path,
                 json={"id": builtin_id, "yaml_content": _strategy_yaml(builtin_id)},
@@ -556,7 +557,7 @@ def test_v05b_local_api_contract_and_research_endpoints(
         )
         assert cross_strategy.json()["snapshot_attribution"] is None
 
-        builtin_id = "a_share_mf_core_v1"
+        builtin_id = "a_share_mf_focus_v3"
         builtin_yaml = _strategy_yaml(builtin_id)
         valid = client.post(
             "/api/v1/strategies/validate",
@@ -872,6 +873,7 @@ def test_cash_only_is_decided_by_the_selected_branch_not_the_regime(
     )
     store.write("daily_bars", bars, year=2025)
     strategy = yaml.safe_load(_strategy_yaml("custom_routes"))
+    strategy.pop("macro_routes", None)
     strategy["universe_filters"] = [
         {"field": "is_suspended", "op": "eq", "value": False}
     ]

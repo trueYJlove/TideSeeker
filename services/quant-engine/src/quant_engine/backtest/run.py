@@ -25,9 +25,17 @@ from quant_engine.backtest.portfolio import (
 from quant_engine.backtest.quantile import quantile_statistics
 from quant_engine.config import WorkspaceConfig
 from quant_engine.data.store import ParquetStore, SnapshotReader
-from quant_engine.factors.registry import FactorRegistry, compute_industry_amt_share_pct
+from quant_engine.factors.registry import (
+    FactorRegistry,
+    compute_industry_amt_share_pct,
+    resolve_pit_industry,
+)
 from quant_engine.factors.scorer import CrossSectionalScorer
 from quant_engine.regime.classifier import snapshot_market_regime
+from quant_engine.regime.exposure import (
+    compute_exposure_schedule,
+    snapshot_market_volatility,
+)
 from quant_engine.regime.macro import MacroRegime, snapshot_macro_regime
 from quant_engine.regime.sentiment import ShortTermState, snapshot_short_term_sentiment
 from quant_engine.strategy.schema import (
@@ -137,6 +145,7 @@ def _branch_plan_row(
         sub.top_k,
         sub.sell_rank_buffer if sub.sell_rank_buffer is not None else sub.top_k,
         sub.max_position_weight,
+        sub.max_industry_positions,
         sub.exit_mode or "rank",
         sub.max_holding_days,
         sub.stop_loss_pct,
@@ -152,6 +161,7 @@ def _plan_schema(key_column: str) -> dict[str, pl.DataType]:
         "top_k": pl.Int32(),
         "sell_rank_buffer": pl.Int32(),
         "max_position_weight": pl.Float64(),
+        "max_industry_positions": pl.Int32(),
         "exit_mode": pl.String(),
         "max_holding_days": pl.Int32(),
         "stop_loss_pct": pl.Float64(),
@@ -171,6 +181,8 @@ def _rank_signals(
     *,
     macro_regimes: pl.DataFrame | None = None,
     sentiment_regimes: pl.DataFrame | None = None,
+    industry_history: pl.DataFrame | None = None,
+    market_vol: pl.DataFrame | None = None,
 ) -> tuple[pl.DataFrame, pl.DataFrame, FactorCoverageSummary]:
     if strategy.macro_routes is not None:
         macro_table = pl.DataFrame(
@@ -251,6 +263,54 @@ def _rank_signals(
             how="inner",
             validate="m:1",
         )
+    if strategy.exposure_overlay is not None and market_vol is not None:
+        base_top_k = max(
+            (branch.top_k for branch in strategy.sub_strategies.values()),
+            default=0,
+        )
+        full_branch_limits: pl.DataFrame | None = None
+        if (
+            strategy.macro_routes is not None
+            and macro_regimes is not None
+            and not macro_regimes.is_empty()
+        ):
+            full_macro_table = pl.DataFrame(
+                [
+                    _branch_plan_row(state, branch, strategy.sub_strategies[branch])
+                    for state, branch in strategy.macro_routes.items()
+                ],
+                schema=_plan_schema("macro_regime"),
+                orient="row",
+            )
+            full_branch_limits = (
+                macro_regimes.select("trade_date", "macro_regime")
+                .with_columns(
+                    macro_regime=pl.col("macro_regime").fill_null(
+                        MacroRegime.MACRO_DEFENSIVE.value
+                    )
+                )
+                .join(
+                    full_macro_table,
+                    on="macro_regime",
+                    how="inner",
+                    validate="m:1",
+                )
+                .select(
+                    "trade_date",
+                    "top_k",
+                    "sell_rank_buffer",
+                    "max_position_weight",
+                )
+                .sort("trade_date")
+            )
+        plans = compute_exposure_schedule(
+            strategy.exposure_overlay,
+            plans,
+            market_vol,
+            macro_regimes,
+            base_top_k,
+            full_branch_limits=full_branch_limits,
+        )
     active = plans.filter(pl.col("top_k") > 0)
     if active.is_empty():
         return (
@@ -271,6 +331,9 @@ def _rank_signals(
     needs_med_amount_20d = "med_amount_20d" in filter_fields
     needs_one_word = "is_one_word_limit_up" in filter_fields
     needs_ind_amt_pct = "industry_amt_share_pct" in filter_fields
+    needs_list_days = "list_days" in filter_fields
+    needs_pe_ttm = "pe_ttm" in filter_fields
+    needs_industry = ("industry_l1" in filter_fields) or needs_ind_amt_pct
     scored = registry.compute(
         daily,
         ids,
@@ -284,19 +347,60 @@ def _rank_signals(
         how="inner",
         validate="m:1",
     )
+    if needs_pe_ttm and valuation is not None and "pe_ttm" not in scored.columns:
+        scored = scored.join(
+            valuation.select("ts_code", "trade_date", "pe_ttm"),
+            on=["ts_code", "trade_date"],
+            how="left",
+            validate="1:1",
+        )
     fields_set = filter_fields & REFERENCE_FILTER_FIELDS
-    if needs_ind_amt_pct:
-        fields_set.add("industry_l1")
-    fields = sorted(fields_set)
-    if fields:
+    if needs_list_days and "list_date" in stocks.columns:
+        fields_set.add("list_date")
+    static_fields = sorted(fields_set - {"industry_l1"})
+    if static_fields:
         scored = scored.join(
-            stocks.select("ts_code", *fields), on="ts_code", how="left", validate="m:1"
+            stocks.select("ts_code", *static_fields),
+            on="ts_code",
+            how="left",
+            validate="m:1",
         )
-    if needs_ind_amt_pct:
-        ind_pct = compute_industry_amt_share_pct(daily, stocks)
-        scored = scored.join(
-            ind_pct, on=["industry_l1", "trade_date"], how="left", validate="m:1"
-        )
+    if needs_list_days and "list_date" in scored.columns:
+        scored = scored.with_columns(
+            (pl.col("trade_date") - pl.col("list_date"))
+            .dt.total_days()
+            .cast(pl.Float64)
+            .alias("list_days")
+        ).drop("list_date")
+    elif needs_list_days:
+        scored = scored.with_columns(pl.lit(None, dtype=pl.Float64).alias("list_days"))
+    if needs_industry:
+        if needs_ind_amt_pct:
+            daily_ind = resolve_pit_industry(daily, stocks, industry_history)
+            daily_with_ind = daily.join(
+                daily_ind,
+                on=["ts_code", "trade_date"],
+                how="left",
+                validate="1:1",
+            )
+            scored = scored.join(
+                daily_ind,
+                on=["ts_code", "trade_date"],
+                how="left",
+                validate="m:1",
+            )
+            ind_pct = compute_industry_amt_share_pct(daily_with_ind, stocks)
+            scored = scored.join(
+                ind_pct, on=["industry_l1", "trade_date"], how="left", validate="m:1"
+            )
+        else:
+            ind_panel = resolve_pit_industry(scored, stocks, industry_history)
+            scored = scored.join(
+                ind_panel,
+                on=["ts_code", "trade_date"],
+                how="left",
+                validate="m:1",
+            )
     # Count only quoted sessions up to each signal, including loaded prehistory.
     quote_days = sorted(daily["trade_date"].unique().to_list())
     factor_coverages: dict[str, list[float]] = {}
@@ -536,15 +640,28 @@ def run_backtest(
         window = max(window, 25)
     begins = warmup_start(start, window)
     needs_pit = any(item.requires_fundamental for item in metadata)
+    needs_val = needs_pit or ("pe_ttm" in filter_fields)
+    needs_ind_hist = (
+        ("industry_l1" in filter_fields)
+        or ("industry_amt_share_pct" in filter_fields)
+        or any(
+            branch.max_industry_positions is not None
+            for branch in strategy.sub_strategies.values()
+        )
+    )
     store = ParquetStore(config.data_dir)
     macro_regimes: pl.DataFrame | None = None
     sentiment_regimes: pl.DataFrame | None = None
+    industry_history: pl.DataFrame | None = None
+    market_vol: pl.DataFrame | None = None
     with store.read_snapshot() as read:
         # CURRENT can change during scoring. Record only the pinned input.
         market_generation = read.directory.name if read.immutable else "flat"
         regimes = snapshot_market_regime(read)
-        if strategy.uses_macro_routes():
+        if strategy.uses_macro_routes() or strategy.exposure_overlay is not None:
             macro_regimes = snapshot_macro_regime(read, end=end)
+        if strategy.exposure_overlay is not None:
+            market_vol = snapshot_market_volatility(read, end=end)
         if strategy.uses_sentiment_routes():
             sentiment_regimes = snapshot_short_term_sentiment(read, end=end)
         # Factor preparation and quote indexing sort their own narrow panels.
@@ -555,9 +672,14 @@ def run_backtest(
         financial = read.scan("financial_pit", end=end).collect() if needs_pit else None
         valuation = (
             read.scan("valuation_daily", start=begins, end=end).collect()
-            if needs_pit
+            if needs_val
             else None
         )
+        if needs_ind_hist:
+            try:
+                industry_history = read.scan("industry_history").collect()
+            except (FileNotFoundError, KeyError, pl.exceptions.PolarsError):
+                industry_history = None
         warm_bars = _supplement_warmup(
             read, _clip_window(bars, begins, end), stocks, begins, start, window
         )
@@ -595,6 +717,8 @@ def run_backtest(
         stocks,
         macro_regimes=macro_regimes,
         sentiment_regimes=sentiment_regimes,
+        industry_history=industry_history,
+        market_vol=market_vol,
     )
     _check_cancel(cancel_event)
     pit_mode = None

@@ -23,4 +23,4 @@ export type BacktestHistoryView = { filter: string; offset: number; archived: bo
 export const DEFAULT_HISTORY_VIEW: BacktestHistoryView = { filter: '', offset: 0, archived: false };
 
 export type SnapshotHistoryView = { strategyId: string; offset: number };
-export const DEFAULT_SNAPSHOT_VIEW: SnapshotHistoryView = { strategyId: 'a_share_mf_core_v1', offset: 0 };
+export const DEFAULT_SNAPSHOT_VIEW: SnapshotHistoryView = { strategyId: 'a_share_mf_focus_v3', offset: 0 };

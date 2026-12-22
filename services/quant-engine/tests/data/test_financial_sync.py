@@ -70,6 +70,15 @@ def test_normalize_akshare_financial_quarter_exact_and_fallback() -> None:
             "净利润-净利润": 1.0,
             "净资产收益率": 5.0,
         },
+        # Loss-making stock must NOT receive a positive clipped ocf_to_eps score
+        {
+            "股票代码": "000002",
+            "净利润-净利润": -1.0,
+            "净资产收益率": -2.0,
+            "每股经营现金流量": 0.2,
+            "每股净资产": 5.0,
+            "每股收益": -0.05,
+        },
     ]
     yysj: list[Row] = [
         {"股票代码": "600519", "实际披露时间": "2024-04-27"},
@@ -80,14 +89,17 @@ def test_normalize_akshare_financial_quarter_exact_and_fallback() -> None:
         yjbb, yysj, date(2024, 3, 31)
     )
     assert exact_n == 1
-    assert fallback_n == 1
-    assert [r["ts_code"] for r in rows] == ["000001.SZ", "600519.SH"]
+    assert fallback_n == 2
+    assert [r["ts_code"] for r in rows] == ["000001.SZ", "000002.SZ", "600519.SH"]
 
-    moutai = rows[1]
+    moutai = rows[2]
     assert moutai["ann_date"] == "2024-04-27"
     assert moutai["roe_ann"] == pytest.approx(36.0)
     assert moutai["ocf_to_bv"] == pytest.approx(0.2)
     assert moutai["ocf_to_eps"] == pytest.approx(2.0)
+
+    vanke = rows[1]
+    assert vanke["ocf_to_eps"] is None
 
     pingan = rows[0]
     assert pingan["ann_date"] is None

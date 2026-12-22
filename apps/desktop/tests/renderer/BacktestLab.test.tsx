@@ -51,7 +51,7 @@ const quantile = (scope: string, segment: string, q = 1): QuantileRow => ({
 });
 
 const detail: components['schemas']['BacktestDetailResponse'] = {
-  run_id: 'run-001', strategy_id: 'a_share_mf_core_v1', strategy_version: '1',
+  run_id: 'run-001', strategy_id: 'a_share_mf_focus_v3', strategy_version: '1',
   start_date: '2025-01-01', end_date: '2025-03-31', created_at: '2025-04-01T08:30:00Z',
   audit: {
     total_return: 0.12, total_turnover: 1.4, trade_count: 32,
@@ -77,8 +77,8 @@ function defaultApi() {
       market_date_bounds: { start: '2024-01-02', end: '2025-03-31' }, latest_regime_date: null,
       latest_regime: null, active_jobs_count: 0,
     } })),
-    listStrategies: vi.fn(async () => ({ data: { items: [{ id: 'a_share_mf_core_v1', version: '1', is_builtin: true, is_active: true, content_hash: 'abc' }], total: 1 } })),
-    listBacktests: vi.fn(async () => ({ data: { items: [{ run_id: 'run-001', strategy_id: 'a_share_mf_core_v1', strategy_version: '1', start_date: '2025-01-01', end_date: '2025-03-31', total_return: 0.12, total_turnover: 1.4, trade_count: 32, pit_mode: null, has_delisted_data: null, created_at: '2025-04-01T08:30:00Z' }], total: 1, limit: 10, offset: 0 } })),
+    listStrategies: vi.fn(async () => ({ data: { items: [{ id: 'a_share_mf_focus_v3', version: '1', is_builtin: true, is_active: true, content_hash: 'abc' }], total: 1 } })),
+    listBacktests: vi.fn(async () => ({ data: { items: [{ run_id: 'run-001', strategy_id: 'a_share_mf_focus_v3', strategy_version: '1', start_date: '2025-01-01', end_date: '2025-03-31', total_return: 0.12, total_turnover: 1.4, trade_count: 32, pit_mode: null, has_delisted_data: null, created_at: '2025-04-01T08:30:00Z' }], total: 1, limit: 10, offset: 0 } })),
     getBacktestDetail: vi.fn(async (runId?: string) => ({ data: { ...detail, run_id: runId ?? detail.run_id } })),
     getBacktestNav: vi.fn(async (_runId: string, query?: { benchmark?: '000300.SH' | '000985.CSI' }) => {
       const benchmark = query?.benchmark ?? '000300.SH';
@@ -133,11 +133,11 @@ afterEach(() => {
 });
 
 describe('BacktestLab chart diagnostics', () => {
-  it('offers core three-factor V1 when reports are missing without silently changing the strategy or overrides', async () => {
+  it('warns when financial reports are missing and preserves rebalance overrides', async () => {
     const api = defaultApi();
     api.listStrategies.mockResolvedValue({ data: {
-      items: ['a_share_mf_quality_v1', 'a_share_mf_core_v1'].map((id) => ({
-        id, version: '1', is_builtin: true, is_active: true, content_hash: 'abc',
+      items: ['a_share_mf_focus_v3', 'a_share_st_focus_v2'].map((id) => ({
+        id, version: id.endsWith('_v3') ? '3' : '2', is_builtin: true, is_active: true, content_hash: 'abc',
       })), total: 2,
     } });
     api.getDataCoverage.mockResolvedValue({ data: { financial_pit: { covered_sessions: 0 } } });
@@ -145,11 +145,9 @@ describe('BacktestLab chart diagnostics', () => {
       ...detail.audit, initial_cash: 10000,
       entry_regime_attribution: { BULL_SMALL: { closed: 12, open: 1, realized_pnl: -456.78 } },
     } } });
-    renderPage(api, undefined, { strategyId: 'a_share_mf_quality_v1' });
-    const switchButton = await screen.findByRole('button', { name: '切换到核心三因子 V1' });
-    expect(screen.getByLabelText('策略')).toHaveProperty('value', 'a_share_mf_quality_v1');
-    fireEvent.click(switchButton);
-    expect(screen.getByLabelText('策略')).toHaveProperty('value', 'a_share_mf_core_v1');
+    renderPage(api, undefined, { strategyId: 'a_share_mf_focus_v3' });
+    expect(await screen.findByText(/本地暂无生效财报/)).toBeTruthy();
+    expect(screen.getByLabelText('策略')).toHaveProperty('value', 'a_share_mf_focus_v3');
     fireEvent.click(screen.getByRole('button', { name: '组合成本与约束' }));
     fireEvent.change(screen.getByPlaceholderText('默认 20 日'), { target: { value: '12' } });
     expect(screen.getByText(/定期调仓间隔为 12 个交易日/)).toBeTruthy();
@@ -157,23 +155,21 @@ describe('BacktestLab chart diagnostics', () => {
     expect(within(screen.getByRole('region', { name: '买入状态归因' })).getByText('-456.78')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '开始回测' }));
     expect(api.startBacktest).toHaveBeenCalledWith(expect.objectContaining({
-      strategy_id: 'a_share_mf_core_v1', settings: { rebalance_period_days: 12 },
+      strategy_id: 'a_share_mf_focus_v3', settings: { rebalance_period_days: 12 },
     }));
   });
 
-  it('offers core three-factor V2 when all-A V2 lacks financial reports', async () => {
+  it('shows 5-day default interval notice for short-term focus V2', async () => {
     const api = defaultApi();
     api.listStrategies.mockResolvedValue({ data: {
-      items: ['a_share_mf_core_v1', 'a_share_mf_core_v2', 'a_share_mf_all_a_v2'].map((id) => ({
-        id, version: id.endsWith('_v2') ? '2' : '1', is_builtin: true, is_active: true, content_hash: 'abc',
-      })), total: 3,
+      items: ['a_share_mf_focus_v3', 'a_share_st_focus_v2'].map((id) => ({
+        id, version: id.endsWith('_v3') ? '3' : '2', is_builtin: true, is_active: true, content_hash: 'abc',
+      })), total: 2,
     } });
     api.getDataCoverage.mockResolvedValue({ data: { financial_pit: { covered_sessions: 0 } } });
-    renderPage(api, undefined, { strategyId: 'a_share_mf_all_a_v2' });
-    const switchButton = await screen.findByRole('button', { name: '切换到全 A 核心三因子 V2' });
-    expect(screen.getByLabelText('策略')).toHaveProperty('value', 'a_share_mf_all_a_v2');
-    fireEvent.click(switchButton);
-    expect(screen.getByLabelText('策略')).toHaveProperty('value', 'a_share_mf_core_v2');
+    renderPage(api, undefined, { strategyId: 'a_share_st_focus_v2' });
+    expect(await screen.findByText(/短线宏观自适应聚焦/)).toBeTruthy();
+    expect(screen.getByText(/默认调仓间隔为 5 个交易日/)).toBeTruthy();
   });
 
   it('uses a directory match for bare codes and submits the reason as one exact filter', async () => {
@@ -198,7 +194,7 @@ describe('BacktestLab chart diagnostics', () => {
     const api = defaultApi();
     api.listStrategies = vi.fn(async () => ({ data: {
       items: [
-        { id: 'a_share_mf_core_v1', version: '1', is_builtin: true, is_active: true, content_hash: 'abc' },
+        { id: 'a_share_mf_focus_v3', version: '1', is_builtin: true, is_active: true, content_hash: 'abc' },
         { id: 'custom_alpha', version: '1', is_builtin: false, is_active: true, content_hash: 'def' },
       ],
       total: 2,
@@ -412,7 +408,7 @@ describe('BacktestLab workflow', () => {
     fireEvent.click(await screen.findByRole('button', { name: '移入回收站' }));
     fireEvent.click(within(screen.getByRole('alertdialog')).getByText('移入回收站'));
     expect(await screen.findByText(/该策略的回测正在运行或排队/)).toBeTruthy();
-    expect(screen.getByRole('button', { name: /a_share_mf_core_v1 · 1/ }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: /a_share_mf_focus_v3 · 1/ }).getAttribute('aria-pressed')).toBe('true');
   });
 
   it('never deletes an automatic preview and stops a page batch at the first conflicting revision', async () => {
@@ -581,7 +577,7 @@ describe('BacktestLab workflow', () => {
     const code = await screen.findByRole('button', { name: '600001.SH' });
     fireEvent.click(code);
     expect(onOpenStock).toHaveBeenCalledWith({
-      tsCode: '600001.SH', strategyId: 'a_share_mf_core_v1', tradeDate: '2025-01-24', source: 'backtest', returnTo: 'backtest',
+      tsCode: '600001.SH', strategyId: 'a_share_mf_focus_v3', tradeDate: '2025-01-24', source: 'backtest', returnTo: 'backtest',
     });
   });
 
@@ -596,11 +592,11 @@ describe('BacktestLab workflow', () => {
   it('uses the run version even after the strategy is edited', async () => {
     const api = defaultApi();
     api.listStrategies.mockResolvedValue({ data: { items: [
-      { id: 'a_share_mf_core_v1', version: '2', is_builtin: true, is_active: true, content_hash: 'new' },
+      { id: 'a_share_mf_focus_v3', version: '2', is_builtin: true, is_active: true, content_hash: 'new' },
     ], total: 1 } });
     renderPage(api);
-    expect(await screen.findByRole('heading', { name: 'a_share_mf_core_v1 · 1' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: /a_share_mf_core_v1 · 1/ })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'a_share_mf_focus_v3 · 1' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /a_share_mf_focus_v3 · 1/ })).toBeTruthy();
   });
 
   it('does not merge identically numbered quantiles or take the first IC across segments', async () => {
@@ -941,23 +937,23 @@ describe('BacktestLab delayed responses', () => {
     expect(screen.queryByRole('img', { name: /策略净值、基准净值/ })).toBeNull();
   });
 
-  it('shows short-term strategy note and default 1-day interval placeholder', async () => {
+  it('shows short-term strategy note and default 5-day interval placeholder', async () => {
     const api = defaultApi();
     api.listStrategies.mockResolvedValue({
       data: {
         items: [
-          { id: 'a_share_mf_core_v1', version: '1', is_builtin: true, is_active: true, content_hash: 'h1' },
-          { id: 'a_share_st_momentum_v1', version: '1', is_builtin: true, is_active: true, content_hash: 'h2' },
+          { id: 'a_share_mf_focus_v3', version: '3', is_builtin: true, is_active: true, content_hash: 'h1' },
+          { id: 'a_share_st_focus_v2', version: '2', is_builtin: true, is_active: true, content_hash: 'h2' },
         ],
         total: 2,
       },
     });
     renderPage(api);
     const select = await screen.findByLabelText('策略');
-    await within(select).findByRole('option', { name: /a_share_st_momentum_v1/ });
-    fireEvent.change(select, { target: { value: 'a_share_st_momentum_v1' } });
-    expect(await screen.findByText(/短线集中自适应策略/)).toBeTruthy();
+    await within(select).findByRole('option', { name: /a_share_st_focus_v2/ });
+    fireEvent.change(select, { target: { value: 'a_share_st_focus_v2' } });
+    expect(await screen.findByText(/短线宏观自适应聚焦/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '组合成本与约束' }));
-    expect(screen.getByPlaceholderText('默认 1 日')).toBeTruthy();
+    expect(screen.getByPlaceholderText('默认 5 日')).toBeTruthy();
   });
 });

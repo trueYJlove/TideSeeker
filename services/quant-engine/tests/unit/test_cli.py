@@ -209,10 +209,10 @@ def test_four_installed_commands_share_the_workspace_and_record_results(
     regime = _command(workspace, "regime", "--date", dates[-1].isoformat())
     assert regime["regime"]["confirmed_regime"] == "BULL_LARGE"
 
-    spoof = workspace / "strategies" / "a_share_mf_core_v1.yaml"
+    spoof = workspace / "strategies" / "a_share_mf_focus_v3.yaml"
     canonical = (
         Path(__file__).resolve().parents[4]
-        / "strategies/builtin/a_share_mf_core_v1.yaml"
+        / "strategies/builtin/a_share_mf_focus_v3.yaml"
     )
     canonical_text = canonical.read_text(encoding="utf-8")
     shadow = dict(yaml.safe_load(canonical_text), version="shadow")
@@ -239,15 +239,15 @@ def test_four_installed_commands_share_the_workspace_and_record_results(
     screen = _command(workspace, *arguments)
     assert screen["auto_regime"] == "BULL_LARGE"
     assert screen["effective_regime"] == "OSC_SMALL" and screen["is_manual_override"]
-    assert screen["strategy"] == "a_share_mf_core_v1"
+    assert screen["strategy"] == "a_share_mf_focus_v3"
     with transaction(workspace / "workspace.db", immediate=True) as db:
         version, is_builtin, saved = db.execute(
             "SELECT version, is_builtin, yaml_content FROM strategies "
-            "WHERE id='a_share_mf_core_v1'"
+            "WHERE id='a_share_mf_focus_v3'"
         ).fetchone()
         assert version and is_builtin and saved == canonical.read_text(encoding="utf-8")
 
-    backtest = _command(workspace, "backtest", "--strategy", "a_share_mf_core_v1")
+    backtest = _command(workspace, "backtest", "--strategy", "a_share_mf_focus_v3")
     assert set(path.name for path in Path(backtest["artifact_dir"]).iterdir()) == {
         "quantile_stats.parquet",
         "daily_nav.parquet",
@@ -258,7 +258,7 @@ def test_four_installed_commands_share_the_workspace_and_record_results(
     repository = WorkspaceRepository(workspace / "workspace.db")
     saved_bt = repository.backtest_run(backtest["run_id"])
     assert saved_bt is not None and saved_bt["artifact_dir"] == backtest["artifact_dir"]
-    assert repository.strategy("a_share_mf_core_v1") is not None
+    assert repository.strategy("a_share_mf_focus_v3") is not None
     custom = dict(shadow, id="custom_cli")
     custom_path = spoof.parent / "custom_cli.yml"
     custom_path.write_text(yaml.safe_dump(custom), encoding="utf-8")

@@ -47,6 +47,11 @@ def factors() -> tuple[BaseFactor, ...]:
         ),
         BaseFactor(
             FactorMeta("ocf_to_eps", 1, "desc", True),
-            pl.col("ocf_to_eps"),
+            pl.when(
+                pl.col("net_profit_cum").is_finite()
+                & (pl.col("net_profit_cum") <= 0)
+            )
+            .then(None)
+            .otherwise(pl.col("ocf_to_eps")),
         ),
     )

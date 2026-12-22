@@ -357,20 +357,91 @@ class FactorRegistry:
         )
 
 
+def resolve_pit_industry(
+    daily: pl.DataFrame,
+    stocks: pl.DataFrame,
+    industry_history: pl.DataFrame | None,
+) -> pl.DataFrame:
+    """Resolve strictly-causal industry_l1 per (ts_code, trade_date).
+
+    Uses industry_history rows with effective_start <= trade_date and falls
+    back to stock_basic.industry_l1 when history is empty or missing for a stock.
+    """
+    keys = daily.select("ts_code", "trade_date").unique()
+    if keys.is_empty():
+        return keys.with_columns(pl.lit(None, dtype=pl.String).alias("industry_l1"))
+    static_col = (
+        stocks.select("ts_code", pl.col("industry_l1").cast(pl.String).alias("_static"))
+        if not stocks.is_empty() and "industry_l1" in stocks.columns
+        else pl.DataFrame(schema={"ts_code": pl.String, "_static": pl.String})
+    )
+    resolved = keys.join(static_col, on="ts_code", how="left", validate="m:1")
+    if (
+        industry_history is None
+        or industry_history.is_empty()
+        or not {"ts_code", "effective_start", "industry_name"}.issubset(
+            industry_history.columns
+        )
+    ):
+        return resolved.select(
+            "ts_code", "trade_date", pl.col("_static").alias("industry_l1")
+        )
+    sort_cols = ["ts_code", "effective_start"]
+    if "snapshot_version" in industry_history.columns:
+        sort_cols.append("snapshot_version")
+    valid_hist = (
+        industry_history.filter(
+            pl.col("effective_start").is_not_null()
+            & pl.col("industry_name").is_not_null()
+            & (pl.col("industry_name").cast(pl.String) != "")
+        )
+        .sort(sort_cols)
+        .select(
+            "ts_code",
+            pl.col("effective_start").cast(pl.Date),
+            pl.col("industry_name").cast(pl.String).alias("_pit"),
+        )
+    )
+    if valid_hist.is_empty():
+        return resolved.select(
+            "ts_code", "trade_date", pl.col("_static").alias("industry_l1")
+        )
+    # Keep the latest snapshot per (ts_code, effective_start) before join_asof.
+    valid_hist = valid_hist.unique(
+        subset=["ts_code", "effective_start"], keep="last"
+    ).sort(["effective_start", "ts_code"])
+    joined = resolved.sort(["trade_date", "ts_code"]).join_asof(
+        valid_hist,
+        left_on="trade_date",
+        right_on="effective_start",
+        by="ts_code",
+        strategy="backward",
+        check_sortedness=False,
+    )
+    return joined.select(
+        "ts_code",
+        "trade_date",
+        pl.coalesce(pl.col("_pit"), pl.col("_static")).alias("industry_l1"),
+    )
+
+
 def compute_industry_amt_share_pct(
     daily: pl.DataFrame, stocks: pl.DataFrame
 ) -> pl.DataFrame:
-    """Compute strictly-causal 5d industry turnover-share cross-sectional percentile."""
+    """Compute strictly-causal 5d per-stock industry turnover-share percentile."""
     empty_schema = {
         "industry_l1": pl.String,
         "trade_date": pl.Date,
         "industry_amt_share_pct": pl.Float64,
     }
+    has_daily_ind = "industry_l1" in daily.columns
     if (
         daily.is_empty()
-        or stocks.is_empty()
         or "amount" not in daily.columns
-        or "industry_l1" not in stocks.columns
+        or (
+            not has_daily_ind
+            and (stocks.is_empty() or "industry_l1" not in stocks.columns)
+        )
     ):
         return pl.DataFrame(schema=empty_schema)
 
@@ -382,25 +453,28 @@ def compute_industry_amt_share_pct(
     if "is_st" in daily.columns:
         active_filter = active_filter & (~pl.col("is_st").fill_null(True))
 
-    active = daily.filter(active_filter).select(
-        "ts_code",
-        "trade_date",
-        pl.col("amount").cast(pl.Float64),
-    )
+    select_cols = ["ts_code", "trade_date", pl.col("amount").cast(pl.Float64)]
+    if has_daily_ind:
+        select_cols.append(pl.col("industry_l1").cast(pl.String))
+    active = daily.filter(active_filter).select(*select_cols)
     if active.is_empty():
         return pl.DataFrame(schema=empty_schema)
 
     mkt_amt = active.group_by("trade_date").agg(
         pl.col("amount").sum().alias("_mkt_amt")
     )
-    ind = (
-        active.join(
+    labeled = (
+        active
+        if has_daily_ind
+        else active.join(
             stocks.select("ts_code", pl.col("industry_l1").cast(pl.String)),
             on="ts_code",
             how="left",
             validate="m:1",
         )
-        .filter(
+    )
+    ind = (
+        labeled.filter(
             pl.col("industry_l1").is_not_null() & (pl.col("industry_l1") != "")
         )
         .group_by(["industry_l1", "trade_date"])
@@ -411,7 +485,9 @@ def compute_industry_amt_share_pct(
         .join(mkt_amt, on="trade_date", how="left", validate="m:1")
         .sort(["industry_l1", "trade_date"])
         .with_columns(
-            _share=pl.col("_ind_amt") / (pl.col("_mkt_amt") + 1e-12),
+            # Normalize by constituent count to remove large-industry headcount bias.
+            _share=(pl.col("_ind_amt") / pl.col("_ind_n"))
+            / (pl.col("_mkt_amt") + 1e-12),
         )
         .with_columns(
             _share5=pl.col("_share").rolling_mean(5).over("industry_l1"),

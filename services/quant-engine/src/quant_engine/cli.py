@@ -48,7 +48,7 @@ from quant_engine.strategy.schema import (
     parse_strategy,
 )
 
-_DEFAULT_STRATEGY = "a_share_mf_core_v1"
+_DEFAULT_STRATEGY = "a_share_mf_focus_v3"
 _Command = Callable[
     [argparse.Namespace, WorkspaceConfig, WorkspaceRepository],
     tuple[int, dict[str, object]],
@@ -224,6 +224,14 @@ def _screen(
         if decision is not None
         else None,
         "universe_size": result.ranking.height,
+        **(
+            {
+                "target_exposure": decision.target_exposure,
+                "market_vol_20d": decision.market_vol_20d,
+            }
+            if decision is not None and decision.target_exposure is not None
+            else {}
+        ),
         "candidates": candidates.select(
             "ts_code", "rank_no", "total_score", *attribution
         ).to_dicts(),

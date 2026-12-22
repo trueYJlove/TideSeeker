@@ -51,14 +51,8 @@ RegimeAttribution = dict[str, dict[str, float | int]]
 PortfolioAudit = dict[str, int | float | FactorCoverageSummary | RegimeAttribution]
 
 
-_MULTI_FACTOR_20D = (
-    "a_share_mf_core_v1",
-    "a_share_mf_quality_v1",
-    "a_share_mf_core_v2",
-    "a_share_mf_all_a_v2",
-)
-_SHORT_TERM_1D = ("a_share_st_momentum_v1", "a_share_st_20cm_v1")
-_MACRO_NO_FORCE_REBALANCE = ("a_share_mf_core_v2", "a_share_mf_all_a_v2")
+_MULTI_FACTOR_20D = ("a_share_mf_focus_v3",)
+_MACRO_NO_FORCE_REBALANCE: tuple[str, ...] = ()
 
 
 def rebalance_interval(strategy_id: str, override: int | None = None) -> int:
@@ -66,8 +60,6 @@ def rebalance_interval(strategy_id: str, override: int | None = None) -> int:
         return override
     if strategy_id in _MULTI_FACTOR_20D:
         return 20
-    if strategy_id in _SHORT_TERM_1D:
-        return 1
     return 5
 
 
@@ -80,28 +72,44 @@ def default_regime_rebalance(strategy_id: str, override: bool | None = None) -> 
 def entry_regime_attribution(
     daily: pl.DataFrame, trades: pl.DataFrame
 ) -> RegimeAttribution:
-    """Pair full exits with their entry regime, including delayed and delist exits."""
+    """Pair full exits with their entry regime, handling partial risk trims."""
     if trades.is_empty():
         return {}
     regimes = dict(daily.select("trade_date", "confirmed_regime").iter_rows())
-    positions: dict[str, tuple[str, float]] = {}
+    positions: dict[str, list[object]] = {}
     result: RegimeAttribution = {}
-    for day, code, side, cash in trades.select(
-        "trade_date", "ts_code", "side", "cash_change"
+    for day, code, side, shares, cash in trades.select(
+        "trade_date", "ts_code", "side", "adj_shares", "cash_change"
     ).iter_rows():
+        qty = float(shares)
+        delta_cash = float(cash)
         if side == "BUY":
             regime = regimes.get(day) or "UNKNOWN"
-            positions[code] = (regime, cash)
-            bucket = result.setdefault(
-                regime, {"closed": 0, "open": 0, "realized_pnl": 0.0}
-            )
-            bucket["open"] += 1
+            if code in positions:
+                state = positions[code]
+                assert isinstance(state[1], float) and isinstance(state[2], float)
+                state[1] += qty
+                state[2] += delta_cash
+            else:
+                positions[code] = [regime, qty, delta_cash]
+                bucket = result.setdefault(
+                    regime, {"closed": 0, "open": 0, "realized_pnl": 0.0}
+                )
+                bucket["open"] += 1
         else:
-            regime, debit = positions.pop(code)
-            bucket = result[regime]
-            bucket["open"] -= 1
-            bucket["closed"] += 1
-            bucket["realized_pnl"] += cash + debit
+            existing = positions.get(code)
+            if existing is None:
+                continue
+            regime = str(existing[0])
+            assert isinstance(existing[1], float) and isinstance(existing[2], float)
+            existing[1] -= qty
+            existing[2] += delta_cash
+            if existing[1] <= 1e-6:
+                positions.pop(code)
+                bucket = result[regime]
+                bucket["open"] -= 1
+                bucket["closed"] += 1
+                bucket["realized_pnl"] += existing[2]
     return result
 
 
@@ -223,6 +231,7 @@ class _RouteSpec:
     top_k: int
     sell_buffer: int
     max_position_weight: float | None = None
+    max_industry_positions: int | None = None
     exit_mode: str = "rank"
     max_holding_days: int | None = None
     stop_loss_pct: float | None = None
@@ -230,6 +239,9 @@ class _RouteSpec:
     trailing_stop_drawdown_pct: float | None = None
     is_panic_veto: bool = False
     has_panic_flag: bool = False
+    target_exposure: float | None = None
+    exposure_mode: str | None = None
+    exposure_deadband: float = 0.15
 
 
 @dataclass(slots=True)
@@ -319,6 +331,74 @@ class _Portfolio:
             return
         fill = price * (1 - self.settings.slippage_bps / 10_000)
         self._sell(day, signal_day, ticker, fill, quote.open, reason)
+
+    def sell_partial_open(
+        self,
+        day: date,
+        signal_day: date | None,
+        ticker: str,
+        quote: _Quote | None,
+        frac_to_sell: float,
+        reason: str,
+    ) -> None:
+        held = self.holdings[ticker]
+        if held.bought == day:
+            self.counters["blocked_sell_t_plus_1"] += 1
+            return
+        price = quote.mark(quote.open) if quote is not None else None
+        if (
+            price is None
+            or quote is None
+            or quote.open is None
+            or quote.down_limit is None
+            or not isfinite(quote.down_limit)
+            or quote.down_limit < 0
+        ):
+            self.counters["blocked_sell_suspended"] += 1
+            return
+        if quote.open <= quote.down_limit + LIMIT_EPSILON:
+            self.counters["blocked_sell_limit_down"] += 1
+            return
+        sell_shares = held.shares * min(1.0, max(0.0, frac_to_sell))
+        if self.settings.lot_size_100:
+            assert quote.adj_factor is not None
+            raw_lots = floor(sell_shares * quote.adj_factor / 100)
+            total_raw_lots = floor(held.shares * quote.adj_factor / 100 + 1e-6)
+            if raw_lots <= 0:
+                return
+            if raw_lots >= total_raw_lots:
+                fill = price * (1 - self.settings.slippage_bps / 10_000)
+                self._sell(day, signal_day, ticker, fill, quote.open, reason)
+                return
+            sell_shares = raw_lots * 100 / quote.adj_factor
+        if sell_shares >= held.shares * 0.999:
+            fill = price * (1 - self.settings.slippage_bps / 10_000)
+            self._sell(day, signal_day, ticker, fill, quote.open, reason)
+            return
+        fill = price * (1 - self.settings.slippage_bps / 10_000)
+        gross = fill * sell_shares
+        commission = self._commission(gross) if gross > 0 else 0.0
+        tax = gross * self.settings.stamp_duty_rate
+        cash_change = gross - commission - tax
+        self.cash += cash_change
+        held.shares -= sell_shares
+        self.trades.append(
+            (
+                day,
+                signal_day,
+                ticker,
+                "SELL",
+                reason,
+                None,
+                sell_shares,
+                quote.open,
+                fill,
+                gross,
+                commission,
+                tax,
+                cash_change,
+            )
+        )
 
     def buy_open(
         self,
@@ -500,6 +580,7 @@ def _execute_session_orders(
     spec: _RouteSpec,
     can_rebalance: bool,
     ranked_today: list[tuple[int, str]],
+    industry_by_code: dict[str, str] | None = None,
 ) -> dict[str, _Quote | None]:
     limit = spec.top_k
     keep_targets = (
@@ -561,7 +642,7 @@ def _execute_session_orders(
                     day, previous, ticker, quotes[ticker], "REGIME_TRIM"
                 )
                 sold_today.add(ticker)
-        elif spec.has_panic_flag:
+        else:
             rank_lookup = {code: rank for rank, code in ranked_today}
             rank_trimmable = [
                 (-rank_lookup.get(ticker, 10**9), ticker)
@@ -594,6 +675,8 @@ def _execute_session_orders(
             previous,
             limit,
             max_position_weight=spec.max_position_weight,
+            max_industry_positions=spec.max_industry_positions,
+            industry_by_code=industry_by_code,
             exclude_tickers=sold_today,
             spec=spec,
         )
@@ -702,12 +785,16 @@ def simulate_portfolio(
     has_panic_flag = "is_panic_veto" in plans.columns
     optional_cols = (
         "max_position_weight",
+        "max_industry_positions",
         "exit_mode",
         "max_holding_days",
         "stop_loss_pct",
         "trailing_stop_activate_pct",
         "trailing_stop_drawdown_pct",
         "is_panic_veto",
+        "target_exposure",
+        "exposure_mode",
+        "exposure_deadband",
     )
     cols = ["trade_date", "confirmed_regime", "top_k"]
     if has_branch:
@@ -725,16 +812,21 @@ def simulate_portfolio(
         sell_buffer = int(buf) if buf is not None and slots > 0 else slots
         exit_mode = str(row.get("exit_mode") or "rank")
         max_weight = row.get("max_position_weight")
+        max_ind = row.get("max_industry_positions")
         max_hold = row.get("max_holding_days")
         stop_loss = row.get("stop_loss_pct")
         trail_act = row.get("trailing_stop_activate_pct")
         trail_dd = row.get("trailing_stop_drawdown_pct")
+        target_exp = row.get("target_exposure")
+        exp_mode = row.get("exposure_mode")
+        exp_deadband = row.get("exposure_deadband")
         route_plans[day] = _RouteSpec(
             regime=regime,
             route_key=route_key,
             top_k=slots,
             sell_buffer=sell_buffer,
             max_position_weight=float(max_weight) if max_weight is not None else None,
+            max_industry_positions=int(max_ind) if max_ind is not None else None,
             exit_mode=exit_mode,
             max_holding_days=int(max_hold) if max_hold is not None else None,
             stop_loss_pct=float(stop_loss) if stop_loss is not None else None,
@@ -746,13 +838,35 @@ def simulate_portfolio(
             else None,
             is_panic_veto=bool(row.get("is_panic_veto") or False),
             has_panic_flag=has_panic_flag,
+            target_exposure=float(target_exp) if target_exp is not None else None,
+            exposure_mode=str(exp_mode) if exp_mode is not None else None,
+            exposure_deadband=float(exp_deadband)
+            if exp_deadband is not None
+            else 0.15,
         )
     top = max((spec.top_k for spec in route_plans.values()), default=0)
     max_buf = max((spec.sell_buffer for spec in route_plans.values()), default=0)
-    candidates = _candidate_lists(ranked, max(min(2 * top, top + 15), max_buf))
+    has_ind_cap = any(
+        spec.max_industry_positions is not None for spec in route_plans.values()
+    )
+    scan_depth = max(min(2 * top, top + 15), max_buf)
+    if has_ind_cap:
+        scan_depth = max(scan_depth, top * 4)
+    candidates = _candidate_lists(ranked, scan_depth)
     delisted = (
         dict(stocks.select("ts_code", "delist_date").drop_nulls().iter_rows())
         if stocks is not None
+        else {}
+    )
+    industry_by_code = (
+        {
+            str(code): str(ind)
+            for code, ind in stocks.select("ts_code", "industry_l1")
+            .drop_nulls()
+            .iter_rows()
+            if str(ind) != ""
+        }
+        if stocks is not None and "industry_l1" in stocks.columns
         else {}
     )
     last_rebalance: int | None = None
@@ -774,12 +888,29 @@ def simulate_portfolio(
         else:
             spec = empty_spec
             route = None
-        can_rebalance = _should_rebalance(
-            route, last_rebalance, last_route_key, session, settings
-        )
+        if spec.exposure_mode is None:
+            can_rebalance = _should_rebalance(
+                route, last_rebalance, last_route_key, session, settings
+            )
+        elif route is None:
+            can_rebalance = False
+        else:
+            route_key, _ = route
+            can_rebalance = (
+                last_rebalance is None
+                or (settings.rebalance_on_regime_change and route_key != last_route_key)
+                or session - last_rebalance >= settings.rebalance_period_days
+            )
         ranked_today = (
             candidates.get(previous, [])
-            if previous is not None and can_rebalance
+            if previous is not None
+            and (
+                can_rebalance
+                or (
+                    spec.exposure_mode == "vol_slot"
+                    and len(portfolio.holdings) > spec.top_k
+                )
+            )
             else []
         )
         quotes = _execute_session_orders(
@@ -792,7 +923,57 @@ def simulate_portfolio(
             spec,
             can_rebalance,
             ranked_today,
+            industry_by_code=industry_by_code,
         )
+        if (
+            not can_rebalance
+            and spec.exposure_mode == "vol_slot"
+            and previous is not None
+            and len(portfolio.holdings) > spec.top_k
+        ):
+            rank_lookup = {code: rank for rank, code in ranked_today}
+            trimmable = [
+                (-rank_lookup.get(ticker, 10**9), ticker)
+                for ticker, held in portfolio.holdings.items()
+                if not held.pending_sell
+                and held.bought != day
+                and not (ticker in delisted and delisted[ticker] <= day)
+            ]
+            trimmable.sort()
+            excess = len(portfolio.holdings) - spec.top_k
+            for _, ticker in trimmable[:excess]:
+                portfolio.sell_open(
+                    day, previous, ticker, quotes[ticker], "RISK_TRIM"
+                )
+        if (
+            spec.exposure_mode == "vol_prop"
+            and spec.target_exposure is not None
+            and previous is not None
+            and portfolio.holdings
+        ):
+            mark_values: dict[str, float] = {}
+            for ticker, held in portfolio.holdings.items():
+                if ticker not in quotes:
+                    quotes[ticker] = book.get(ticker, session)
+                quote = quotes[ticker]
+                mark = quote.mark(quote.open) if quote is not None else None
+                mark_values[ticker] = held.shares * (
+                    mark if mark is not None else held.last_close
+                )
+            open_mv = fsum(mark_values.values())
+            open_eq = portfolio.cash + open_mv
+            cur_exp = open_mv / open_eq if open_eq > 0 else 0.0
+            if cur_exp - spec.target_exposure > spec.exposure_deadband and cur_exp > 0:
+                trim_ratio = (cur_exp - spec.target_exposure) / cur_exp
+                for ticker in list(portfolio.holdings.keys()):
+                    portfolio.sell_partial_open(
+                        day,
+                        previous,
+                        ticker,
+                        quotes[ticker],
+                        trim_ratio,
+                        "RISK_TRIM",
+                    )
         if can_rebalance and previous is not None:
             last_rebalance = session
         if full_route is not None:
@@ -843,6 +1024,8 @@ def _buy_candidates(
     limit: int,
     *,
     max_position_weight: float | None = None,
+    max_industry_positions: int | None = None,
+    industry_by_code: dict[str, str] | None = None,
     exclude_tickers: set[str] | None = None,
     spec: _RouteSpec | None = None,
 ) -> None:
@@ -856,8 +1039,19 @@ def _buy_candidates(
     if max_position_weight is not None:
         per_slot = min(per_slot, equity * max_position_weight)
     budget = min(portfolio.cash / (limit - len(portfolio.holdings)), per_slot)
-    scan = min(2 * limit, limit + 15)
+    scan = (
+        max(min(2 * limit, limit + 15), limit * 4)
+        if max_industry_positions is not None
+        else min(2 * limit, limit + 15)
+    )
     excluded = exclude_tickers or set()
+    ind_map = industry_by_code or {}
+    ind_counts: dict[str, int] = {}
+    if max_industry_positions is not None and ind_map:
+        for held_ticker in portfolio.holdings:
+            ind = ind_map.get(held_ticker, "")
+            if ind:
+                ind_counts[ind] = ind_counts.get(ind, 0) + 1
     for rank, ticker in candidates:
         if rank > scan or len(portfolio.holdings) == limit or portfolio.cash <= 0:
             break
@@ -867,8 +1061,22 @@ def _buy_candidates(
             or (ticker in delisted and delisted[ticker] <= day)
         ):
             continue
+        ind = ind_map.get(ticker, "")
+        if (
+            max_industry_positions is not None
+            and ind
+            and ind_counts.get(ind, 0) >= max_industry_positions
+        ):
+            continue
         if ticker not in quotes:
             quotes[ticker] = book.get(ticker, session)
+        before_count = len(portfolio.holdings)
         portfolio.buy_open(
             day, previous, ticker, rank, quotes[ticker], budget, session, spec
         )
+        if (
+            max_industry_positions is not None
+            and ind
+            and len(portfolio.holdings) > before_count
+        ):
+            ind_counts[ind] = ind_counts.get(ind, 0) + 1

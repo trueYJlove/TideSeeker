@@ -1,0 +1,61 @@
+id: a_share_mf_focus_v3
+version: "3"
+
+# Flagship medium/long-term focused core (<=5 stocks, 20d rebalance).
+# 4-factor equal-weight with price/listing-age/liquidity/profitability guards
+# and max 1 stock per industry.
+# MACRO_BULL: size + low turnover + EP + cashflow quality.
+# MACRO_DEFENSIVE: replaces size with low volatility (vol_20d) to curb slow-bear bleed.
+# Exposure overlay (M-1 / LV10): continuous 22% target-vol scaling on ew_vol_20d
+# with 70% defensive cap, 20% floor, and 15% deadband.
+exposure_overlay:
+  mode: vol_prop
+  target_vol: 0.22
+  min_exposure: 0.20
+  defensive_cap: 0.70
+  deadband: 0.15
+
+universe_filters:
+  - {field: is_suspended, op: eq, value: false}
+  - {field: is_st, op: eq, value: false}
+  - {field: is_one_word_limit_up, op: eq, value: false}
+  - {field: exchange, op: in, value: [SH, SZ]}
+  - {field: close, op: gte, value: 3.0}
+  - {field: list_days, op: gte, value: 120}
+  - {field: med_amount_20d, op: gte, value: 30000000}
+  - {field: pe_ttm, op: gt, value: 0}
+
+routes:
+  BULL_LARGE: bull_all_a
+  BULL_SMALL: bull_all_a
+  OSC_LARGE: defensive_main
+  OSC_SMALL: defensive_main
+  BEAR_RISK_OFF: defensive_main
+
+macro_routes:
+  MACRO_BULL: bull_all_a
+  MACRO_DEFENSIVE: defensive_main
+
+sub_strategies:
+  bull_all_a:
+    top_k: 5
+    sell_rank_buffer: 25
+    max_position_weight: 0.20
+    max_industry_positions: 1
+    factors:
+      - {id: implied_circ_mv_20d, direction: asc, weight: 0.25}
+      - {id: turnover_20d, direction: asc, weight: 0.25}
+      - {id: ep_ttm, direction: desc, weight: 0.25}
+      - {id: ocf_to_eps, direction: desc, weight: 0.25}
+  defensive_main:
+    top_k: 5
+    sell_rank_buffer: 25
+    max_position_weight: 0.20
+    max_industry_positions: 1
+    universe_filters:
+      - {field: board, op: eq, value: MAIN}
+    factors:
+      - {id: vol_20d, direction: asc, weight: 0.25}
+      - {id: turnover_20d, direction: asc, weight: 0.25}
+      - {id: ep_ttm, direction: desc, weight: 0.25}
+      - {id: ocf_to_eps, direction: desc, weight: 0.25}

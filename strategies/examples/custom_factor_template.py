@@ -17,7 +17,7 @@ Rules & Usage (CLI only; the desktop workbench never executes Python plugins):
   after truncation.
 - Invoke via CLI with an explicit SHA-256 digest trust check::
 
-    uv run quant-engine screen --strategy a_share_mf_core_v1 \\
+    uv run quant-engine screen --strategy a_share_mf_focus_v3 \\
         --date 2025-10-31 --plugin strategies/examples/custom_factor_template.py \\
         --trust-plugin-sha256 <sha256>
 """

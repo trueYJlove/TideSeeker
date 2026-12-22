@@ -352,25 +352,22 @@ def _write_workbench(root: Path, count: int) -> WorkspaceConfig:
 
 def test_mf_builtins_and_sell_rank_buffer(tmp_path: Path) -> None:
     registry = FactorRegistry()
-    core = load_strategy(BUILTIN_STRATEGIES / "a_share_mf_core_v1.yaml", registry)
-    quality = load_strategy(
-        BUILTIN_STRATEGIES / "a_share_mf_quality_v1.yaml", registry
-    )
-    assert rebalance_interval(core.id) == 20
-    assert rebalance_interval(quality.id) == 20
-    assert rebalance_interval("a_share_mf_core_v2") == 20
-    assert rebalance_interval("a_share_mf_all_a_v2") == 20
-    assert rebalance_interval(core.id, 7) == 7
+    mf = load_strategy(BUILTIN_STRATEGIES / "a_share_mf_focus_v3.yaml", registry)
+    st = load_strategy(BUILTIN_STRATEGIES / "a_share_st_focus_v2.yaml", registry)
+    assert rebalance_interval(mf.id) == 20
+    assert rebalance_interval(mf.id, 7) == 7
+    assert rebalance_interval(st.id) == 5
     assert rebalance_interval("custom_alpha") == 5
-    assert default_regime_rebalance("a_share_mf_core_v2") is False
-    assert default_regime_rebalance("a_share_mf_all_a_v2") is False
-    assert default_regime_rebalance("a_share_mf_core_v2", True) is True
-    assert default_regime_rebalance(core.id) is True
+    assert default_regime_rebalance(mf.id) is True
+    assert default_regime_rebalance(mf.id, False) is False
+    assert default_regime_rebalance(st.id) is True
     assert default_regime_rebalance("custom_alpha") is True
     assert all(
-        b.top_k == 10 and b.sell_rank_buffer == 40
-        for b in (*core.sub_strategies.values(), *quality.sub_strategies.values())
+        b.top_k == 5 and b.sell_rank_buffer == 25
+        for b in mf.sub_strategies.values()
     )
+    assert st.sub_strategies["bull_all_a"].top_k == 3
+    assert st.sub_strategies["defensive_main"].top_k == 2
     # Verify sell_rank_buffer retains a held stock ranked between top_k and buffer.
     days = _dates(6)
     bars_rows = []
@@ -553,7 +550,7 @@ def test_macro_routes_apply_branch_universe_filters_in_backtest_and_router(
     tmp_path: Path,
 ) -> None:
     registry = FactorRegistry()
-    strategy = load_strategy(BUILTIN_STRATEGIES / "a_share_mf_core_v2.yaml", registry)
+    strategy = load_strategy(BUILTIN_STRATEGIES / "a_share_mf_focus_v3.yaml", registry)
     days = _dates(25)
     stocks = pl.DataFrame(
         {
@@ -937,11 +934,9 @@ def test_long_suspension_to_later_delisting_settles_short_horizon_labels() -> No
 
 
 def test_short_term_defaults_and_rule_based_exits() -> None:
-    assert rebalance_interval("a_share_st_momentum_v1") == 1
-    assert rebalance_interval("a_share_st_momentum_v1", 3) == 3
-    assert default_regime_rebalance("a_share_st_momentum_v1") is True
-    assert rebalance_interval("a_share_st_20cm_v1") == 1
-    assert default_regime_rebalance("a_share_st_20cm_v1") is True
+    assert rebalance_interval("a_share_st_focus_v2") == 5
+    assert rebalance_interval("a_share_st_focus_v2", 3) == 3
+    assert default_regime_rebalance("a_share_st_focus_v2") is True
 
     days = _dates(10)
     # Stock A: steady price -> should hit MAX_HOLD at day 6 (bought at day 1 open).
@@ -1187,12 +1182,12 @@ def test_short_term_strategy_end_to_end_backtest(
 
     registry = FactorRegistry()
     strategy = load_strategy(
-        BUILTIN_STRATEGIES / "a_share_st_momentum_v1.yaml", registry
+        BUILTIN_STRATEGIES / "a_share_st_focus_v2.yaml", registry
     )
     run = run_backtest(config, strategy, registry, days[40], days[-1])
     assert (run.artifact_dir / "audit_summary.json").is_file()
     summary = json.loads((run.artifact_dir / "audit_summary.json").read_text("utf-8"))
-    assert summary["portfolio_settings"]["rebalance_period_days"] == 1
+    assert summary["portfolio_settings"]["rebalance_period_days"] == 5
     assert max(run.validation.portfolio.daily_nav["positions"].to_list()) <= 3
 
 
@@ -1488,10 +1483,98 @@ def test_st_20cm_main_theme_backtest_runs_without_financials(workspace: Path) ->
     refresh_market_regime(store)
 
     registry = FactorRegistry()
-    strategy = load_strategy(BUILTIN_STRATEGIES / "a_share_st_20cm_v1.yaml", registry)
+    strategy = load_strategy(BUILTIN_STRATEGIES / "a_share_st_focus_v2.yaml", registry)
     run = run_backtest(config, strategy, registry, days[40], days[-1])
     summary = json.loads((run.artifact_dir / "audit_summary.json").read_text("utf-8"))
-    assert summary["portfolio_settings"]["rebalance_period_days"] == 1
+    assert summary["portfolio_settings"]["rebalance_period_days"] == 5
     assert max(run.validation.portfolio.daily_nav["positions"].to_list()) <= 3
+
+
+def test_max_industry_positions_and_rank_regime_trim() -> None:
+    days = [date(2025, 1, 2) + timedelta(days=i) for i in range(6)]
+    codes = ["000001.SZ", "000002.SZ", "000003.SZ", "000004.SZ"]
+    stocks = pl.DataFrame(
+        {
+            "ts_code": codes,
+            "industry_l1": ["银行", "银行", "电子", "医药"],
+            "delist_date": [None] * 4,
+        }
+    )
+    market_rows = [
+        {
+            "ts_code": code,
+            "trade_date": day,
+            "_session": s,
+            "open": 10.0,
+            "close": 10.0,
+            "adj_factor": 1.0,
+            "volume": 1_000_000.0,
+            "is_suspended": False,
+            "up_limit": 11.0,
+            "down_limit": 9.0,
+        }
+        for code in codes
+        for s, day in enumerate(days)
+    ]
+    market = pl.DataFrame(market_rows).with_columns(pl.col("_session").cast(pl.Int32))
+    ranked = pl.DataFrame(
+        [
+            {
+                "ts_code": code,
+                "trade_date": day,
+                "rank_no": idx + 1,
+                "total_score": 100.0 - idx * 5.0,
+            }
+            for day in days
+            for idx, code in enumerate(codes)
+        ]
+    ).with_columns(pl.col("rank_no").cast(pl.Int32))
+    # Days 0..2: top_k=3 with max_industry_positions=1 picks 000001/000003/000004.
+    # Days 3..5: 5-state route shrinks to top_k=2 -> REGIME_TRIM worst holding.
+    plans = pl.DataFrame(
+        {
+            "trade_date": days,
+            "confirmed_regime": ["BULL_LARGE"] * 3 + ["BEAR_RISK_OFF"] * 3,
+            "branch": ["bull"] * 3 + ["bear"] * 3,
+            "top_k": [3, 3, 3, 2, 2, 2],
+            "sell_rank_buffer": [10, 10, 10, 10, 10, 10],
+            "max_industry_positions": [1, 1, 1, 1, 1, 1],
+        }
+    ).with_columns(
+        pl.col("top_k").cast(pl.Int32),
+        pl.col("sell_rank_buffer").cast(pl.Int32),
+        pl.col("max_industry_positions").cast(pl.Int32),
+    )
+    res = simulate_portfolio(
+        market,
+        ranked,
+        plans,
+        days,
+        start=days[0],
+        end=days[-1],
+        stocks=stocks,
+        settings=PortfolioSettings(
+            initial_cash=100_000.0,
+            rebalance_period_days=1,
+            rebalance_on_regime_change=True,
+            slippage_bps=0.0,
+            commission_rate=0.0,
+            stamp_duty_rate=0.0,
+        ),
+    )
+    buys = res.trades.filter(pl.col("side") == "BUY")["ts_code"].to_list()
+    assert buys == ["000001.SZ", "000003.SZ", "000004.SZ"]
+    sells = res.trades.filter(pl.col("side") == "SELL")
+    assert sells.height == 1
+    assert sells["ts_code"][0] == "000004.SZ"
+    assert sells["reason"][0] == "REGIME_TRIM"
+    assert res.daily_nav["positions"][-1] == 2
+
+
+def test_new_builtin_rebalance_intervals() -> None:
+    assert rebalance_interval("a_share_mf_focus_v3") == 20
+    assert default_regime_rebalance("a_share_mf_focus_v3") is True
+    assert rebalance_interval("a_share_st_focus_v2") == 5
+    assert default_regime_rebalance("a_share_st_focus_v2") is True
 
 

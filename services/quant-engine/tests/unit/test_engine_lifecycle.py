@@ -319,7 +319,7 @@ def test_health_latency_during_two_concurrent_backtests(tmp_path: Path) -> None:
     with _engine(tmp_path, _INFLIGHT_BACKTEST_START) as (_, ready, base_url):
         headers = {"X-Session-Token": str(ready["session_token"])}
         body = {
-            "strategy_id": "a_share_mf_core_v1",
+            "strategy_id": "a_share_mf_focus_v3",
             "start": "2025-06-03",
             "end": "2025-06-05",
         }

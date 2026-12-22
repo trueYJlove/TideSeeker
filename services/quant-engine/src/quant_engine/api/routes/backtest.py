@@ -131,8 +131,8 @@ def _coverage_warning(
                 and audit.get("pit_mode") is None
             ):
                 message += (
-                    "本次缺少可用财报，可改用核心三因子 V1（a_share_mf_core_v1）"
-                    "或通过 sync-financials 补齐财报。"
+                    "本次缺少可用财报，财务质量因子无法参与选股，"
+                    "建议通过 sync-financials 补齐财报。"
                 )
         elif isinstance(low, int) and low > 0:
             message = (

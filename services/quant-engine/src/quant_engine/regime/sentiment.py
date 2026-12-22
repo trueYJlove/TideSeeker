@@ -13,6 +13,9 @@ from quant_engine.regime.classifier import snapshot_market_regime
 
 _LIMIT_EPSILON = 1e-4
 _PRICE_EPSILON = 1e-9
+_CONFIRM_DAYS = 2
+_PANIC_COOLDOWN_DAYS = 2
+_REBOUND_HOLD_DAYS = 3
 
 SHORT_TERM_SENTIMENT_SCHEMA = pl.Schema(
     {
@@ -271,6 +274,11 @@ def compute_short_term_sentiment(
         .drop("_prev_med_amt", "market_amount", "ew_ret")
     )
 
+    prev_state: str | None = None
+    pending_state: str | None = None
+    pending_streak = 0
+    panic_cooldown = 0
+    rebound_hold = 0
     rows: list[tuple[object, ...]] = []
     for row in joined.iter_rows(named=True):
         confirmed_raw = row.get("confirmed_regime")
@@ -294,11 +302,13 @@ def compute_short_term_sentiment(
         ew_ma60 = _finite(row.get("_ew_ma60"))
         ew_ma120 = _finite(row.get("_ew_ma120"))
 
-        is_panic_veto = breaker or (panic is not None and panic >= 0.12)
         is_bull_trend = (
             ew_nav > ew_ma60
             if (ew_nav is not None and ew_ma60 is not None)
             else (confirmed in ("BULL_LARGE", "BULL_SMALL"))
+        )
+        is_panic_veto = (panic is not None and panic >= 0.12) or (
+            breaker and not is_bull_trend
         )
         is_osc_active = (
             not is_panic_veto
@@ -332,16 +342,67 @@ def compute_short_term_sentiment(
 
         if confirmed is None:
             st_state: str | None = None
-        elif is_panic_veto:
-            st_state = ShortTermState.ST_CASH_DEFENSE.value
-        elif is_bull_trend:
-            st_state = ShortTermState.ST_BULL_ACTIVE.value
-        elif is_osc_active:
-            st_state = ShortTermState.ST_OSC_ACTIVE.value
-        elif is_bear_pulse:
-            st_state = ShortTermState.ST_BEAR_REBOUND.value
         else:
-            st_state = ShortTermState.ST_CASH_DEFENSE.value
+            if is_panic_veto:
+                raw_state = ShortTermState.ST_CASH_DEFENSE.value
+            elif is_bull_trend:
+                raw_state = ShortTermState.ST_BULL_ACTIVE.value
+            elif is_osc_active:
+                raw_state = ShortTermState.ST_OSC_ACTIVE.value
+            elif is_bear_pulse:
+                raw_state = ShortTermState.ST_BEAR_REBOUND.value
+            else:
+                raw_state = ShortTermState.ST_CASH_DEFENSE.value
+
+            if is_panic_veto:
+                st_state = ShortTermState.ST_CASH_DEFENSE.value
+                panic_cooldown = _PANIC_COOLDOWN_DAYS
+                rebound_hold = 0
+                pending_state = None
+                pending_streak = 0
+            elif panic_cooldown > 0:
+                panic_cooldown -= 1
+                st_state = ShortTermState.ST_CASH_DEFENSE.value
+                pending_state = None
+                pending_streak = 0
+            elif prev_state is None:
+                st_state = raw_state
+                if st_state == ShortTermState.ST_BEAR_REBOUND.value:
+                    rebound_hold = _REBOUND_HOLD_DAYS
+            elif raw_state == prev_state:
+                st_state = prev_state
+                pending_state = None
+                pending_streak = 0
+                if prev_state == ShortTermState.ST_BEAR_REBOUND.value:
+                    rebound_hold = _REBOUND_HOLD_DAYS
+            elif (
+                prev_state == ShortTermState.ST_BEAR_REBOUND.value
+                and raw_state == ShortTermState.ST_CASH_DEFENSE.value
+            ):
+                if rebound_hold > 1:
+                    rebound_hold -= 1
+                    st_state = prev_state
+                else:
+                    rebound_hold = 0
+                    st_state = raw_state
+                pending_state = None
+                pending_streak = 0
+            elif raw_state == ShortTermState.ST_BEAR_REBOUND.value:
+                st_state = raw_state
+                rebound_hold = _REBOUND_HOLD_DAYS
+                pending_state = None
+                pending_streak = 0
+            else:
+                pending_streak = pending_streak + 1 if raw_state == pending_state else 1
+                pending_state = raw_state
+                if pending_streak >= _CONFIRM_DAYS:
+                    st_state = raw_state
+                    rebound_hold = 0
+                    pending_state = None
+                    pending_streak = 0
+                else:
+                    st_state = prev_state
+            prev_state = st_state
 
         rows.append(
             (
