@@ -537,3 +537,325 @@ def test_etl_sync_completes_with_index_fallback_and_keeps_snapshot_clean(
     assert result.status == "DONE"
     idx = etl.store.read("index_daily")
     assert sorted(idx["trade_date"].unique().to_list()) == [day1, day2]
+
+
+def test_baostock_false_active_suspension_normalized() -> None:
+    bars = [
+        _raw_bar("2016-05-11", 4.49, 4.37),
+        _raw_bar(
+            "2016-05-12",
+            4.49,
+            4.49,
+            volume=0,
+            amount=0.0,
+            tradestatus="1",
+        ),
+        _raw_bar(
+            "2016-05-13",
+            4.49,
+            4.49,
+            volume=0,
+            amount=0.0,
+            tradestatus="0",
+        ),
+    ]
+    source = _StockSource([], bars, code="sh.600656")
+    out = source.fetch(
+        Partition("stock", "600656.SH"),
+        DateRange(date(2016, 5, 11), date(2016, 5, 13)),
+    )["daily_bars"]
+    assert [row["is_suspended"] for row in out] == [False, True, True]
+
+    # Non-flat zero-volume rows must not be normalized as suspended.
+    bad_bars = [
+        _raw_bar("2016-05-11", 4.49, 4.37),
+        _raw_bar("2016-05-12", 4.55, 4.49, volume=0, amount=0.0, tradestatus="1"),
+    ]
+    bad_out = _StockSource([], bad_bars, code="sh.600656").fetch(
+        Partition("stock", "600656.SH"),
+        DateRange(date(2016, 5, 11), date(2016, 5, 12)),
+    )["daily_bars"]
+    assert bad_out[1]["is_suspended"] is False
+
+    # Traded rows with corrupt amount/volume must still fail closed.
+    corrupt_bars = [
+        _raw_bar("2016-05-11", 4.49, 4.37),
+        _raw_bar("2016-05-12", 4.49, 4.49, volume=100, amount=10.0, tradestatus="1"),
+    ]
+    with pytest.raises(MarketValidationError):
+        _StockSource([], corrupt_bars, code="sh.600656").fetch(
+            Partition("stock", "600656.SH"),
+            DateRange(date(2016, 5, 11), date(2016, 5, 12)),
+        )
+
+
+def test_skip_failed_stocks_publishes_staged_data_without_redownloading(
+    workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from time import monotonic, sleep
+
+    from fastapi.testclient import TestClient
+
+    from quant_engine.local_api import create_app
+
+    del workspace
+    config = initialize_workspace()
+    day1, day2 = date(2020, 6, 15), date(2020, 6, 16)
+    window = DateRange(day1, day2)
+    codes = [f"sz.{i:06d}" for i in range(1, 106)]
+    bad_code = "sz.000018"
+    bad_sym = "000018.SZ"
+    fetched_codes: list[str] = []
+
+    class _ManyStocks(BaoStockProvider):
+        def _query(self, api: str, **params: str | int) -> list[Row]:
+            if api == "query_trade_dates":
+                return [
+                    {"calendar_date": day1.isoformat(), "is_trading_day": "1"},
+                    {"calendar_date": day2.isoformat(), "is_trading_day": "1"},
+                ]
+            if api == "query_stock_industry":
+                return []
+            if api == "query_stock_basic":
+                return [
+                    {
+                        "code": c,
+                        "code_name": "sample",
+                        "type": "1",
+                        "ipoDate": "2010-01-01",
+                        "outDate": "",
+                    }
+                    for c in codes
+                ]
+            if api == "query_adjust_factor":
+                return []
+            assert api == "query_history_k_data_plus"
+            c = str(params["code"])
+            if not c.startswith("sh.000"):
+                fetched_codes.append(c)
+                bad = c == bad_code
+                return [
+                    _raw_bar(day1.isoformat(), 10.0, 10.0),
+                    _raw_bar(
+                        day2.isoformat(),
+                        10.0,
+                        10.0,
+                        amount=100.0 if bad else None,
+                    ),
+                ]
+            return [
+                {
+                    "date": d.isoformat(),
+                    "open": 3000.0,
+                    "high": 3010.0,
+                    "low": 2990.0,
+                    "close": 3000.0,
+                    "pctChg": 0.0,
+                    "amount": 1.0e11,
+                }
+                for d in (day1, day2)
+            ]
+
+    etl = IncrementalETL(config, batch_parts=200)
+    partial = etl.sync(window, _ManyStocks())
+    assert partial.status == "PARTIAL"
+    assert [p.key for p, _ in partial.failures] == [bad_sym]
+    assert etl.store.read("daily_bars").is_empty()
+
+    fetched_codes.clear()
+    monkeypatch.setattr(
+        "quant_engine.api.routes.data._provider", lambda *_: _ManyStocks()
+    )
+    with TestClient(
+        create_app(8765, "skip-test", config),
+        base_url="http://127.0.0.1:8765",
+        headers={"X-Session-Token": "skip-test"},
+    ) as client:
+        detail = client.get(f"/api/v1/data/sync-runs/{partial.run_id}").json()
+        assert detail["publication_held"] is True
+        rev = detail["record_revision"]
+        # Combining skip_failed_stocks with corrections must be rejected (422).
+        r_422 = client.post(
+            "/api/v1/data/sync",
+            json={
+                "provider": "baostock",
+                "start": day1.isoformat(),
+                "end": day2.isoformat(),
+                "run_id": partial.run_id,
+                "repair": {
+                    "expected_revision": rev,
+                    "skip_failed_stocks": True,
+                    "corrections": [
+                        {
+                            "ts_code": bad_sym,
+                            "trade_date": day2.isoformat(),
+                            "kind": "suspension",
+                            "previous_close": 10.0,
+                            "reference_price": 10.0,
+                            "source_url": "https://static.cninfo.com.cn/example.pdf",
+                        }
+                    ],
+                },
+            },
+        )
+        assert r_422.status_code == 422
+
+        resp = client.post(
+            "/api/v1/data/sync",
+            json={
+                "provider": "baostock",
+                "start": day1.isoformat(),
+                "end": day2.isoformat(),
+                "run_id": partial.run_id,
+                "repair": {
+                    "expected_revision": rev,
+                    "corrections": [],
+                    "skip_failed_stocks": True,
+                },
+            },
+        )
+        assert resp.status_code == 202
+        job_id = resp.json()["job"]["id"]
+        deadline = monotonic() + 15
+        while True:
+            job = client.get(f"/api/v1/jobs/{job_id}").json()
+            if job["status"] not in {"QUEUED", "RUNNING", "PENDING"}:
+                break
+            assert monotonic() < deadline
+            sleep(0.02)
+        assert job["status"] == "SUCCEEDED", job
+        assert job["result"]["status"] == "DONE"
+        after = client.get(f"/api/v1/data/sync-runs/{partial.run_id}").json()
+        assert after["status"] == "DONE"
+        assert after["publication_held"] is False
+        assert after["review_issues"][0]["partition_key"] == bad_sym
+
+    assert fetched_codes == []
+    published = etl.store.read("daily_bars")
+    assert published["ts_code"].n_unique() == 104
+    assert bad_sym not in set(published["ts_code"].to_list())
+
+
+def test_skip_failed_stocks_rejects_over_cap_and_non_validation_errors(
+    workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from quant_engine.data.base import TransientProviderError
+    from quant_engine.data.market_repair import RepairUnavailable
+
+    config = initialize_workspace()
+    day = date(2020, 6, 15)
+    window = DateRange(day, day)
+
+    # Case 1: 1 failed out of 10 stocks exceeds 1% cap.
+    codes = [f"sz.{i:06d}" for i in range(1, 11)]
+
+    class _SmallSet(BaoStockProvider):
+        def _query(self, api: str, **params: str | int) -> list[Row]:
+            if api == "query_trade_dates":
+                return [{"calendar_date": day.isoformat(), "is_trading_day": "1"}]
+            if api == "query_stock_industry":
+                return []
+            if api == "query_stock_basic":
+                return [
+                    {
+                        "code": c,
+                        "code_name": "sample",
+                        "type": "1",
+                        "ipoDate": "2010-01-01",
+                        "outDate": "",
+                    }
+                    for c in codes
+                ]
+            if api == "query_adjust_factor":
+                return []
+            c = str(params["code"])
+            if not c.startswith("sh.000"):
+                return [
+                    _raw_bar(
+                        day.isoformat(),
+                        10.0,
+                        10.0,
+                        amount=100.0 if c == "sz.000001" else None,
+                    )
+                ]
+            return [
+                {
+                    "date": day.isoformat(),
+                    "open": 3000.0,
+                    "high": 3010.0,
+                    "low": 2990.0,
+                    "close": 3000.0,
+                    "pctChg": 0.0,
+                    "amount": 1.0e11,
+                }
+            ]
+
+    etl = IncrementalETL(config)
+    res = etl.sync(window, _SmallSet())
+    assert res.status == "PARTIAL"
+    with pytest.raises(RepairUnavailable):
+        etl.sync(
+            window,
+            _SmallSet(),
+            run_id=res.run_id,
+            repair_revision=1,
+            skip_failed_stocks=True,
+        )
+
+    # Case 2: Network failure (SYNC_DISCONNECTED) must fail closed even under cap.
+    monkeypatch.setenv("QUANT_WORKSPACE_DIR", str(workspace / "net-fail"))
+    net_config = initialize_workspace()
+    net_codes = [f"sz.{i:06d}" for i in range(1, 106)]
+    net_day = date(2020, 6, 16)
+
+    class _NetFail(BaoStockProvider):
+        def _query(self, api: str, **params: str | int) -> list[Row]:
+            if api == "query_trade_dates":
+                return [{"calendar_date": net_day.isoformat(), "is_trading_day": "1"}]
+            if api == "query_stock_industry":
+                return []
+            if api == "query_stock_basic":
+                return [
+                    {
+                        "code": c,
+                        "code_name": "sample",
+                        "type": "1",
+                        "ipoDate": "2010-01-01",
+                        "outDate": "",
+                    }
+                    for c in net_codes
+                ]
+            if api == "query_adjust_factor":
+                return []
+            c = str(params["code"])
+            if c == "sz.000001":
+                raise TransientProviderError("offline", disconnected=True)
+            if not c.startswith("sh.000"):
+                return [_raw_bar(net_day.isoformat(), 10.0, 10.0)]
+            return [
+                {
+                    "date": net_day.isoformat(),
+                    "open": 3000.0,
+                    "high": 3010.0,
+                    "low": 2990.0,
+                    "close": 3000.0,
+                    "pctChg": 0.0,
+                    "amount": 1.0e11,
+                }
+            ]
+
+    net_src = _NetFail()
+    monkeypatch.setattr(net_src._abort_event, "wait", lambda _: False)
+    net_etl = IncrementalETL(net_config)
+    res2 = net_etl.sync(DateRange(net_day, net_day), net_src)
+    assert res2.status == "PARTIAL"
+    with pytest.raises(RepairUnavailable):
+        net_etl.sync(
+            DateRange(net_day, net_day),
+            BaoStockProvider(),
+            run_id=res2.run_id,
+            repair_revision=1,
+            skip_failed_stocks=True,
+        )

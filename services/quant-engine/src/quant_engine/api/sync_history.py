@@ -61,7 +61,7 @@ def delete_sync_run(
             raise ApiError(
                 409, "CONFLICT", "Wait for sync to finish", {"reason": "SYNC_BUSY"}
             )
-        if row[2] is not None:
+        if row[2] is not None and row[0] not in {"DONE", "SUCCEEDED"}:
             raise ApiError(
                 409, "CONFLICT", "Cannot delete a run awaiting market review",
                 {"reason": "SYNC_REVIEW_REQUIRED"},

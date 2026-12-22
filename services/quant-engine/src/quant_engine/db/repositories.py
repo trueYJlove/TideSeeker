@@ -60,7 +60,11 @@ class ManualTrade:
 
 def _public_sync_run(row: sqlite3.Row) -> dict[str, object]:
     result = dict(row)
-    result["publication_held"] = result.pop("review_issues_json") is not None
+    review_raw = result.pop("review_issues_json")
+    result["publication_held"] = review_raw is not None and row["status"] not in {
+        "DONE",
+        "SUCCEEDED",
+    }
     if row["provider"] == "local_parquet":
         # Older run scopes contain the absolute source path used for resume.
         result["sync_scope"] = str(row["sync_scope"]).split(":local_parquet:", 1)[0]

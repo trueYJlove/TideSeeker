@@ -258,6 +258,14 @@ class BaoStockProvider(BaseDataProvider):
                     continue
                 validate_stock_bar(bar)
                 bar["is_suspended"] = False
+            elif (
+                not bar["volume"]
+                and not bar["amount"]
+                and bar["close"] is not None
+                and bar["open"] == bar["high"] == bar["low"] == bar["close"]
+                and bar["close"] == bar["pre_close"]
+            ):
+                bar["is_suspended"] = True
         self.factor_context.repair(normalize_code(symbol), result, actions, window)
         if corrections:
             native_last = result[-1].copy() if result else None

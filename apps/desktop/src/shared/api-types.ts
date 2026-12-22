@@ -2156,6 +2156,11 @@ export interface components {
             expected_revision: number;
             /** Corrections */
             corrections?: components["schemas"]["MarketCorrectionRequest"][];
+            /**
+             * Skip Failed Stocks
+             * @default false
+             */
+            skip_failed_stocks: boolean;
         };
         /** SyncReviewIssue */
         SyncReviewIssue: {

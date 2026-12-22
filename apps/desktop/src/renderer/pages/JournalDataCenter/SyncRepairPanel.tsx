@@ -54,10 +54,12 @@ export function parseMarketCorrections(text: string): Correction[] {
   });
 }
 
-export function SyncRepairPanel({ disabled, failed, onSubmit }: {
+export function SyncRepairPanel({ disabled, failed, onSubmit, canSkipPublish = false, onSkipPublish }: {
   disabled: boolean;
   failed: number;
   onSubmit: (corrections: Correction[]) => void;
+  canSkipPublish?: boolean;
+  onSkipPublish?: () => void;
 }) {
   const id = useId();
   const pendingRead = useRef(0);
@@ -124,11 +126,25 @@ export function SyncRepairPanel({ disabled, failed, onSubmit }: {
           </li>)}
         </ul>
       </>}
-      <button type="button" className="button-primary button-sm"
-        disabled={disabled || importing || !!error}
-        onClick={() => onSubmit(corrections)}>
-        {corrections.length ? '应用更正并重试' : '仅重试失败项'}
-      </button>
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" className="button-primary button-sm"
+          disabled={disabled || importing || !!error}
+          onClick={() => onSubmit(corrections)}>
+          {corrections.length ? '应用更正并重试' : '仅重试失败项'}
+        </button>
+        {canSkipPublish && onSkipPublish && (
+          <button type="button" className="button-secondary button-sm"
+            disabled={disabled || importing}
+            onClick={onSkipPublish}>
+            跳过异常个股并发布
+          </button>
+        )}
+      </div>
+      {canSkipPublish && onSkipPublish && (
+        <p className="text-muted">
+          安全上限：≤ 20 只且 ≤ 1% 股票。点击后将直接复用已下载的其余分区发布入库，被跳过的 {failed} 只股票不会进入回测且保留审计记录。
+        </p>
+      )}
     </section>
   );
 }

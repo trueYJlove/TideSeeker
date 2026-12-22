@@ -27,3 +27,14 @@ it('never ships unknown or duplicate fields and rejects insecure source links', 
   expect(() => parseMarketCorrections(JSON.stringify([correction, correction]))).toThrow();
   expect(() => parseMarketCorrections(JSON.stringify([{ ...correction, source_url: 'file:///tmp/example' }]))).toThrow();
 });
+
+it('shows and triggers skip-failed-stocks publish only when enabled', () => {
+  const submit = vi.fn();
+  const skip = vi.fn();
+  const { rerender } = render(<SyncRepairPanel disabled={false} failed={4} onSubmit={submit} />);
+  expect(screen.queryByRole('button', { name: '跳过异常个股并发布' })).toBeNull();
+  rerender(<SyncRepairPanel disabled={false} failed={4} onSubmit={submit} canSkipPublish onSkipPublish={skip} />);
+  fireEvent.click(screen.getByRole('button', { name: '跳过异常个股并发布' }));
+  expect(skip).toHaveBeenCalledOnce();
+  expect(submit).not.toHaveBeenCalled();
+});

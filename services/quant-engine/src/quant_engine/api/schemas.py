@@ -69,6 +69,15 @@ class SyncRepairRequest(_StrictModel):
     corrections: list[MarketCorrectionRequest] = Field(
         default_factory=list, max_length=100
     )
+    skip_failed_stocks: bool = Field(default=False, strict=True)
+
+    @model_validator(mode="after")
+    def validate_skip_mode(self) -> Self:
+        if self.skip_failed_stocks and self.corrections:
+            raise ValueError(
+                "skip_failed_stocks cannot be combined with corrections"
+            )
+        return self
 
 
 class DataSyncRequest(_StrictModel):

@@ -43,7 +43,7 @@ function parseResumableSync(run: SyncRun): SyncRequest | null {
 
 function SyncRunRow({
   run, selected, detail, loading, error, resumable, resumeDisabled, resuming,
-  onResume, onToggle, onPage, onDelete, deleteDisabled,
+  onResume, onSkipPublish, onToggle, onPage, onDelete, deleteDisabled,
 }: {
   onDelete: () => void;
   deleteDisabled: boolean;
@@ -56,6 +56,7 @@ function SyncRunRow({
   resumeDisabled: boolean;
   resuming: boolean;
   onResume: (request: SyncRequest) => void;
+  onSkipPublish: (request: SyncRequest) => void;
   onToggle: () => void;
   onPage: (offset: number) => void;
 }) {
@@ -63,6 +64,11 @@ function SyncRunRow({
   const deletable = !run.publication_held && DELETABLE.has(run.status);
   const canRepair = resumable?.provider === 'baostock' && run.checkpoints.failed > 0
     && run.checkpoints.done + run.checkpoints.failed === run.checkpoints.total;
+  const stockTotal = Math.max(0, run.checkpoints.total - 4);
+  const canSkipPublish = canRepair && run.checkpoints.failed > 0
+    && run.checkpoints.failed <= 20 && stockTotal > 0
+    && run.checkpoints.failed / stockTotal <= 0.01;
+  const finished = run.status === 'SUCCEEDED' || run.status === 'DONE';
   return (
     <>
       <tr className="border-t border-line/70 hover:bg-surface">
@@ -77,7 +83,7 @@ function SyncRunRow({
           {interval ? <><span className="whitespace-nowrap">{interval[1]}</span> 至 <span className="whitespace-nowrap">{interval[2]}</span></> : run.sync_scope}
         </td>
         <td className="whitespace-nowrap px-3 py-3"><span className={`rounded-md px-2 py-0.5 text-xs font-medium ${run.status === 'SUCCEEDED' || run.status === 'DONE' ? 'bg-fall-soft text-fall' : run.status === 'FAILED' ? 'bg-rise-soft text-rise' : 'bg-warning-soft text-warning'}`}>{syncRunStatusLabel(run.status)}</span></td>
-        <td className="px-3 py-3 text-right tabular-nums">{formatNullableNumber(run.checkpoints.done, 0)}/{formatNullableNumber(run.checkpoints.total, 0)} 完成{run.checkpoints.failed > 0 && <span className="ml-2 text-rise">{run.checkpoints.failed} 失败</span>}</td>
+        <td className="px-3 py-3 text-right tabular-nums">{formatNullableNumber(run.checkpoints.done, 0)}/{formatNullableNumber(run.checkpoints.total, 0)} 完成{run.checkpoints.failed > 0 && <span className={`ml-2 ${finished ? 'text-warning' : 'text-rise'}`}>{run.checkpoints.failed} {finished ? '已跳过' : '失败'}</span>}</td>
         <td className="whitespace-nowrap px-3 py-2 text-right">
           <div className="flex flex-wrap items-center justify-end gap-1">
             {resumable && (!run.publication_held || !canRepair) && (
@@ -119,8 +125,12 @@ function SyncRunRow({
             )}
             {canRepair && resumable && <SyncRepairPanel disabled={resumeDisabled || resuming}
               failed={run.checkpoints.failed}
+              canSkipPublish={canSkipPublish}
+              onSkipPublish={() => onSkipPublish({ ...resumable, repair: {
+                expected_revision: run.record_revision, corrections: [], skip_failed_stocks: true,
+              } })}
               onSubmit={(corrections) => onResume({ ...resumable, repair: {
-                expected_revision: run.record_revision, corrections,
+                expected_revision: run.record_revision, corrections, skip_failed_stocks: false,
               } })} />}
             {resumable && (
               <p className="mb-3 text-xs text-muted">
@@ -295,6 +305,21 @@ export function SyncHistory({ tushareConfigured }: { tushareConfigured: boolean 
                     resumeDisabled={blocked || (resumable?.provider === 'tushare_pro' && tushareConfigured === false)}
                     resuming={resumingRunId === run.id}
                     onResume={(request) => void resumeSyncRun(run.id, request)}
+                    onSkipPublish={(request) => {
+                      const range = SYNC_SCOPE_RANGE.exec(run.sync_scope);
+                      requestConfirmation({
+                        title: '跳过异常个股并发布其余行情？',
+                        subject: <div>
+                          <p className="font-semibold">{run.provider} · {range ? `${range[1]} 至 ${range[2]}` : run.sync_scope}</p>
+                          <p className="text-muted">将跳过 {formatNullableNumber(run.checkpoints.failed, 0)} 只校验失败股票，直接发布已下载的 {formatNullableNumber(run.checkpoints.done, 0)} 个已完成分区。</p>
+                        </div>,
+                        description: '无需重新下载。被跳过的股票在本窗口内不会写入行情表或进入回测，但会保留失败记录和审计明细供后续核查。',
+                        confirmLabel: '确认跳过并发布',
+                        onConfirm: async () => {
+                          await resumeSyncRun(run.id, request);
+                        },
+                      });
+                    }}
                     onPage={setCheckpointOffset}
                     onToggle={() => toggleRun(run.id)}
                     onDelete={() => requestDelete(run)}

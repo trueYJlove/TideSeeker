@@ -271,6 +271,7 @@ async def start_data_sync(
                     repair.expected_revision,
                     read.directory,
                     set(corrections),
+                    skip_failed_stocks=repair.skip_failed_stocks,
                 )
 
         try:
@@ -309,6 +310,7 @@ async def start_data_sync(
                 cancel_event=cancel_event,
                 progress_callback=progress,
                 repair_revision=repair.expected_revision,
+                skip_failed_stocks=repair.skip_failed_stocks,
             )
         return {
             "run_id": result.run_id,

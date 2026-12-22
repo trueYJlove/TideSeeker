@@ -1,6 +1,7 @@
 """Checkpointed daily ingestion and atomic workspace publication."""
 
 import json
+import logging
 import sqlite3
 from bisect import bisect_left
 from collections import defaultdict
@@ -77,6 +78,8 @@ _STOCK_ERRORS = {
     ValidationCode.UNITS,
     ValidationCode.REPAIR_MISMATCH,
 }
+_MAX_SKIP_FAILED_STOCKS = 20
+_MAX_SKIP_FAILED_RATIO = 0.01
 _STAGED_SCHEMA = {
     "scope": pl.String,
     "key": pl.String,
@@ -239,6 +242,7 @@ class IncrementalETL:
         *,
         run_id: str | None = None,
         repair_revision: int | None = None,
+        skip_failed_stocks: bool = False,
         cancel_event: Event | None = None,
         progress_callback: Callable[[float, str, str], None] | None = None,
     ) -> SyncResult:
@@ -256,6 +260,7 @@ class IncrementalETL:
                         cancel_event,
                         progress_callback,
                         repair_revision,
+                        skip_failed_stocks=skip_failed_stocks,
                     )
             finally:
                 source.close()
@@ -808,6 +813,8 @@ class IncrementalETL:
         calendar: tuple[date, ...],
         window: DateRange,
         modes: SyncModes,
+        *,
+        skipped_codes: frozenset[str] = frozenset(),
     ) -> Iterator[Update]:
         stocks = _merge(
             read("stock_basic"),
@@ -891,6 +898,8 @@ class IncrementalETL:
                 if covered
                 else stocks
             )
+            if skipped_codes:
+                active = active.filter(~pl.col("ts_code").is_in(sorted(skipped_codes)))
             yearly_prior, rule_history = _load_daily_context(
                 read, calendar, window, active
             )
@@ -963,6 +972,8 @@ class IncrementalETL:
         revision: int,
         baseline: Path,
         corrected_codes: set[str],
+        *,
+        skip_failed_stocks: bool = False,
     ) -> set[Partition]:
         """Reject stale staging instead of falling back to a full download."""
         root = self._config.data_dir
@@ -995,25 +1006,45 @@ class IncrementalETL:
             ):
                 raise RepairUnavailable("Original sync record changed")
             records = {
-                Partition(scope, key): (state, rows)
-                for scope, key, state, rows in db.execute(
-                    """SELECT sync_scope, partition_key, status, rows_fetched
-                    FROM sync_checkpoints WHERE run_id=?""",
+                Partition(scope, key): (state, rows, error_msg)
+                for scope, key, state, rows, error_msg in db.execute(
+                    """SELECT sync_scope, partition_key, status, rows_fetched,
+                    error_message FROM sync_checkpoints WHERE run_id=?""",
                     (run_id,),
                 )
                 if scope not in {"plan", "publish"}
             }
-        pending = {part for part, (state, _) in records.items() if state == "PENDING"}
-        failed = {part for part, (state, _) in records.items() if state == "FAILED"}
+        pending = {
+            part for part, (state, _, _) in records.items() if state == "PENDING"
+        }
+        failed = {part for part, (state, _, _) in records.items() if state == "FAILED"}
         parquet = [file for file in files if file.suffix == ".parquet"]
         if (
             records.keys() != parts
             or pending
             or not failed
             or not all(part.scope == "stock" for part in failed)
-            or not corrected_codes.issubset({part.key for part in failed})
             or not parquet
         ):
+            raise RepairUnavailable(
+                "Repair requires a finished download with failed stocks only"
+            )
+        if skip_failed_stocks:
+            stock_total = sum(1 for part in parts if part.scope == "stock")
+            if (
+                corrected_codes
+                or stock_total == 0
+                or len(failed) > _MAX_SKIP_FAILED_STOCKS
+                or len(failed) / stock_total > _MAX_SKIP_FAILED_RATIO
+                or any(
+                    public_sync_error(records[part][2]) not in _STOCK_ERRORS
+                    for part in failed
+                )
+            ):
+                raise RepairUnavailable(
+                    "Skip-failed publish requires <=20 and <=1% bad stock partitions"
+                )
+        elif not corrected_codes.issubset({part.key for part in failed}):
             raise RepairUnavailable(
                 "Repair requires a finished download with failed stocks only"
             )
@@ -1045,7 +1076,7 @@ class IncrementalETL:
         }
         if any(
             stats.get(part) != (rows, 1)
-            for part, (state, rows) in records.items()
+            for part, (state, rows, _) in records.items()
             if state == "DONE"
         ):
             raise RepairUnavailable("Completed staging fragments are incomplete")
@@ -1059,12 +1090,18 @@ class IncrementalETL:
         cancel_event: Event | None,
         progress_callback: Callable[[float, str, str], None] | None,
         repair_revision: int | None,
+        *,
+        skip_failed_stocks: bool = False,
     ) -> SyncResult:
         initialize_database(self._db)
         if cancel_event is not None and cancel_event.is_set():
             raise SyncCancelled
         baseline = reconcile_publication(self._config)
         repair_parts = None
+        if skip_failed_stocks and repair_revision is None:
+            raise RepairUnavailable(
+                "Skipping failed stocks requires the original BaoStock run"
+            )
         if repair_revision is not None:
             if run_id is None or not isinstance(source, BaoStockProvider):
                 raise RepairUnavailable("Repair requires the original BaoStock run")
@@ -1074,6 +1111,7 @@ class IncrementalETL:
                 repair_revision,
                 baseline,
                 set(source.market_corrections),
+                skip_failed_stocks=skip_failed_stocks,
             )
         run_id, done = self._run(
             source, window, run_id, repairing=repair_parts is not None
@@ -1144,34 +1182,38 @@ class IncrementalETL:
                 return self._partial(run_id, ((plan, message),))
             self._register(run_id, parts)
             done_parts = self._checkpoints(run_id)
-            try:
-                failures = self._download(
-                    source,
-                    window,
-                    run_id,
-                    directory,
-                    (
-                        part
-                        for part in parts
-                        if (
-                            part in repair_parts
-                            if repair_parts is not None
-                            else part not in done_parts
-                        )
-                    ),
-                    frozenset(
-                        day for day in calendar if window.start <= day <= window.end
-                    ),
-                    cancel_event,
-                    progress_callback,
-                )
-            except SyncCancelled:
-                with transaction(self._db, immediate=True) as db:
-                    db.execute(
-                        "UPDATE data_sync_runs SET status='PARTIAL' WHERE id=?",
-                        (run_id,),
+            failures: tuple[tuple[Partition, str], ...]
+            if skip_failed_stocks and repair_parts is not None:
+                failures = ()
+            else:
+                try:
+                    failures = self._download(
+                        source,
+                        window,
+                        run_id,
+                        directory,
+                        (
+                            part
+                            for part in parts
+                            if (
+                                part in repair_parts
+                                if repair_parts is not None
+                                else part not in done_parts
+                            )
+                        ),
+                        frozenset(
+                            day for day in calendar if window.start <= day <= window.end
+                        ),
+                        cancel_event,
+                        progress_callback,
                     )
-                raise
+                except SyncCancelled:
+                    with transaction(self._db, immediate=True) as db:
+                        db.execute(
+                            "UPDATE data_sync_runs SET status='PARTIAL' WHERE id=?",
+                            (run_id,),
+                        )
+                    raise
         if cancel_event is not None and cancel_event.is_set():
             with transaction(self._db, immediate=True) as db:
                 db.execute(
@@ -1181,8 +1223,33 @@ class IncrementalETL:
         if failures:
             return self._partial(run_id, failures)
 
-        incoming = self._load(directory, parts)
-        if self._awaiting_review(run_id):
+        skipped_parts = (
+            repair_parts if (skip_failed_stocks and repair_parts is not None) else set()
+        )
+        skipped_codes = frozenset(part.key for part in skipped_parts)
+        load_parts = (
+            [part for part in parts if part not in skipped_parts]
+            if skipped_parts
+            else parts
+        )
+        incoming = self._load(directory, load_parts)
+        if skip_failed_stocks and skipped_parts:
+            bad = self._late_stock_issues(incoming, load_parts, window)
+            if bad:
+                self._stage(run_id, directory, 0, bad)
+                return self._partial(
+                    run_id,
+                    tuple(
+                        (record.partition, record.error or ValidationCode.UNITS)
+                        for record in bad
+                    ),
+                )
+            logging.getLogger(__name__).warning(
+                "SYNC_PUBLISH_SKIPPING_FAILED_STOCKS run_id=%s skipped=%s",
+                run_id,
+                sorted(skipped_codes),
+            )
+        elif self._awaiting_review(run_id):
             # Download completion is not market approval. Local validation can
             # find more errors, but cannot clear a hold or switch CURRENT.
             bad = self._late_stock_issues(incoming, parts, window)
@@ -1217,7 +1284,14 @@ class IncrementalETL:
                 ):
                     check_cancel()
                     yield converted
-            for update in self._updates(read, incoming, calendar, window, modes):
+            for update in self._updates(
+                read,
+                incoming,
+                calendar,
+                window,
+                modes,
+                skipped_codes=skipped_codes,
+            ):
                 check_cancel()
                 yield update
             modes.record(read.directory, run_id)
