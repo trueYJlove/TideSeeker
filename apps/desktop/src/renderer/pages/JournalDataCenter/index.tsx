@@ -228,6 +228,7 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['journal-trades'] }),
       queryClient.invalidateQueries({ queryKey: ['stock-attribution'] }),
+      queryClient.invalidateQueries({ queryKey: ['screening-snapshot'] }),
     ]);
   };
 

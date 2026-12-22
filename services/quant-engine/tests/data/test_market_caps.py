@@ -170,7 +170,7 @@ def test_legacy_v7_unknown_is_not_promoted_and_close_correction_drops_stale_valu
     assert current["total_mv"] == 2000
     assert current["circ_mv"] is None
     with transaction(config.database_path) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (8,)
+        assert db.execute("PRAGMA user_version").fetchone() == (9,)
 
 
 def test_suspension_and_other_symbols_never_inherit_a_traded_cap(

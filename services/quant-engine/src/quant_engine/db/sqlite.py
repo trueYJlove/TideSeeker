@@ -231,6 +231,9 @@ _MIGRATIONS = (
                 OR c.error_message GLOB 'SYNC_REPAIR_EVIDENCE_MISMATCH*')
           )""",
     ),
+    (
+        "ALTER TABLE daily_screening_snapshots ADD COLUMN guidance_json TEXT",
+    ),
 )
 
 

@@ -1230,6 +1230,60 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** HoldingAdvisory */
+        HoldingAdvisory: {
+            /** Trade Id */
+            trade_id: number;
+            /** Ts Code */
+            ts_code: string;
+            /** Name */
+            name?: string | null;
+            /** Industry L1 */
+            industry_l1?: string | null;
+            /**
+             * Entry Date
+             * Format: date
+             */
+            entry_date: string;
+            /** Entry Price */
+            entry_price: number;
+            /** Entry Shares */
+            entry_shares: number;
+            /** Holding Trading Days */
+            holding_trading_days: number;
+            /** Rebalance Period Days */
+            rebalance_period_days: number;
+            /** Is Rebalance Due */
+            is_rebalance_due: boolean;
+            /** Current Close */
+            current_close?: number | null;
+            /** Unrealized Return Pct */
+            unrealized_return_pct?: number | null;
+            /** Current Rank */
+            current_rank?: number | null;
+            /** Current Score */
+            current_score?: number | null;
+            /** Sell Rank Buffer */
+            sell_rank_buffer?: number | null;
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "SELL" | "TRIM" | "WATCH" | "HOLD";
+            /** Reason Code */
+            reason_code: string;
+            /** Reason Text */
+            reason_text: string;
+            /** Risk Warnings */
+            risk_warnings?: string[];
+            /**
+             * Strategy Linked
+             * @default true
+             */
+            strategy_linked: boolean;
+        } & {
+            [key: string]: unknown;
+        };
         /** IndexCoverage */
         IndexCoverage: {
             /** Start */
@@ -1644,6 +1698,14 @@ export interface components {
             max_position_weight?: number | null;
             /** Market Vol 20D */
             market_vol_20d?: number | null;
+            /** Sell Rank Buffer */
+            sell_rank_buffer?: number | null;
+            /** Rebalance Period Days */
+            rebalance_period_days?: number | null;
+            /** Exposure Mode */
+            exposure_mode?: string | null;
+            /** Holding Advisories */
+            holding_advisories?: components["schemas"]["HoldingAdvisory"][];
         } & {
             [key: string]: unknown;
         };
@@ -1699,6 +1761,22 @@ export interface components {
             universe_size: number;
             /** Candidates */
             candidates: components["schemas"]["ScreeningSnapshotCandidate"][];
+            /** Target Exposure */
+            target_exposure?: number | null;
+            /** Target Positions */
+            target_positions?: number | null;
+            /** Max Position Weight */
+            max_position_weight?: number | null;
+            /** Market Vol 20D */
+            market_vol_20d?: number | null;
+            /** Sell Rank Buffer */
+            sell_rank_buffer?: number | null;
+            /** Rebalance Period Days */
+            rebalance_period_days?: number | null;
+            /** Exposure Mode */
+            exposure_mode?: string | null;
+            /** Holding Advisories */
+            holding_advisories?: components["schemas"]["HoldingAdvisory"][];
         } & {
             [key: string]: unknown;
         };

@@ -24,9 +24,209 @@ type Strategy = components['schemas']['StrategyMetadata'];
 type SnapshotSummary = components['schemas']['ScreeningSnapshotSummary'];
 type Snapshot = components['schemas']['ScreeningSnapshotResponse'];
 type Candidate = components['schemas']['ScreeningSnapshotCandidate'];
+type ScreeningRun = components['schemas']['ScreeningRunResponse'];
+type HoldingAdvisory = components['schemas']['HoldingAdvisory'];
 type CandidateAction = NonNullable<components['schemas']['ScreeningCandidatePatchRequest']['user_action']>;
 type ManualRegime = NonNullable<components['schemas']['ScreeningRunRequest']['manual_override']>;
 type ScreeningStatus = 'idle' | 'ok' | 'no_regime' | 'cash_only';
+
+interface StrategyGuidance {
+  target_exposure: number | null;
+  target_positions: number | null;
+  max_position_weight: number | null;
+  market_vol_20d: number | null;
+  sell_rank_buffer: number | null;
+  rebalance_period_days: number | null;
+  exposure_mode: string | null;
+}
+
+const ADVISORY_META: Record<HoldingAdvisory['action'], { label: string; badgeClass: string }> = {
+  SELL: { label: '建议卖出', badgeClass: 'border-rise/30 bg-rise-soft text-rise' },
+  TRIM: { label: '建议减仓', badgeClass: 'border-warning/30 bg-warning-soft text-warning' },
+  WATCH: { label: '观察', badgeClass: 'border-tide/30 bg-tide-soft text-tide-ink' },
+  HOLD: { label: '继续持有', badgeClass: 'border-fall/30 bg-fall-soft text-fall' },
+};
+
+const RISK_WARNING_LABELS: Record<string, string> = {
+  SUSPENDED: '停牌',
+  LIMIT_DOWN: '跌停',
+  ST: 'ST',
+};
+
+function hasGuidance(guidance: StrategyGuidance | null): guidance is StrategyGuidance {
+  if (!guidance) return false;
+  return (
+    guidance.target_exposure !== null
+    || guidance.target_positions !== null
+    || guidance.max_position_weight !== null
+    || guidance.market_vol_20d !== null
+    || guidance.rebalance_period_days !== null
+  );
+}
+
+function StrategyGuidanceStrip({ guidance }: { guidance: StrategyGuidance }) {
+  const exposurePct = guidance.target_exposure !== null ? `${Math.round(guidance.target_exposure * 100)}%` : '—';
+  const maxPos = guidance.target_positions !== null ? `${guidance.target_positions} 只` : '—';
+  const singleCap = guidance.max_position_weight !== null ? `${Math.round(guidance.max_position_weight * 100)}%` : '—';
+  const volText = guidance.market_vol_20d !== null ? `${formatNullableNumber(guidance.market_vol_20d * 100, 1)}%` : '—';
+  const cycleText = guidance.rebalance_period_days !== null
+    ? guidance.sell_rank_buffer !== null
+      ? `${guidance.rebalance_period_days} 日 / #${guidance.sell_rank_buffer}`
+      : `${guidance.rebalance_period_days} 日`
+    : '—';
+
+  return (
+    <div
+      className="meta-row border-t border-line bg-surface/40 px-5 py-2.5 tabular-nums"
+      aria-label="策略仓位指引"
+    >
+      <span className="font-semibold text-ink">次日执行指引</span>
+      <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+      <span>建议总仓位 <strong className="ml-0.5 font-mono font-semibold text-ink">{exposurePct}</strong></span>
+      <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+      <span>目标持股 <strong className="ml-0.5 font-mono font-semibold text-ink">{maxPos}</strong></span>
+      <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+      <span>单票上限 <strong className="ml-0.5 font-mono font-semibold text-ink">{singleCap}</strong></span>
+      <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+      <span>20日波动率 <strong className="ml-0.5 font-mono font-semibold text-ink">{volText}</strong></span>
+      <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+      <span>调仓 / 缓冲 <strong className="ml-0.5 font-mono font-semibold text-ink">{cycleText}</strong></span>
+    </div>
+  );
+}
+
+function HoldingAdvisoryPanel({
+  advisories,
+  strategyId,
+  tradeDate,
+  onOpenStock,
+  onOpenJournal,
+}: {
+  advisories: HoldingAdvisory[];
+  strategyId: string;
+  tradeDate: string;
+  onOpenStock?: (context: StockContext) => void;
+  onOpenJournal?: () => void;
+}) {
+  const counts = useMemo(() => {
+    const result = { SELL: 0, TRIM: 0, WATCH: 0, HOLD: 0 };
+    for (const item of advisories) {
+      result[item.action] += 1;
+    }
+    return result;
+  }, [advisories]);
+
+  return (
+    <section className="panel-surface mb-4 overflow-hidden" aria-labelledby="holding-advisory-title">
+      <div className="panel-header">
+        <div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <AlertTriangle size={16} className={counts.SELL > 0 ? 'text-rise' : counts.TRIM > 0 ? 'text-warning' : 'text-tide-ink'} aria-hidden="true" />
+            <h2 className="text-base font-semibold text-ink" id="holding-advisory-title">持仓卖出与调仓提醒</h2>
+            <span className="font-mono text-xs tabular-nums text-muted">{tradeDate}</span>
+          </div>
+          <p className="mt-0.5 text-xs text-muted">
+            基于交易台账中未平仓记录与当前策略规则生成，仅供次日开盘人工参考。
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
+          {counts.SELL > 0 && <span className="rounded-md border border-rise/30 bg-rise-soft px-2 py-0.5 font-semibold text-rise">建议卖出 {counts.SELL}</span>}
+          {counts.TRIM > 0 && <span className="rounded-md border border-warning/30 bg-warning-soft px-2 py-0.5 font-semibold text-warning">建议减仓 {counts.TRIM}</span>}
+          {counts.WATCH > 0 && <span className="rounded-md border border-tide/30 bg-tide-soft px-2 py-0.5 font-semibold text-tide-ink">观察 {counts.WATCH}</span>}
+          {counts.HOLD > 0 && <span className="rounded-md border border-fall/30 bg-fall-soft px-2 py-0.5 font-semibold text-fall">继续持有 {counts.HOLD}</span>}
+        </div>
+      </div>
+      <div className="overflow-x-auto border-t border-line">
+        <table className="w-full text-left text-xs">
+          <thead className="bg-surface text-xs font-medium text-muted">
+            <tr>
+              <th className="px-4 py-2.5">建议</th>
+              <th className="px-3 py-2.5">标的</th>
+              <th className="px-3 py-2.5 text-right">持仓进度</th>
+              <th className="px-3 py-2.5 text-right">成本 / 现价</th>
+              <th className="px-3 py-2.5 text-right">浮盈</th>
+              <th className="px-3 py-2.5 text-right">排名 / 缓冲线</th>
+              <th className="px-3 py-2.5">理由</th>
+              <th className="px-4 py-2.5">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            {advisories.map((item) => {
+              const meta = ADVISORY_META[item.action];
+              const retPct = finiteNumber(item.unrealized_return_pct);
+              const warnings = item.risk_warnings ?? [];
+              return (
+                <tr key={item.trade_id} className="border-t border-line/70 hover:bg-surface/60">
+                  <td className="whitespace-nowrap px-4 py-2.5">
+                    <span className={`inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-semibold ${meta.badgeClass}`}>
+                      {meta.label}
+                    </span>
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-semibold text-ink">{item.name ?? '—'}</span>
+                      {!item.strategy_linked && (
+                        <span className="rounded bg-surface-raised px-1.5 py-0.5 text-[11px] text-muted">未关联策略</span>
+                      )}
+                      {warnings.map((code) => (
+                        <span key={code} className="rounded bg-rise-soft px-1.5 py-0.5 text-[11px] font-semibold text-rise">
+                          {RISK_WARNING_LABELS[code] ?? code}
+                        </span>
+                      ))}
+                    </div>
+                    <div className="mt-0.5 font-mono text-xs text-muted">{item.ts_code} · 买入 {item.entry_date}</div>
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">
+                    <span className={item.is_rebalance_due ? 'font-semibold text-warning' : 'text-ink'}>
+                      {item.holding_trading_days} / {item.rebalance_period_days} 日
+                    </span>
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-ink">
+                    {formatNullableNumber(item.entry_price, 2)} / {formatNullableNumber(item.current_close, 2)}
+                  </td>
+                  <td className={`whitespace-nowrap px-3 py-2.5 text-right font-semibold tabular-nums ${changeTone(retPct)}`}>
+                    {formatPercent(retPct)}
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-ink">
+                    {item.current_rank !== null ? `#${item.current_rank}` : '池外'}
+                    {item.sell_rank_buffer !== null ? ` / #${item.sell_rank_buffer}` : ''}
+                  </td>
+                  <td className="min-w-[220px] max-w-[360px] px-3 py-2.5 leading-5 text-secondary">
+                    {item.reason_text}
+                  </td>
+                  <td className="whitespace-nowrap px-4 py-2.5">
+                    <div className="flex items-center gap-1.5">
+                      {onOpenStock && (
+                        <button
+                          className="button-secondary button-sm"
+                          type="button"
+                          onClick={() => onOpenStock({
+                            tsCode: item.ts_code,
+                            strategyId,
+                            tradeDate,
+                            source: 'today',
+                            returnTo: 'today',
+                          })}
+                        >
+                          个股归因
+                        </button>
+                      )}
+                      {onOpenJournal && (
+                        <button className="button-secondary button-sm" type="button" onClick={onOpenJournal}>
+                          去台账平仓
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
 
 const MANUAL_REGIMES: Array<{ value: ManualRegime; label: string }> = [
   { value: 'BULL_LARGE', label: '大盘趋势' },
@@ -473,11 +673,28 @@ function ContributionDock({ candidate, onClose, onUpdateCandidate }: {
   );
 }
 
-function CandidateRow({ candidate, snapshot, maxScore, selected, onSelect, onOpenStock, onCreateJournalDraft, onUpdateCandidate }: {
+function CandidateRow({
+  candidate,
+  snapshot,
+  maxScore,
+  selected,
+  markOpen,
+  openUpward,
+  onToggleMark,
+  onCloseMark,
+  onSelect,
+  onOpenStock,
+  onCreateJournalDraft,
+  onUpdateCandidate,
+}: {
   candidate: Candidate;
   snapshot: Snapshot;
   maxScore: number;
   selected: boolean;
+  markOpen: boolean;
+  openUpward: boolean;
+  onToggleMark: () => void;
+  onCloseMark: () => void;
   onSelect: (row: HTMLTableRowElement) => void;
   onOpenStock?: (context: StockContext) => void;
   onCreateJournalDraft?: (draft: JournalDraft) => void;
@@ -489,6 +706,7 @@ function CandidateRow({ candidate, snapshot, maxScore, selected, onSelect, onOpe
   const [userNote, setUserNote] = useState(candidate.user_note ?? '');
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
   const stopRowClick = (event: React.MouseEvent<HTMLElement>) => event.stopPropagation();
 
   useEffect(() => {
@@ -496,11 +714,34 @@ function CandidateRow({ candidate, snapshot, maxScore, selected, onSelect, onOpe
     setUserNote(candidate.user_note ?? '');
   }, [candidate.user_action, candidate.user_note]);
 
+  useEffect(() => {
+    if (!markOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (popoverRef.current && !popoverRef.current.contains(event.target as Node)) {
+        onCloseMark();
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        onCloseMark();
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [markOpen, onCloseMark]);
+
   const saveInlineMark = async () => {
     setSaving(true);
     setSaveError(null);
     try {
       await onUpdateCandidate(candidate, { user_action: userAction || null, user_note: userNote || null });
+      onCloseMark();
     } catch (cause) {
       setSaveError(cause instanceof ApiRequestError ? cause.apiError.message : '保存候选标记失败，请稍后重试。');
     } finally {
@@ -577,30 +818,55 @@ function CandidateRow({ candidate, snapshot, maxScore, selected, onSelect, onOpe
           <button className="button-secondary button-sm" type="button" onClick={(event) => { stopRowClick(event); onCreateJournalDraft?.({ tsCode: candidate.ts_code, snapshotId: snapshot.id, signalDate: snapshot.trade_date }); }}>
             记一笔交易
           </button>
-          <details className="relative" onClick={stopRowClick}>
-            <summary className="cursor-pointer list-none rounded-md border border-line bg-panel px-2 py-1 text-xs font-medium text-secondary hover:border-line-strong hover:text-ink">
+          <div className="relative" ref={popoverRef} onClick={stopRowClick}>
+            <button
+              type="button"
+              aria-expanded={markOpen}
+              onClick={(event) => {
+                stopRowClick(event);
+                setSaveError(null);
+                onToggleMark();
+              }}
+              className={`cursor-pointer rounded-md border px-2 py-1 text-xs font-medium transition-colors ${markOpen ? 'border-tide bg-tide-soft text-tide-ink' : 'border-line bg-panel text-secondary hover:border-line-strong hover:text-ink'}`}
+            >
               行内标记
-            </summary>
-            <div className="absolute right-0 z-10 mt-1 w-60 rounded-xl border border-line bg-panel p-3 shadow-panel">
-              <label className="field-label">
-                个人标记
-                <select className="field-input !min-h-9" aria-label={`个人标记 ${candidate.ts_code}`} value={userAction} onChange={(event) => setUserAction(event.target.value as CandidateAction | '')} onClick={stopRowClick}>
-                  <option value="">无标记</option>
-                  <option value="WATCH">关注</option>
-                  <option value="BOUGHT">已买入</option>
-                  <option value="SKIPPED">跳过</option>
-                </select>
-              </label>
-              <label className="field-label mt-2">
-                备注
-                <input className="field-input !min-h-9" aria-label={`候选备注 ${candidate.ts_code}`} value={userNote} maxLength={500} onChange={(event) => setUserNote(event.target.value)} onClick={stopRowClick} />
-              </label>
-              {saveError && <p className="mt-2 text-xs text-rise" role="alert">{saveError}</p>}
-              <button className="button-secondary button-sm mt-2 w-full" type="button" disabled={saving || userNote.length > 500} onClick={(event) => { stopRowClick(event); void saveInlineMark(); }}>
-                {saving ? '正在保存…' : '保存标记与备注'}
-              </button>
-            </div>
-          </details>
+            </button>
+            {markOpen && (
+              <div className={`absolute right-0 z-20 w-60 rounded-xl border border-line bg-panel p-3 shadow-panel ${openUpward ? 'bottom-full mb-1.5' : 'top-full mt-1.5'}`}>
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-ink">快捷标记</span>
+                  <button
+                    type="button"
+                    aria-label="关闭行内标记"
+                    className="rounded p-0.5 text-muted hover:bg-surface hover:text-ink"
+                    onClick={(event) => {
+                      stopRowClick(event);
+                      onCloseMark();
+                    }}
+                  >
+                    <X size={14} aria-hidden="true" />
+                  </button>
+                </div>
+                <label className="field-label">
+                  个人标记
+                  <select className="field-input !min-h-9" aria-label={`个人标记 ${candidate.ts_code}`} value={userAction} onChange={(event) => setUserAction(event.target.value as CandidateAction | '')} onClick={stopRowClick}>
+                    <option value="">无标记</option>
+                    <option value="WATCH">关注</option>
+                    <option value="BOUGHT">已买入</option>
+                    <option value="SKIPPED">跳过</option>
+                  </select>
+                </label>
+                <label className="field-label mt-2">
+                  备注
+                  <input className="field-input !min-h-9" aria-label={`候选备注 ${candidate.ts_code}`} value={userNote} maxLength={500} onChange={(event) => setUserNote(event.target.value)} onClick={stopRowClick} />
+                </label>
+                {saveError && <p className="mt-2 text-xs text-rise" role="alert">{saveError}</p>}
+                <button className="button-secondary button-sm mt-2 w-full" type="button" disabled={saving || userNote.length > 500} onClick={(event) => { stopRowClick(event); void saveInlineMark(); }}>
+                  {saving ? '正在保存…' : '保存标记与备注'}
+                </button>
+              </div>
+            )}
+          </div>
           <ArrowUpRight size={14} className="text-tide-ink" aria-hidden="true" />
         </div>
       </td>
@@ -643,6 +909,7 @@ export function TodayDashboardPage({
   onSelectedSnapshotIdChange,
   onOpenStock,
   onCreateJournalDraft,
+  onOpenJournal,
 }: {
   historyView?: SnapshotHistoryView;
   onHistoryViewChange?: (view: SnapshotHistoryView) => void;
@@ -650,6 +917,7 @@ export function TodayDashboardPage({
   onSelectedSnapshotIdChange?: (snapshotId: number | null) => void;
   onOpenStock?: (context: StockContext) => void;
   onCreateJournalDraft?: (draft: JournalDraft) => void;
+  onOpenJournal?: () => void;
 } = {}) {
   const { engine } = useJobStore();
   const ready = engine.status === 'READY';
@@ -671,9 +939,11 @@ export function TodayDashboardPage({
     onSelectedSnapshotIdChange?.(snapshotId);
   };
   const [screeningStatus, setScreeningStatus] = useState<ScreeningStatus>('idle');
+  const [lastRun, setLastRun] = useState<ScreeningRun | null>(null);
   const [screeningError, setScreeningError] = useState<ApiError | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [selectedCandidateCode, setSelectedCandidateCode] = useState<string | null>(null);
+  const [openMarkCode, setOpenMarkCode] = useState<string | null>(null);
   const candidateTriggerRef = useRef<HTMLTableRowElement | null>(null);
   const didPrefillDate = useRef(false);
 
@@ -726,12 +996,15 @@ export function TodayDashboardPage({
   }, [selectedCandidate]);
 
   const closeCandidate = useCallback(() => setSelectedCandidateCode(null), []);
+  const closeMark = useCallback(() => setOpenMarkCode(null), []);
   const changeHistory = (strategyId: string, offset: number) => {
     setHistoryView({ strategyId, offset });
     setScreeningError(null);
     setSelectedSnapshotId(null);
     setScreeningStatus('idle');
+    setLastRun(null);
     setSelectedCandidateCode(null);
+    setOpenMarkCode(null);
   };
 
   const runScreening = async (event: React.FormEvent<HTMLFormElement>) => {
@@ -755,8 +1028,10 @@ export function TodayDashboardPage({
       }
       await queryClient.invalidateQueries({ queryKey: ['screening-snapshots', strategyId] });
       if (!mounted.current) return;
+      setLastRun(response);
       setScreeningStatus(response.status);
       setSelectedCandidateCode(null);
+      setOpenMarkCode(null);
       setSelectedSnapshotId(response.status === 'ok' ? response.snapshot_id : null);
     } catch (cause) {
       const apiError = cause instanceof ApiRequestError ? cause.apiError : null;
@@ -779,9 +1054,11 @@ export function TodayDashboardPage({
     }
     const id = Number(value);
     if (!Number.isSafeInteger(id)) return;
+    setLastRun(null);
     setSelectedSnapshotId(id);
     setScreeningStatus('ok');
     setSelectedCandidateCode(null);
+    setOpenMarkCode(null);
   };
 
   const chooseManualOverride = () => {
@@ -810,6 +1087,26 @@ export function TodayDashboardPage({
     if (!snapshot?.candidates.length) return 100;
     return Math.max(1, ...snapshot.candidates.map((item) => finiteNumber(item.total_score) ?? 0));
   }, [snapshot?.candidates]);
+  const activeGuidance: StrategyGuidance | null = useMemo(() => {
+    const source = screeningStatus === 'ok' && snapshot ? snapshot : screeningStatus === 'cash_only' ? lastRun : null;
+    if (!source) return null;
+    return {
+      target_exposure: finiteNumber(source.target_exposure),
+      target_positions: finiteNumber(source.target_positions),
+      max_position_weight: finiteNumber(source.max_position_weight),
+      market_vol_20d: finiteNumber(source.market_vol_20d),
+      sell_rank_buffer: finiteNumber(source.sell_rank_buffer),
+      rebalance_period_days: finiteNumber(source.rebalance_period_days),
+      exposure_mode: typeof source.exposure_mode === 'string' ? source.exposure_mode : null,
+    };
+  }, [lastRun, screeningStatus, snapshot]);
+  const holdingAdvisories: HoldingAdvisory[] = useMemo(() => {
+    if (screeningStatus === 'ok' && snapshot) return snapshot.holding_advisories ?? [];
+    if (screeningStatus === 'cash_only' && lastRun) return lastRun.holding_advisories ?? [];
+    return [];
+  }, [lastRun, screeningStatus, snapshot]);
+  const advisoryStrategyId = (screeningStatus === 'ok' && snapshot ? snapshot.strategy_id : lastRun?.strategy_id) ?? strategyId;
+  const advisoryTradeDate = (screeningStatus === 'ok' && snapshot ? snapshot.trade_date : lastRun?.trade_date) ?? tradeDate;
 
   return (
     <div>
@@ -897,84 +1194,126 @@ export function TodayDashboardPage({
 
       {emptyRegime && <div className="mb-5"><StateObservationCard regime={null} /></div>}
       {screeningStatus === 'no_regime' && <div className="mb-5"><BoundaryCard status="no_regime" onChooseOverride={chooseManualOverride} /></div>}
-      {screeningStatus === 'cash_only' && <div className="mb-5"><BoundaryCard status="cash_only" onChooseOverride={chooseManualOverride} /></div>}
+      {screeningStatus === 'cash_only' && (
+        <div className="mb-5 space-y-3">
+          <BoundaryCard status="cash_only" onChooseOverride={chooseManualOverride} />
+          {hasGuidance(activeGuidance) && (
+            <div className="panel-surface overflow-hidden">
+              <StrategyGuidanceStrip guidance={activeGuidance} />
+            </div>
+          )}
+          {holdingAdvisories.length > 0 && (
+            <HoldingAdvisoryPanel
+              advisories={holdingAdvisories}
+              strategyId={advisoryStrategyId}
+              tradeDate={advisoryTradeDate}
+              {...(onOpenStock ? { onOpenStock } : {})}
+              {...(onOpenJournal ? { onOpenJournal } : {})}
+            />
+          )}
+        </div>
+      )}
       {screeningStatus === 'ok' && selectedSnapshotId !== null && snapshotQuery.isLoading && (
         <div className="panel-surface mb-5 flex min-h-24 items-center justify-center text-sm text-muted">已保存快照，正在读取候选与归因…</div>
       )}
 
       {screeningStatus === 'ok' && selectedSnapshotId !== null && snapshot && (
-        <div className={`grid items-start gap-4 transition-opacity duration-150 ${snapshotQuery.isPlaceholderData ? 'opacity-80' : 'opacity-100'} ${selectedCandidate ? 'xl:grid-cols-[minmax(0,1.35fr)_minmax(380px,0.85fr)] 2xl:grid-cols-[minmax(0,1fr)_min(34vw,46rem)]' : 'grid-cols-1'}`}>
-          <section className="panel-surface min-w-0 overflow-hidden" aria-labelledby="candidate-title">
-            <div className="panel-header">
-              <div>
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <CheckCircle2 size={16} className="text-fall" aria-hidden="true" />
-                  <h2 className="text-base font-semibold text-ink" id="candidate-title">候选清单</h2>
-                  <span className="font-mono text-xs font-semibold tabular-nums text-tide-ink">{snapshot.trade_date}</span>
-                  {snapshot.is_manual_override && <span className="border-l-2 border-warning pl-2 text-xs font-semibold text-warning">人工覆写视角</span>}
-                </div>
-                <p className="mt-0.5 text-xs tabular-nums text-muted">
-                  {snapshot.strategy_id} · {regimeLabel(snapshot.effective_regime)} · {formatNullableNumber(snapshot.candidates.length, 0)} 只候选 · 快照 #{snapshot.id}
-                </p>
-              </div>
-              <span className="inline-flex items-center gap-1.5 text-xs text-muted">
-                <Layers3 size={14} aria-hidden="true" />
-                点击一行或按回车查看因子贡献
-              </span>
-            </div>
-
-            {snapshot.candidates.length === 0 ? (
-              <div className="flex min-h-[220px] flex-col items-center justify-center px-6 text-center">
-                <div className="flex size-11 items-center justify-center rounded-xl bg-surface-raised text-muted"><Layers3 size={20} /></div>
-                <h3 className="mt-3 text-sm font-semibold text-ink">当前策略没有排名候选</h3>
-                <p className="mt-1 max-w-lg text-xs leading-5 text-muted">本次快照没有候选记录。请核对当时的策略配置、股票池与数据覆盖；仅凭空列表不能判断是否为空仓策略。</p>
-              </div>
-            ) : (
-              <div className="candidate-list workspace-table overflow-auto">
-                <table className="candidate-list-table w-full text-left text-xs">
-                  <thead className="sticky top-0 z-[1] bg-surface text-xs font-medium text-muted">
-                    <tr>
-                      <th className="px-3 py-3">#</th>
-                      <th className="px-3 py-3">标的</th>
-                      <th className="px-3 py-3">行业</th>
-                      <th className="px-3 py-3 text-right">收盘价</th>
-                      <th className="px-3 py-3 text-right">涨跌幅</th>
-                      <th className="px-3 py-3 text-right">综合评分</th>
-                      <th className="candidate-overview px-3 py-3">因子贡献概览</th>
-                      <th className="px-3 py-3">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {snapshot.candidates.map((candidate) => (
-                      <CandidateRow
-                        candidate={candidate}
-                        snapshot={snapshot}
-                        maxScore={maxScore}
-                        selected={selectedCandidate?.ts_code === candidate.ts_code && selectedCandidate?.rank_no === candidate.rank_no}
-                        {...(onOpenStock ? { onOpenStock } : {})}
-                        {...(onCreateJournalDraft ? { onCreateJournalDraft } : {})}
-                        onUpdateCandidate={persistCandidate}
-                        onSelect={(row) => {
-                          candidateTriggerRef.current = row;
-                          setSelectedCandidateCode(candidate.ts_code);
-                        }}
-                        key={`${candidate.ts_code}-${candidate.rank_no}`}
-                      />
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </section>
-
-          {selectedCandidate && (
-            <ContributionDock
-              candidate={selectedCandidate}
-              onClose={closeCandidate}
-              onUpdateCandidate={updateCandidate}
+        <>
+          {holdingAdvisories.length > 0 && (
+            <HoldingAdvisoryPanel
+              advisories={holdingAdvisories}
+              strategyId={advisoryStrategyId}
+              tradeDate={advisoryTradeDate}
+              {...(onOpenStock ? { onOpenStock } : {})}
+              {...(onOpenJournal ? { onOpenJournal } : {})}
             />
           )}
-        </div>
+          <div className={`grid items-start gap-4 transition-opacity duration-150 ${snapshotQuery.isPlaceholderData ? 'opacity-80' : 'opacity-100'} ${selectedCandidate ? 'xl:grid-cols-[minmax(0,1.35fr)_minmax(380px,0.85fr)] 2xl:grid-cols-[minmax(0,1fr)_min(34vw,46rem)]' : 'grid-cols-1'}`}>
+            <section className="panel-surface min-w-0 overflow-hidden" aria-labelledby="candidate-title">
+              <div className="panel-header">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <CheckCircle2 size={16} className="text-fall" aria-hidden="true" />
+                    <h2 className="text-base font-semibold text-ink" id="candidate-title">候选清单</h2>
+                    <span className="font-mono text-xs font-semibold tabular-nums text-tide-ink">{snapshot.trade_date}</span>
+                    {snapshot.is_manual_override && <span className="border-l-2 border-warning pl-2 text-xs font-semibold text-warning">人工覆写视角</span>}
+                  </div>
+                  <p className="mt-0.5 text-xs tabular-nums text-muted">
+                    {snapshot.strategy_id} · {regimeLabel(snapshot.effective_regime)} · {formatNullableNumber(snapshot.candidates.length, 0)} 只候选 · 快照 #{snapshot.id}
+                  </p>
+                </div>
+                <span className="inline-flex items-center gap-1.5 text-xs text-muted">
+                  <Layers3 size={14} aria-hidden="true" />
+                  点击一行或按回车查看因子贡献
+                </span>
+              </div>
+              {hasGuidance(activeGuidance) && <StrategyGuidanceStrip guidance={activeGuidance} />}
+
+              {snapshot.candidates.length === 0 ? (
+                <div className="flex min-h-[220px] flex-col items-center justify-center px-6 text-center">
+                  <div className="flex size-11 items-center justify-center rounded-xl bg-surface-raised text-muted"><Layers3 size={20} /></div>
+                  <h3 className="mt-3 text-sm font-semibold text-ink">当前策略没有排名候选</h3>
+                  <p className="mt-1 max-w-lg text-xs leading-5 text-muted">本次快照没有候选记录。请核对当时的策略配置、股票池与数据覆盖；仅凭空列表不能判断是否为空仓策略。</p>
+                </div>
+              ) : (
+                <>
+                  <div className="candidate-list workspace-table overflow-auto">
+                    <table className="candidate-list-table w-full text-left text-xs">
+                      <thead className="sticky top-0 z-[1] bg-surface text-xs font-medium text-muted">
+                        <tr>
+                          <th className="px-3 py-3">#</th>
+                          <th className="px-3 py-3">标的</th>
+                          <th className="px-3 py-3">行业</th>
+                          <th className="px-3 py-3 text-right">收盘价</th>
+                          <th className="px-3 py-3 text-right">涨跌幅</th>
+                          <th className="px-3 py-3 text-right">综合评分</th>
+                          <th className="candidate-overview px-3 py-3">因子贡献概览</th>
+                          <th className="px-3 py-3">操作</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {snapshot.candidates.map((candidate, index) => (
+                          <CandidateRow
+                            candidate={candidate}
+                            snapshot={snapshot}
+                            maxScore={maxScore}
+                            selected={selectedCandidate?.ts_code === candidate.ts_code && selectedCandidate?.rank_no === candidate.rank_no}
+                            markOpen={openMarkCode === candidate.ts_code}
+                            openUpward={snapshot.candidates.length >= 3 && index >= snapshot.candidates.length - 2}
+                            onToggleMark={() => setOpenMarkCode((current) => (current === candidate.ts_code ? null : candidate.ts_code))}
+                            onCloseMark={closeMark}
+                            {...(onOpenStock ? { onOpenStock } : {})}
+                            {...(onCreateJournalDraft ? { onCreateJournalDraft } : {})}
+                            onUpdateCandidate={persistCandidate}
+                            onSelect={(row) => {
+                              candidateTriggerRef.current = row;
+                              setOpenMarkCode(null);
+                              setSelectedCandidateCode(candidate.ts_code);
+                            }}
+                            key={`${candidate.ts_code}-${candidate.rank_no}`}
+                          />
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  {holdingAdvisories.length === 0 && (
+                    <div className="border-t border-line bg-surface/40 px-5 py-2.5 text-xs text-muted">
+                      实盘跟买后点击“记一笔交易”登记未平仓持仓，后续盘后生成候选清单时会自动提示继续持有、调仓换股或风控减仓。
+                    </div>
+                  )}
+                </>
+              )}
+            </section>
+
+            {selectedCandidate && (
+              <ContributionDock
+                candidate={selectedCandidate}
+                onClose={closeCandidate}
+                onUpdateCandidate={updateCandidate}
+              />
+            )}
+          </div>
+        </>
       )}
 
       {screeningStatus === 'ok' && selectedSnapshotId === null && (

@@ -787,7 +787,10 @@ export function BacktestLabPage({
                 </div>
               )}
               {isMfFocus && <p className="text-xs leading-5 text-muted">
-                {`中长线宏观自适应核心（牛市全沪深 / 防御期主板，≤5 支，单行业 ≤1 支）。定期调仓间隔为 ${numbers.rebalance_period_days || '20'} 个交易日，默认不因状态切换强制换仓，可在下方修改。`}
+                {`中长线宏观自适应核心（牛市全沪深 / 防御期主板，≤5 支，单行业 ≤1 支，叠加 22% 波动率控仓）。定期调仓间隔为 ${numbers.rebalance_period_days || '20'} 个交易日，可在下方修改。`}
+              </p>}
+              {isStFocus && <p className="text-xs leading-5 text-muted">
+                {`短线宏观自适应聚焦（牛市 ≤3 支全 A / 防御期 ≤2 支主板，单行业 ≤1 支，叠加 22% 波动率槽位控仓）。默认调仓间隔为 ${numbers.rebalance_period_days || '5'} 个交易日，可在下方修改。`}
               </p>}
               <div className="grid grid-cols-2 gap-3">
                 <label className="field-label">开始日期<input className="field-input" type="date" value={start} min={system.data?.market_date_bounds?.start ?? undefined} max={system.data?.market_date_bounds?.end ?? undefined} onChange={(event) => setStart(event.target.value)} /></label>
@@ -797,9 +800,6 @@ export function BacktestLabPage({
                 <select className="field-input" value={groups} onChange={(event) => setGroups(Number(event.target.value) as 5 | 10)}><option value={5}>5 组</option><option value={10}>10 组</option></select>
               </label>
               <button className="flex w-full items-center justify-between rounded-lg border border-line px-3 py-2.5 text-left text-xs font-semibold text-ink transition-colors hover:bg-surface" type="button" aria-expanded={settingsOpen} onClick={() => setSettingsOpen((value) => !value)}><span className="flex items-center gap-2"><Settings2 size={15} className="text-muted" />组合成本与约束</span><ChevronDown size={15} className={`text-muted transition-transform ${settingsOpen ? 'rotate-180' : ''}`} /></button>
-              {isStFocus && <p className="text-xs leading-5 text-muted">
-                {`短线宏观自适应聚焦（牛市 ≤3 支全 A / 防御期 ≤2 支主板半仓，单行业 ≤1 支）。默认调仓间隔为 ${numbers.rebalance_period_days || '5'} 个交易日，可在下方修改。`}
-              </p>}
               {settingsOpen && <SettingsFields interval={defaultInterval} numbers={numbers} booleans={booleans} setNumber={(key, value) => setNumbers((current) => ({ ...current, [key]: value }))} setBoolean={(key, value) => setBooleans((current) => ({ ...current, [key]: value }))} />}
               {formError && <ErrorBanner error={formError} onDismiss={() => setFormError(null)} />}
               {strategyError && <ErrorBanner error={strategyError} />}

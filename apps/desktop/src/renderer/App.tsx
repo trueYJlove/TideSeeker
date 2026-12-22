@@ -201,6 +201,7 @@ export function App() {
                 onSelectedSnapshotIdChange={setSelectedSnapshotId}
                 onOpenStock={openStock}
                 onCreateJournalDraft={openJournalDraft}
+                onOpenJournal={() => navigate('journal', () => setJournalTab('trades'))}
               />
             )}
             {activePage === 'stock' && (

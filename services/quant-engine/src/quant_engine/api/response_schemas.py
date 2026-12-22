@@ -187,6 +187,29 @@ class FlatScreeningCandidate(ResponseModel):
     total_score: float
 
 
+class HoldingAdvisory(ResponseModel):
+    trade_id: int
+    ts_code: str
+    name: str | None = None
+    industry_l1: str | None = None
+    entry_date: date
+    entry_price: float
+    entry_shares: int
+    holding_trading_days: int
+    rebalance_period_days: int
+    is_rebalance_due: bool
+    current_close: float | None = None
+    unrealized_return_pct: float | None = None
+    current_rank: int | None = None
+    current_score: float | None = None
+    sell_rank_buffer: int | None = None
+    action: Literal["SELL", "TRIM", "WATCH", "HOLD"]
+    reason_code: str
+    reason_text: str
+    risk_warnings: list[str] = Field(default_factory=list)
+    strategy_linked: bool = True
+
+
 class ScreeningRunResponse(ResponseModel):
     status: Literal["ok", "no_regime", "cash_only"]
     snapshot_id: int | None
@@ -202,6 +225,10 @@ class ScreeningRunResponse(ResponseModel):
     target_positions: int | None = None
     max_position_weight: float | None = None
     market_vol_20d: float | None = None
+    sell_rank_buffer: int | None = None
+    rebalance_period_days: int | None = None
+    exposure_mode: str | None = None
+    holding_advisories: list[HoldingAdvisory] = Field(default_factory=list)
 
 
 class ScreeningSnapshotSummary(ResponseModel):
@@ -246,6 +273,14 @@ class ScreeningSnapshotCandidate(ResponseModel):
 
 class ScreeningSnapshotResponse(ScreeningSnapshotSummary):
     candidates: list[ScreeningSnapshotCandidate]
+    target_exposure: float | None = None
+    target_positions: int | None = None
+    max_position_weight: float | None = None
+    market_vol_20d: float | None = None
+    sell_rank_buffer: int | None = None
+    rebalance_period_days: int | None = None
+    exposure_mode: str | None = None
+    holding_advisories: list[HoldingAdvisory] = Field(default_factory=list)
 
 
 class PurgeResponse(ResponseModel):

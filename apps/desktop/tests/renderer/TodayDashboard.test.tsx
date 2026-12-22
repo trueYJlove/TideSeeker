@@ -257,4 +257,138 @@ describe('TodayDashboard', () => {
     expect(screen.getByText(/单票 ≤/)).toBeTruthy();
     expect(screen.getByText(/总仓位 ≤/)).toBeTruthy();
   });
+
+  it('closes the inline mark popover on Escape, outside click, close button, and after save', async () => {
+    const api = {
+      ...defaultApi(),
+      updateScreeningCandidate: vi.fn(async () => ({ data: { ...candidate, snapshot_id: 42, user_action: 'WATCH', user_note: 'ok' } })),
+    };
+    api.runScreening.mockResolvedValue({ data: makeRun('ok', 42) } as never);
+    renderDashboard(api);
+    await generateScreening();
+    const trigger = await screen.findByRole('button', { name: '行内标记' });
+
+    fireEvent.click(trigger);
+    expect(screen.getByLabelText('个人标记 600001.SH')).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByLabelText('个人标记 600001.SH')).toBeNull();
+
+    fireEvent.click(trigger);
+    expect(screen.getByLabelText('个人标记 600001.SH')).toBeTruthy();
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByLabelText('个人标记 600001.SH')).toBeNull();
+
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('button', { name: '关闭行内标记' }));
+    expect(screen.queryByLabelText('个人标记 600001.SH')).toBeNull();
+
+    fireEvent.click(trigger);
+    fireEvent.change(screen.getByLabelText('个人标记 600001.SH'), { target: { value: 'WATCH' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存标记与备注' }));
+    await waitFor(() => expect(api.updateScreeningCandidate).toHaveBeenCalledOnce());
+    await waitFor(() => expect(screen.queryByLabelText('个人标记 600001.SH')).toBeNull());
+  });
+
+  it('renders strategy position guidance strip and holding advisory panel', async () => {
+    const onOpenJournal = vi.fn();
+    const api = defaultApi();
+    api.getScreeningSnapshot.mockResolvedValue({
+      data: {
+        ...snapshot,
+        target_exposure: 0.7,
+        target_positions: 5,
+        max_position_weight: 0.2,
+        market_vol_20d: 0.264,
+        sell_rank_buffer: 25,
+        rebalance_period_days: 20,
+        exposure_mode: 'vol_prop',
+        holding_advisories: [
+          {
+            trade_id: 1,
+            ts_code: '600009.SH',
+            name: '机场样本',
+            industry_l1: '交通运输',
+            entry_date: '2025-05-15',
+            entry_price: 30,
+            entry_shares: 100,
+            holding_trading_days: 22,
+            rebalance_period_days: 20,
+            is_rebalance_due: true,
+            current_close: 28.5,
+            unrealized_return_pct: -0.05,
+            current_rank: 42,
+            current_score: 51.2,
+            sell_rank_buffer: 25,
+            action: 'SELL',
+            reason_code: 'RANK_BUFFER_EXIT',
+            reason_text: '已持 22 个交易日，当前排名 #42 已跌出卖出缓冲线（#25），建议次日开盘卖出换仓。',
+            risk_warnings: ['LIMIT_DOWN'],
+            strategy_linked: true,
+          },
+        ],
+      },
+    });
+    Object.defineProperty(window, 'tideseeker', {
+      configurable: true,
+      value: { api, engine: { getLifecycleState: vi.fn(), restart: vi.fn(), onLifecycleChange: vi.fn(() => () => {}) } },
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0, staleTime: 0 } } });
+    render(
+      <QueryClientProvider client={client}>
+        <TodayDashboardPage selectedSnapshotId={42} onOpenJournal={onOpenJournal} />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('持仓卖出与调仓提醒')).toBeTruthy();
+    expect(screen.getByText('建议卖出 1')).toBeTruthy();
+    expect(screen.getByText('机场样本')).toBeTruthy();
+    expect(screen.getByText('跌停')).toBeTruthy();
+    expect(screen.getByText('70%')).toBeTruthy();
+    expect(screen.getByText('5 只')).toBeTruthy();
+    expect(screen.getByText('26.4%')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '去台账平仓' }));
+    expect(onOpenJournal).toHaveBeenCalledOnce();
+  });
+
+  it('renders cash-only holding sell advisories from run response without calling getScreeningSnapshot', async () => {
+    const api = defaultApi();
+    api.runScreening.mockResolvedValue({
+      data: {
+        ...makeRun('cash_only', 51),
+        effective_regime: 'BEAR_RISK_OFF',
+        target_exposure: 0,
+        target_positions: 0,
+        holding_advisories: [
+          {
+            trade_id: 9,
+            ts_code: '600001.SH',
+            name: '合成样本甲',
+            industry_l1: '先进制造',
+            entry_date: '2025-06-20',
+            entry_price: 18,
+            entry_shares: 100,
+            holding_trading_days: 5,
+            rebalance_period_days: 5,
+            is_rebalance_due: true,
+            current_close: 17.5,
+            unrealized_return_pct: -0.0278,
+            current_rank: null,
+            current_score: null,
+            sell_rank_buffer: null,
+            action: 'SELL',
+            reason_code: 'CASH_ONLY',
+            reason_text: '当前市场状态策略切换为空仓，建议次日开盘清仓卖出。',
+            risk_warnings: [],
+            strategy_linked: true,
+          },
+        ],
+      },
+    } as never);
+    renderDashboard(api);
+    await generateScreening();
+    expect(await screen.findByText('本次策略配置为空仓')).toBeTruthy();
+    expect(await screen.findByText('持仓卖出与调仓提醒')).toBeTruthy();
+    expect(screen.getByText(/当前市场状态策略切换为空仓/)).toBeTruthy();
+    expect(api.getScreeningSnapshot).not.toHaveBeenCalled();
+  });
 });

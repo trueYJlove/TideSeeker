@@ -28,7 +28,7 @@ def test_v0_and_v1_migrations_backfill_idempotently(workspace: Path) -> None:
     initialize_database(path)
     initialize_database(path)
     with transaction(path) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (8,)
+        assert db.execute("PRAGMA user_version").fetchone() == (9,)
         assert db.execute(
             "SELECT name FROM sqlite_schema WHERE name='background_jobs'"
         ).fetchone() == ("background_jobs",)
@@ -58,7 +58,7 @@ def test_v0_and_v1_migrations_backfill_idempotently(workspace: Path) -> None:
     initialize_database(legacy)
     initialize_database(legacy)
     with transaction(legacy) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (8,)
+        assert db.execute("PRAGMA user_version").fetchone() == (9,)
         assert db.execute(
             "SELECT strategy_id, start_date, end_date, created_at FROM backtest_runs"
         ).fetchone() == ("a_share_mf_focus_v3", "2025-01-01", "2025-03-01", None)

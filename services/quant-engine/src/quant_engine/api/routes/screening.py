@@ -18,8 +18,10 @@ from quant_engine.api.response_schemas import (
 )
 from quant_engine.api.schemas import ScreeningCandidatePatchRequest, ScreeningRunRequest
 from quant_engine.api.strategy_service import load_strategy, validate_strategy_id
+from quant_engine.backtest.portfolio import rebalance_interval
 from quant_engine.data.store import ParquetStore
 from quant_engine.db.repositories import ArchivedStrategyError, WorkspaceRepository
+from quant_engine.strategy.holdings import evaluate_open_holdings
 from quant_engine.strategy.router import StrategyRouter
 
 router = APIRouter(prefix="/api/v1/screening", tags=["screening"])
@@ -47,6 +49,16 @@ def _screen(
             )
         result = StrategyRouter(strategy, registry).screen_snapshot(
             read, day, manual_override=request.manual_override
+        )
+        open_trades = (
+            repository.list_open_trades_for_strategy(strategy.id, day)
+            if result.route is not None
+            else []
+        )
+        holding_advisories = (
+            evaluate_open_holdings(read, strategy, result, day, open_trades)
+            if result.route is not None and open_trades
+            else []
         )
     decision = result.route
     if decision is None:
@@ -100,6 +112,16 @@ def _screen(
             decision.sub_strategy.max_position_weight if decision else None
         ),
         "market_vol_20d": decision.market_vol_20d if decision else None,
+        "sell_rank_buffer": (
+            decision.sub_strategy.sell_rank_buffer if decision else None
+        ),
+        "rebalance_period_days": rebalance_interval(strategy.id),
+        "exposure_mode": (
+            strategy.exposure_overlay.mode
+            if strategy.exposure_overlay is not None
+            else None
+        ),
+        "holding_advisories": holding_advisories,
     }
 
 
@@ -155,43 +177,94 @@ async def list_screening_snapshots(
 
 
 def _snapshot_detail(
-    snapshot_id: int, repository: WorkspaceRepository, store: ParquetStore
+    snapshot_id: int,
+    repository: WorkspaceRepository,
+    store: ParquetStore,
+    config_root: Path,
 ) -> dict[str, object] | None:
     snapshot = repository.get_screening_snapshot(snapshot_id)
     if snapshot is None:
         return None
     day = date.fromisoformat(str(snapshot["trade_date"]))
+    strategy_id = str(snapshot["strategy_id"])
     candidates = snapshot["candidates"]
     assert isinstance(candidates, list)
     codes = [str(candidate["ts_code"]) for candidate in candidates]
+    open_trades = repository.list_open_trades_for_strategy(strategy_id, day)
     references: dict[str, dict[str, object]] = {}
     prices: dict[str, dict[str, object]] = {}
-    if codes:
+    holding_advisories: list[dict[str, object]] = []
+    loaded = None
+    if open_trades:
+        try:
+            loaded = load_strategy(strategy_id, config_root, repository)
+        except ApiError:
+            loaded = None
+    if codes or open_trades:
         with store.read_snapshot() as read:
-            stock_basic = (
-                read.scan("stock_basic")
-                .filter(pl.col("ts_code").is_in(codes))
-                .select("ts_code", "name", "industry_l1")
-                .collect()
-            )
-            bars = (
-                read.scan("daily_bars", start=day, end=day)
-                .filter(pl.col("ts_code").is_in(codes))
-                .select("ts_code", "close", "pre_close")
-                .collect()
-            )
-        references = {
-            str(row["ts_code"]): row
-            for row in stock_basic.select("ts_code", "name", "industry_l1").iter_rows(
-                named=True
-            )
-        }
-        prices = {
-            str(row["ts_code"]): row
-            for row in bars.select("ts_code", "close", "pre_close").iter_rows(
-                named=True
-            )
-        }
+            if codes:
+                stock_basic = (
+                    read.scan("stock_basic")
+                    .filter(pl.col("ts_code").is_in(codes))
+                    .select("ts_code", "name", "industry_l1")
+                    .collect()
+                )
+                bars = (
+                    read.scan("daily_bars", start=day, end=day)
+                    .filter(pl.col("ts_code").is_in(codes))
+                    .select("ts_code", "close", "pre_close")
+                    .collect()
+                )
+                references = {
+                    str(row["ts_code"]): row
+                    for row in stock_basic.select(
+                        "ts_code", "name", "industry_l1"
+                    ).iter_rows(named=True)
+                }
+                prices = {
+                    str(row["ts_code"]): row
+                    for row in bars.select("ts_code", "close", "pre_close").iter_rows(
+                        named=True
+                    )
+                }
+            if open_trades and loaded is not None:
+                manual_override = (
+                    str(snapshot["effective_regime"])
+                    if snapshot.get("is_manual_override")
+                    else None
+                )
+                screen = StrategyRouter(loaded.config, loaded.registry).screen_snapshot(
+                    read, day, manual_override=manual_override
+                )
+                holding_advisories = evaluate_open_holdings(
+                    read, loaded.config, screen, day, open_trades
+                )
+                decision = screen.route
+                if decision is not None:
+                    if snapshot.get("target_positions") is None:
+                        snapshot["target_positions"] = decision.sub_strategy.top_k
+                    if snapshot.get("target_exposure") is None:
+                        snapshot["target_exposure"] = decision.target_exposure
+                    if snapshot.get("max_position_weight") is None:
+                        snapshot["max_position_weight"] = (
+                            decision.sub_strategy.max_position_weight
+                        )
+                    if snapshot.get("market_vol_20d") is None:
+                        snapshot["market_vol_20d"] = decision.market_vol_20d
+                    if snapshot.get("sell_rank_buffer") is None:
+                        snapshot["sell_rank_buffer"] = (
+                            decision.sub_strategy.sell_rank_buffer
+                        )
+                    if snapshot.get("rebalance_period_days") is None:
+                        snapshot["rebalance_period_days"] = rebalance_interval(
+                            loaded.config.id
+                        )
+                    if snapshot.get("exposure_mode") is None:
+                        snapshot["exposure_mode"] = (
+                            loaded.config.exposure_overlay.mode
+                            if loaded.config.exposure_overlay is not None
+                            else None
+                        )
     enriched: list[dict[str, object]] = []
     for candidate in candidates:
         code = str(candidate["ts_code"])
@@ -213,7 +286,11 @@ def _snapshot_detail(
                 "pct_chg": pct_change,
             }
         )
-    return {**snapshot, "candidates": enriched}
+    return {
+        **snapshot,
+        "candidates": enriched,
+        "holding_advisories": holding_advisories,
+    }
 
 
 @router.get(
@@ -229,7 +306,11 @@ async def get_screening_snapshot(
 ) -> dict[str, object]:
     context = request.app.state.context
     snapshot = await to_thread(
-        _snapshot_detail, snapshot_id, context.repository, context.store
+        _snapshot_detail,
+        snapshot_id,
+        context.repository,
+        context.store,
+        context.config.root,
     )
     if snapshot is None:
         raise ApiError(

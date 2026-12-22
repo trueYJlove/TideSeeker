@@ -11,6 +11,7 @@ from typing import Literal
 
 import yaml
 
+from quant_engine.backtest.portfolio import rebalance_interval
 from quant_engine.data.sync_errors import public_sync_diagnostic, public_sync_error
 from quant_engine.db.sqlite import transaction
 from quant_engine.db.sync_history import check_sync_run_id
@@ -328,9 +329,31 @@ class WorkspaceRepository:
                 WHERE snapshot_id=? ORDER BY rank_no, ts_code""",
                 (snapshot_id,),
             )
+            raw_guidance = (
+                snapshot["guidance_json"]
+                if "guidance_json" in snapshot.keys()
+                else None
+            )
+            guidance: dict[str, object] = {}
+            if isinstance(raw_guidance, str) and raw_guidance:
+                try:
+                    parsed = json.loads(raw_guidance)
+                    if isinstance(parsed, dict):
+                        guidance = parsed
+                except json.JSONDecodeError:
+                    guidance = {}
+            payload = dict(snapshot)
+            payload.pop("guidance_json", None)
             return {
-                **dict(snapshot),
+                **payload,
                 "is_manual_override": bool(snapshot["is_manual_override"]),
+                "target_exposure": guidance.get("target_exposure"),
+                "target_positions": guidance.get("target_positions"),
+                "max_position_weight": guidance.get("max_position_weight"),
+                "market_vol_20d": guidance.get("market_vol_20d"),
+                "sell_rank_buffer": guidance.get("sell_rank_buffer"),
+                "rebalance_period_days": guidance.get("rebalance_period_days"),
+                "exposure_mode": guidance.get("exposure_mode"),
                 "candidates": [
                     {
                         "ts_code": row["ts_code"],
@@ -469,6 +492,25 @@ class WorkspaceRepository:
                     """SELECT * FROM trade_journal WHERE ts_code=?
                     ORDER BY entry_date DESC, id DESC""",
                     (ts_code,),
+                )
+            ]
+
+    def list_open_trades_for_strategy(
+        self, strategy_id: str, as_of: date
+    ) -> list[dict[str, object]]:
+        with transaction(self._path) as db:
+            db.row_factory = sqlite3.Row
+            return [
+                dict(row)
+                for row in db.execute(
+                    """SELECT t.*, s.strategy_id AS linked_strategy_id
+                    FROM trade_journal t
+                    LEFT JOIN daily_screening_snapshots s ON s.id = t.snapshot_id
+                    WHERE t.exit_date IS NULL
+                      AND t.entry_date <= ?
+                      AND (s.strategy_id = ? OR t.snapshot_id IS NULL)
+                    ORDER BY t.entry_date ASC, t.id ASC""",
+                    (as_of.isoformat(), strategy_id),
                 )
             ]
 
@@ -738,12 +780,25 @@ class WorkspaceRepository:
                     floor,
                 ),
             )
+            guidance = {
+                "target_exposure": decision.target_exposure,
+                "target_positions": decision.sub_strategy.top_k,
+                "max_position_weight": decision.sub_strategy.max_position_weight,
+                "market_vol_20d": decision.market_vol_20d,
+                "sell_rank_buffer": decision.sub_strategy.sell_rank_buffer,
+                "rebalance_period_days": rebalance_interval(strategy.id),
+                "exposure_mode": (
+                    strategy.exposure_overlay.mode
+                    if strategy.exposure_overlay is not None
+                    else None
+                ),
+            }
             row = db.execute(
                 """INSERT INTO daily_screening_snapshots
                 (trade_date, strategy_id, auto_regime, effective_regime,
                  is_manual_override, active_sub_strategy, universe_size,
-                 strategy_version, strategy_hash, factor_weights_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 strategy_version, strategy_hash, factor_weights_json, guidance_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(trade_date, strategy_id, effective_regime) DO UPDATE SET
                 auto_regime=excluded.auto_regime,
                 is_manual_override=excluded.is_manual_override,
@@ -751,7 +806,8 @@ class WorkspaceRepository:
                 universe_size=excluded.universe_size,
                 strategy_version=excluded.strategy_version,
                 strategy_hash=excluded.strategy_hash,
-                factor_weights_json=excluded.factor_weights_json
+                factor_weights_json=excluded.factor_weights_json,
+                guidance_json=excluded.guidance_json
                 RETURNING id""",
                 (
                     day.isoformat(),
@@ -766,6 +822,7 @@ class WorkspaceRepository:
                     json.dumps(
                         {spec.id: spec.weight for spec in decision.sub_strategy.factors}
                     ),
+                    json.dumps(guidance, allow_nan=False),
                 ),
             ).fetchone()
             assert row is not None

@@ -100,7 +100,7 @@ def test_upgrade_and_deletion_keep_publication_not_attempt_metadata(
     with _client(config) as client:
         assert client.get(_COVERAGE).json() == previous
         with transaction(config.database_path) as db:
-            assert db.execute("PRAGMA user_version").fetchone() == (8,)
+            assert db.execute("PRAGMA user_version").fetchone() == (9,)
             assert not db.execute("PRAGMA foreign_key_check").fetchall()
             latest = _insert(db, "RUNNING")
             db.execute(

@@ -937,7 +937,7 @@ describe('BacktestLab delayed responses', () => {
     expect(screen.queryByRole('img', { name: /策略净值、基准净值/ })).toBeNull();
   });
 
-  it('shows short-term strategy note and default 5-day interval placeholder', async () => {
+  it('shows both flagship strategy notes directly below the strategy select', async () => {
     const api = defaultApi();
     api.listStrategies.mockResolvedValue({
       data: {
@@ -950,9 +950,17 @@ describe('BacktestLab delayed responses', () => {
     });
     renderPage(api);
     const select = await screen.findByLabelText('策略');
+    const startInput = screen.getByLabelText('开始日期');
+    const mfNote = await screen.findByText(/中长线宏观自适应核心/);
+    expect(select.compareDocumentPosition(mfNote) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(mfNote.compareDocumentPosition(startInput) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
     await within(select).findByRole('option', { name: /a_share_st_focus_v2/ });
     fireEvent.change(select, { target: { value: 'a_share_st_focus_v2' } });
-    expect(await screen.findByText(/短线宏观自适应聚焦/)).toBeTruthy();
+    const stNote = await screen.findByText(/短线宏观自适应聚焦/);
+    expect(select.compareDocumentPosition(stNote) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(stNote.compareDocumentPosition(startInput) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
     fireEvent.click(screen.getByRole('button', { name: '组合成本与约束' }));
     expect(screen.getByPlaceholderText('默认 5 日')).toBeTruthy();
   });
