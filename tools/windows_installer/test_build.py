@@ -4,7 +4,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from build import check_relative, digest, generate_include, inspect_payload
+from build import (
+    check_relative,
+    digest,
+    generate_include,
+    inspect_payload,
+    setup_filename,
+)
 
 
 class InstallerInputs(unittest.TestCase):
@@ -67,6 +73,21 @@ class InstallerInputs(unittest.TestCase):
         reacquire = script.index("!insertmacro AcquireMutex", exec_old)
         self.assertLess(release, exec_old)
         self.assertLess(exec_old, reacquire)
+
+    def test_setup_filename_defaults_to_semver_and_supports_commit_opt_in(self):
+        commit = "a2389fa" + "0" * 33
+        self.assertEqual(
+            setup_filename("0.7.0-rc.1", commit),
+            "TideSeeker-0.7.0-rc.1-x64-Setup.exe",
+        )
+        self.assertEqual(
+            setup_filename("0.7.0", commit),
+            "TideSeeker-0.7.0-x64-Setup.exe",
+        )
+        self.assertEqual(
+            setup_filename("0.7.0-dev", commit, include_commit=True),
+            "TideSeeker-0.7.0-dev-a2389fa-x64-Setup.exe",
+        )
 
 
 if __name__ == "__main__":

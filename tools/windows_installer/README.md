@@ -5,6 +5,7 @@
 
     python tools/windows_installer/build.py EXTRACTED-PORTABLE NEW-OUTPUT-DIR --manifest-sha256 SHA256 --makensis PATH-TO-MAKENSIS
 
+安装器默认输出遵循 SemVer 规范的文件名 `TideSeeker-<version>-x64-Setup.exe`（如 `TideSeeker-0.7.0-rc.1-x64-Setup.exe`、`TideSeeker-0.7.0-x64-Setup.exe`），完整 `source_commit` 与 `source_tree` 溯源记录在 `INSTALLER.json` 中；未定版开发快照可显式传入 `--include-commit` 追加短 commit 后缀。
 安装器、SHA256SUMS 和 INSTALLER.json 记录 Windows 制品、便携版文件清单及构建身份。
 使用 NSIS 3.13 官方 ZIP，解压前核对 SHA-256：
 

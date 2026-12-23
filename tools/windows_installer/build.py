@@ -108,6 +108,11 @@ def generate_include(stage, files):
     return "\n".join(lines) + "\n"
 
 
+def setup_filename(display_version, source_commit, *, include_commit=False):
+    suffix = f"-{source_commit[:7]}" if include_commit else ""
+    return f"TideSeeker-{display_version}{suffix}-x64-Setup.exe"
+
+
 def build(
     source,
     output,
@@ -117,6 +122,7 @@ def build(
     source_commit=None,
     expected_tree=None,
     portable_zip_sha256=None,
+    include_commit=False,
 ):
     if not SHA256.fullmatch(expected):
         raise ValueError("Supply the lowercase external SHA-256 of FILES.json")
@@ -161,7 +167,9 @@ def build(
         include = work / "payload.nsh"
         include.write_text(generate_include(stage, {*listing, "FILES.json"}),
                            encoding="utf-8-sig")
-        setup_name = f"TideSeeker-{display_version}-{source_commit[:7]}-x64-Setup.exe"
+        setup_name = setup_filename(
+            display_version, source_commit, include_commit=include_commit
+        )
         setup = work / setup_name
         definitions = {"BRAND_ICON": icon, "SETUP_OUTPUT": setup, "PAYLOAD_INCLUDE": include,
                        "BUILD_ID": build_id, "DISPLAY_VERSION": display_version,
@@ -192,6 +200,7 @@ def main():
     parser.add_argument("--source-commit")
     parser.add_argument("--expected-tree")
     parser.add_argument("--portable-zip-sha256")
+    parser.add_argument("--include-commit", action="store_true")
     args = parser.parse_args()
     build(
         args.portable,
@@ -201,6 +210,7 @@ def main():
         source_commit=args.source_commit,
         expected_tree=args.expected_tree,
         portable_zip_sha256=args.portable_zip_sha256,
+        include_commit=args.include_commit,
     )
 
 
