@@ -623,18 +623,19 @@ class WorkspaceRepository:
         finished_at: str | None = None,
         only_active: bool = False,
     ) -> None:
-        values: dict[str, object] = {}
-        for key, value in (
-            ("status", status),
-            ("progress_pct", progress_pct),
-            ("stage", stage),
-            ("message", message),
-            ("error_message", error_message),
-            ("started_at", started_at),
-            ("finished_at", finished_at),
-        ):
-            if value is not None:
-                values[key] = value
+        values: dict[str, object] = {
+            key: value
+            for key, value in (
+                ("status", status),
+                ("progress_pct", progress_pct),
+                ("stage", stage),
+                ("message", message),
+                ("error_message", error_message),
+                ("started_at", started_at),
+                ("finished_at", finished_at),
+            )
+            if value is not None
+        }
         if result is not None:
             values["result_json"] = json.dumps(
                 dict(result), allow_nan=False, separators=(",", ":")

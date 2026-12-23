@@ -34,10 +34,23 @@ export type SpawnProcess = (
   options: SpawnOptions,
 ) => ChildProcessWithoutNullStreams;
 
+export type KillProcessTree = (pid: number) => void;
+
+function defaultKillProcessTree(pid: number): void {
+  const killer = nodeSpawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
+    stdio: 'ignore',
+    windowsHide: true,
+    shell: false,
+  });
+  killer.once('error', () => undefined);
+  killer.unref();
+}
+
 export interface EngineManagerOptions {
   repoRoot: string;
   portableWindows?: boolean;
   spawnProcess?: SpawnProcess;
+  killProcessTree?: KillProcessTree;
   startupTimeoutMs?: number;
   shutdownTimeoutMs?: number;
   platform?: NodeJS.Platform;
@@ -61,6 +74,7 @@ export class EngineManager extends EventEmitter {
   private restartPromise: Promise<EngineLifecycleState> | null = null;
   private stoppingPromise: Promise<void> | null = null;
   private readonly spawnProcess: SpawnProcess;
+  private readonly killProcessTree: KillProcessTree;
   private readonly startupTimeoutMs: number;
   private readonly shutdownTimeoutMs: number;
   private readonly platform: NodeJS.Platform;
@@ -71,6 +85,7 @@ export class EngineManager extends EventEmitter {
     this.spawnProcess = options.spawnProcess ?? ((command, args, spawnOptions) => (
       nodeSpawn(command, args, spawnOptions) as ChildProcessWithoutNullStreams
     ));
+    this.killProcessTree = options.killProcessTree ?? defaultKillProcessTree;
     this.startupTimeoutMs = options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS;
     this.shutdownTimeoutMs = options.shutdownTimeoutMs ?? SHUTDOWN_TIMEOUT_MS;
     this.platform = options.platform ?? process.platform;
@@ -372,12 +387,21 @@ export class EngineManager extends EventEmitter {
     return true;
   }
 
+  private forceTerminatePid(pid: number | undefined): void {
+    if (this.platform !== 'win32' || typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return;
+    try { this.killProcessTree(pid); } catch { /* Best-effort tree cleanup. */ }
+  }
+
   private stopOwnedEngine(child: ChildProcessWithoutNullStreams, forceChild = true): Promise<void> {
     if (this.cleanupPromise) return this.cleanupPromise;
     const control = this.engineControl;
     this.engineControl = null;
     if (forceChild && child.exitCode == null && child.signalCode == null) {
+      this.forceTerminatePid(child.pid);
       try { child.kill('SIGKILL'); } catch { /* The owned handle may already have exited. */ }
+    }
+    if (control?.authenticated && forceChild && control.pid !== child.pid) {
+      this.forceTerminatePid(control.pid);
     }
     if (!control || control.socket.closed) return Promise.resolve();
     const { socket } = control;
@@ -389,6 +413,7 @@ export class EngineManager extends EventEmitter {
       const timer = setTimeout(() => {
         socket.off('close', finish);
         socket.destroy();
+        if (control.authenticated) this.forceTerminatePid(control.pid);
         console.error('[TideSeeker] Engine ownership channel did not close before the cleanup deadline', {
           authenticated: control.authenticated,
         });

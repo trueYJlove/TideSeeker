@@ -224,3 +224,111 @@ def test_legacy_financial_pit_schema_auto_upgrades(tmp_path: Path) -> None:
     loaded = store.read("financial_pit")
     assert set(loaded.columns) == set(full_schema.names())
     assert loaded["roe_ann"][0] is None
+
+
+def test_sync_akshare_financials_rejects_concurrent_sync_writer(
+    tmp_path: Path,
+) -> None:
+    from quant_engine.data.sync_state import sync_writer
+
+    store = ParquetStore(tmp_path / "data")
+    store.write(
+        "trade_calendar",
+        pl.DataFrame({"trade_date": [date(2024, 4, 29), date(2024, 5, 6)]}),
+    )
+    worker = _StubAdapterWorker({})
+    with sync_writer(store._data_dir) as acquired:
+        assert acquired is True
+        with pytest.raises(RuntimeError, match="Another sync writer"):
+            sync_akshare_financials(
+                store,
+                start=date(2024, 3, 31),
+                end=date(2024, 3, 31),
+                worker=worker,
+            )
+
+
+def test_sync_akshare_financials_updates_provenance_and_coverage_warning(
+    tmp_path: Path,
+) -> None:
+    from quant_engine.api.routes.data import _coverage
+    from quant_engine.db.sqlite import initialize_database
+
+    store = ParquetStore(tmp_path / "data")
+    store.write(
+        "trade_calendar",
+        pl.DataFrame(
+            {
+                "trade_date": [
+                    date(2024, 4, 26),
+                    date(2024, 4, 29),
+                    date(2024, 4, 30),
+                    date(2024, 5, 6),
+                    date(2024, 5, 7),
+                ]
+            }
+        ),
+    )
+    db_path = tmp_path / "workspace.db"
+    initialize_database(db_path)
+
+    worker = _StubAdapterWorker(
+        {
+            ("stock_yjbb_em", "20240331"): [
+                {
+                    "股票代码": "600519",
+                    "净利润-净利润": 100.0,
+                    "净资产收益率": 9.0,
+                    "每股经营现金流": 10.0,
+                    "每股净资产": 100.0,
+                    "营业总收入-同比增长": 10.0,
+                    "净利润-同比增长": 12.0,
+                    "销售毛利率": 90.0,
+                },
+                {
+                    "股票代码": "000001",
+                    "净利润-净利润": 50.0,
+                    "净资产收益率": 3.0,
+                    "每股经营现金流": 2.0,
+                    "每股净资产": 20.0,
+                    "营业总收入-同比增长": 2.0,
+                    "净利润-同比增长": 1.0,
+                    "销售毛利率": 40.0,
+                },
+            ],
+            ("stock_yysj_em", "20240331"): [
+                {"股票代码": "600519", "实际披露时间": "2024-04-26"},
+            ],
+        }
+    )
+    summary = sync_akshare_financials(
+        store,
+        start=date(2024, 3, 31),
+        end=date(2024, 3, 31),
+        worker=worker,
+        database_path=db_path,
+    )
+    assert summary["pit_mode"] == "STATUTORY_FALLBACK"
+    assert summary["quasi_pit"] is True
+
+    coverage = _coverage(store, db_path)
+    fin = coverage["financial_pit"]
+    assert isinstance(fin, dict)
+    assert fin["pit_mode"] == "STATUTORY_FALLBACK"
+    warnings = coverage["warnings"]
+    assert isinstance(warnings, list)
+    assert any(w["code"] == "QUASI_PIT_FINANCIALS" for w in warnings)
+
+    # Unrelated generation update preserves quasi-PIT metadata.
+    store.write("stock_basic", pl.DataFrame(schema=store.schema("stock_basic")))
+    coverage_after = _coverage(store, db_path)
+    warnings_after = coverage_after["warnings"]
+    assert isinstance(warnings_after, list)
+    assert any(w["code"] == "QUASI_PIT_FINANCIALS" for w in warnings_after)
+
+    # Rewriting financial_pit without quasi-PIT metadata clears the warning.
+    store.write("financial_pit", store.read("financial_pit"))
+    coverage_cleared = _coverage(store, db_path)
+    warnings_cleared = coverage_cleared["warnings"]
+    assert isinstance(warnings_cleared, list)
+    assert not any(w["code"] == "QUASI_PIT_FINANCIALS" for w in warnings_cleared)

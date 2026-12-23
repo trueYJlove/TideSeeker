@@ -32,7 +32,13 @@ from quant_engine.data.market_repair import (
     TradeTotals,
 )
 from quant_engine.data.providers.baostock import BaoStockProvider
-from quant_engine.data.store import ParquetStore, SnapshotReader
+from quant_engine.data.store import (
+    FINANCIAL_SOURCE_AKSHARE_QUASI_PIT,
+    FINANCIAL_SOURCE_KEY,
+    ParquetStore,
+    SnapshotReader,
+)
+from quant_engine.data.sync_state import read_skipped_stock_count
 from quant_engine.db.repositories import WorkspaceRepository
 from quant_engine.db.sqlite import transaction
 from quant_engine.db.sync_history import RetiredSyncRunError
@@ -155,6 +161,36 @@ def _coverage_tables(read: SnapshotReader, pit_mode: str | None) -> dict[str, ob
                 "message": (
                     "PIT financial statements cover fewer than 10% of "
                     "calendar sessions."
+                ),
+            }
+        )
+    if (
+        financial_days
+        and read.parquet_metadata("financial_pit").get(FINANCIAL_SOURCE_KEY)
+        == FINANCIAL_SOURCE_AKSHARE_QUASI_PIT
+    ):
+        warnings.append(
+            {
+                "code": "QUASI_PIT_FINANCIALS",
+                "severity": "warning",
+                "message": (
+                    "Financial statements were synced from AKShare EastMoney "
+                    "quasi-PIT tables (latest revised values with announcement "
+                    "dates; historical restatements are not point-in-time "
+                    "isolated)."
+                ),
+            }
+        )
+    skipped_stock_count = read_skipped_stock_count(read.directory)
+    if skipped_stock_count > 0:
+        warnings.append(
+            {
+                "code": "SYNC_SKIPPED_STOCKS",
+                "severity": "warning",
+                "message": (
+                    f"Latest market publication skipped {skipped_stock_count} "
+                    "failed stock partition(s) via skip_failed_stocks; coverage "
+                    "may be incomplete."
                 ),
             }
         )

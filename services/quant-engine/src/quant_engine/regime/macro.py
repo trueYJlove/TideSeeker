@@ -44,21 +44,21 @@ def _finite(value: object) -> float | None:
     return None
 
 
-def _select_benchmark_index(index_daily: pl.DataFrame) -> pl.DataFrame:
-    if index_daily.is_empty():
+def _single_index_metrics(
+    index_daily: pl.DataFrame, code: str, prefix: str
+) -> pl.DataFrame:
+    subset = index_daily.filter(pl.col("index_code") == code)
+    if subset.is_empty():
         return pl.DataFrame(
             schema={
                 "trade_date": pl.Date,
-                "close": pl.Float64,
-                "ma120": pl.Float64,
-                "amt_ratio": pl.Float64,
+                f"{prefix}_close": pl.Float64,
+                f"{prefix}_ma120": pl.Float64,
+                f"{prefix}_amt_ratio": pl.Float64,
             }
         )
-    available = set(index_daily["index_code"].drop_nulls().unique().to_list())
-    chosen = _PRIMARY_INDEX if _PRIMARY_INDEX in available else _FALLBACK_INDEX
     return (
-        index_daily.filter(pl.col("index_code") == chosen)
-        .select("trade_date", "close", "amount")
+        subset.select("trade_date", "close", "amount")
         .sort("trade_date")
         .unique(subset=["trade_date"], keep="last", maintain_order=True)
         .with_columns(
@@ -74,6 +74,44 @@ def _select_benchmark_index(index_daily: pl.DataFrame) -> pl.DataFrame:
             )
             .then(pl.col("amt20") / pl.col("amt120"))
             .otherwise(None)
+        )
+        .select(
+            "trade_date",
+            pl.col("close").cast(pl.Float64).alias(f"{prefix}_close"),
+            pl.col("ma120").cast(pl.Float64).alias(f"{prefix}_ma120"),
+            pl.col("amt_ratio").cast(pl.Float64).alias(f"{prefix}_amt_ratio"),
+        )
+    )
+
+
+def _select_benchmark_index(
+    index_daily: pl.DataFrame, calendar: pl.DataFrame
+) -> pl.DataFrame:
+    if index_daily.is_empty():
+        return calendar.select("trade_date").with_columns(
+            close=pl.lit(None, dtype=pl.Float64),
+            ma120=pl.lit(None, dtype=pl.Float64),
+            amt_ratio=pl.lit(None, dtype=pl.Float64),
+        )
+    primary = _single_index_metrics(index_daily, _PRIMARY_INDEX, "_p")
+    fallback = _single_index_metrics(index_daily, _FALLBACK_INDEX, "_f")
+    # Choose the benchmark causally per session so a later-starting primary
+    # index never retroactively alters earlier sessions.
+    use_primary = pl.col("_p_close").is_finite() & pl.col("_p_ma120").is_finite()
+    return (
+        calendar.select("trade_date")
+        .join(primary, on="trade_date", how="left", validate="1:1")
+        .join(fallback, on="trade_date", how="left", validate="1:1")
+        .with_columns(
+            close=pl.when(use_primary)
+            .then(pl.col("_p_close"))
+            .otherwise(pl.coalesce(pl.col("_f_close"), pl.col("_p_close"))),
+            ma120=pl.when(use_primary)
+            .then(pl.col("_p_ma120"))
+            .otherwise(pl.coalesce(pl.col("_f_ma120"), pl.col("_p_ma120"))),
+            amt_ratio=pl.when(use_primary)
+            .then(pl.col("_p_amt_ratio"))
+            .otherwise(pl.coalesce(pl.col("_f_amt_ratio"), pl.col("_p_amt_ratio"))),
         )
         .select("trade_date", "close", "ma120", "amt_ratio")
     )
@@ -139,7 +177,7 @@ def compute_macro_regime(
         .unique()
         .sort("trade_date")
     )
-    index_panel = _select_benchmark_index(index_daily)
+    index_panel = _select_benchmark_index(index_daily, calendar)
     breadth_panel = _compute_breadth(daily_bars)
     joined = (
         calendar.join(index_panel, on="trade_date", how="left", validate="1:1")

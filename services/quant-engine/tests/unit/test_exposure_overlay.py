@@ -445,3 +445,156 @@ def test_router_screen_snapshot_applies_exposure_overlay(tmp_path: Path) -> None
     assert mf_screen.route is not None
     assert mf_screen.route.target_exposure == pytest.approx(0.20)
     assert mf_screen.route.sub_strategy.max_position_weight == pytest.approx(0.04)
+
+
+def test_vol_slot_start_invariance_and_screen_parity_for_other_routes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from quant_engine.backtest.run import run_backtest
+    from quant_engine.config import initialize_workspace
+
+    monkeypatch.setenv("QUANT_WORKSPACE_DIR", str(tmp_path))
+    config = initialize_workspace()
+    store = ParquetStore(config.data_dir)
+    days = _sessions(80)
+    store.write("trade_calendar", pl.DataFrame({"trade_date": days}))
+    store.write(
+        "stock_basic",
+        pl.DataFrame(
+            {
+                "ts_code": ["000001.SZ", "000002.SZ", "000003.SZ"],
+                "name": ["A", "B", "C"],
+                "exchange": ["SZ", "SZ", "SZ"],
+                "board": ["MAIN", "MAIN", "MAIN"],
+                "industry_l1": ["I1", "I2", "I3"],
+                "list_date": [date(2020, 1, 2)] * 3,
+                "delist_date": pl.Series([None] * 3, dtype=pl.Date),
+                "is_delisted": [False] * 3,
+            }
+        ),
+    )
+    idx_rows = [
+        (ic, d, 4000.0 + i, 4010.0 + i, 3990.0 + i, 4000.0 + i, 0.001, 2e11)
+        for ic in ("000300.SH", "000852.SH", "000985.CSI")
+        for i, d in enumerate(days)
+    ]
+    store.write(
+        "index_daily",
+        pl.DataFrame(idx_rows, schema=store.schema("index_daily"), orient="row"),
+    )
+    bar_rows = []
+    for k, code in enumerate(("000001.SZ", "000002.SZ", "000003.SZ")):
+        price = 10.0 + k
+        for i, d in enumerate(days):
+            pre = price
+            ret = (
+                (0.06 if i % 2 == 0 else -0.06)
+                if 30 <= i <= 45
+                else (0.002 if i % 2 == 0 else -0.002)
+            )
+            price = pre * (1.0 + ret)
+            bar_rows.append(
+                (
+                    code,
+                    d,
+                    price,
+                    price * 1.01,
+                    price * 0.99,
+                    price,
+                    pre,
+                    1.0,
+                    5e6,
+                    price * 5e6,
+                    2.0,
+                    price * 1e8,
+                    price * 1e8,
+                    round(pre * 1.1, 2),
+                    round(pre * 0.9, 2),
+                    False,
+                    False,
+                )
+            )
+    store.write(
+        "daily_bars",
+        pl.DataFrame(bar_rows, schema=store.schema("daily_bars"), orient="row"),
+        year=2024,
+    )
+
+    registry = FactorRegistry()
+    five_state = parse_strategy(
+        """
+id: test_vol_slot_5state
+version: "1"
+exposure_overlay:
+  mode: vol_slot
+  target_vol: 0.22
+  min_slots: 1
+  reentry_cooldown_days: 10
+universe_filters: []
+routes:
+  BULL_LARGE: b
+  BULL_SMALL: b
+  OSC_LARGE: b
+  OSC_SMALL: b
+  BEAR_RISK_OFF: b
+sub_strategies:
+  b:
+    top_k: 3
+    factors:
+      - {id: log_price, direction: asc, weight: 1.0}
+""",
+        registry,
+    )
+    check_day = days[68]
+    bt_early = run_backtest(config, five_state, registry, days[25], days[75])
+    bt_late = run_backtest(config, five_state, registry, days[66], days[75])
+    screen = StrategyRouter(five_state, registry).screen_day(store, check_day)
+    early_pos = bt_early.validation.portfolio.daily_nav.filter(
+        pl.col("trade_date") == days[69]
+    )["positions"].item()
+    late_pos = bt_late.validation.portfolio.daily_nav.filter(
+        pl.col("trade_date") == days[69]
+    )["positions"].item()
+    assert screen.route is not None
+    assert early_pos == late_pos == screen.route.sub_strategy.top_k == 1
+
+    sentiment_strat = parse_strategy(
+        """
+id: test_vol_slot_sentiment
+version: "1"
+exposure_overlay:
+  mode: vol_slot
+  target_vol: 0.22
+  min_slots: 1
+  reentry_cooldown_days: 10
+universe_filters: []
+routes:
+  BULL_LARGE: b
+  BULL_SMALL: b
+  OSC_LARGE: b
+  OSC_SMALL: b
+  BEAR_RISK_OFF: b
+sentiment_routes:
+  ST_BULL_ACTIVE: b
+  ST_OSC_ACTIVE: b
+  ST_BEAR_REBOUND: b
+  ST_CASH_DEFENSE: b
+sub_strategies:
+  b:
+    top_k: 3
+    factors:
+      - {id: log_price, direction: asc, weight: 1.0}
+""",
+        registry,
+    )
+    st_early = run_backtest(config, sentiment_strat, registry, days[25], days[75])
+    st_late = run_backtest(config, sentiment_strat, registry, days[66], days[75])
+    st_screen = StrategyRouter(sentiment_strat, registry).screen_day(store, check_day)
+    st_early_pos = st_early.validation.portfolio.daily_nav.filter(
+        pl.col("trade_date") == days[69]
+    )["positions"].item()
+    st_late_pos = st_late.validation.portfolio.daily_nav.filter(
+        pl.col("trade_date") == days[69]
+    )["positions"].item()
+    assert st_screen.route is not None
+    assert st_early_pos == st_late_pos == st_screen.route.sub_strategy.top_k == 1

@@ -73,7 +73,7 @@ def _kpis(nav: pl.DataFrame) -> dict[str, float | None]:
     ]
     returns = [
         current / previous - 1.0
-        for previous, current in zip(values, values[1:])
+        for previous, current in zip(values, values[1:], strict=False)
         if previous > 0
     ]
     annualized = None

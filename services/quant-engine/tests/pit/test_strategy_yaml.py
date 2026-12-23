@@ -260,3 +260,30 @@ def test_max_industry_positions_validation(tmp_path: Path) -> None:
     )
     with pytest.raises(ValueError, match="greater than or equal to 1"):
         load_strategy(bad_ind, registry)
+
+
+def test_api_strategy_input_schemas_match_domain_models() -> None:
+    from quant_engine.api.schemas import (
+        StrategyBranchInput,
+        StrategyConfigInput,
+        StrategyExposureOverlayInput,
+        StrategyFactorInput,
+        StrategyUniverseFilterInput,
+    )
+    from quant_engine.strategy.schema import (
+        ExposureOverlay,
+        FactorWeight,
+        StrategyConfig,
+        SubStrategy,
+        UniverseFilter,
+    )
+
+    pairs = (
+        (StrategyUniverseFilterInput, UniverseFilter),
+        (StrategyFactorInput, FactorWeight),
+        (StrategyBranchInput, SubStrategy),
+        (StrategyExposureOverlayInput, ExposureOverlay),
+        (StrategyConfigInput, StrategyConfig),
+    )
+    for api_cls, domain_cls in pairs:
+        assert list(api_cls.model_fields) == list(domain_cls.model_fields)

@@ -225,17 +225,45 @@ def build_financial_pit(
     return result
 
 
-def join_financial_asof(daily: pl.DataFrame, financial: pl.DataFrame) -> pl.DataFrame:
-    """Use the latest visible fiscal period, including visible input corrections."""
+def _validate_timeline_frame(financial: pl.DataFrame) -> None:
+    """Vectorized equivalent of _validate_timeline over a financial DataFrame."""
+    month = pl.col("report_period").dt.month()
+    year = pl.col("report_period").dt.year()
+    statutory = (
+        pl.when(month == 3)
+        .then(pl.date(year, 5, 1))
+        .when(month == 6)
+        .then(pl.date(year, 9, 1))
+        .when(month == 9)
+        .then(pl.date(year, 11, 1))
+        .when(month == 12)
+        .then(pl.date(year + 1, 5, 1))
+    )
+    announced = pl.coalesce(pl.col("ann_date"), statutory)
+    checks = financial.select(
+        announced.is_null().any().alias("_bad_period"),
+        (announced < pl.col("report_period")).any().alias("_before_period"),
+        (pl.col("effective_date") <= announced).any().alias("_not_after_ann"),
+    ).row(0)
+    bad_period, before_period, not_after_ann = checks
+    if bad_period:
+        for raw in financial.select(
+            "report_period", "ann_date", "effective_date"
+        ).iter_rows():
+            _validate_timeline(raw[0], raw[1], raw[2])
+    if before_period:
+        raise DisclosureTimelineError("Announcement precedes the report period")
+    if not_after_ann:
+        raise DisclosureTimelineError("The effective date must follow announcement")
+
+
+def _replay_visible_snapshots(ordered: pl.DataFrame) -> pl.DataFrame:
+    """Exact row-by-row replay for restated or legacy-provenance tickers."""
     snapshots: dict[tuple[str, date], Row] = {}
     versions: dict[date, Row] = {}
     symbol = ""
-    order = ["ts_code", "effective_date", "report_period", "ann_date"]
-    if "revision_seq" in financial.columns:
-        order.append("revision_seq")
-    for raw in financial.sort(order).iter_rows(named=True):
+    for raw in ordered.iter_rows(named=True):
         code, day, period = raw["ts_code"], raw["effective_date"], raw["report_period"]
-        _validate_timeline(period, raw["ann_date"], day)
         if code != symbol:
             versions.clear()
             symbol = code
@@ -244,9 +272,140 @@ def join_financial_asof(daily: pl.DataFrame, financial: pl.DataFrame) -> pl.Data
         snapshots[(code, day)] = dict(
             _rollup(latest, versions[latest], versions), effective_date=day
         )
-    visible = pl.DataFrame(
-        list(snapshots.values()), schema=financial.schema, strict=False
+    if not snapshots:
+        return ordered.clear()
+    return pl.DataFrame(
+        list(snapshots.values()), schema=ordered.schema, strict=False
     )
+
+
+def _vectorized_visible_snapshots(ordered: pl.DataFrame) -> pl.DataFrame:
+    """Pure-Polars visible snapshot builder for monotonic, non-restated tickers."""
+    cols = set(ordered.columns)
+    schema = ordered.schema
+    month = pl.col("report_period").dt.month()
+    year = pl.col("report_period").dt.year()
+    day = pl.col("report_period").dt.day()
+    clean_cum = (
+        pl.when(pl.col("net_profit_cum").cast(pl.Float64).is_finite())
+        .then(pl.col("net_profit_cum").cast(pl.Float64))
+        .otherwise(None)
+        if "net_profit_cum" in cols
+        else pl.lit(None, dtype=pl.Float64)
+    )
+    work = ordered.with_columns(
+        _clean_cum=clean_cum,
+        _prev_fy_period=pl.date(year - 1, 12, 31),
+        _prev_yr_period=pl.date(year - 1, month, day),
+    )
+    # Each (ts_code, report_period) is unique on the vectorized fast path, so
+    # earlier fiscal periods are strictly <= the current row's effective_date.
+    fy_select: list[pl.Expr] = [
+        pl.col("ts_code"),
+        pl.col("report_period").alias("_prev_fy_period"),
+        pl.col("_clean_cum").alias("_prev_fy_profit"),
+    ]
+    if "equity_end" in cols:
+        fy_select.append(pl.col("equity_end").alias("_prev_fy_equity_end"))
+    fy_lookup = work.filter(month == 12).select(fy_select)
+    ly_lookup = work.select(
+        pl.col("ts_code"),
+        pl.col("report_period").alias("_prev_yr_period"),
+        pl.col("_clean_cum").alias("_prior_yr_profit"),
+    )
+    work = work.join(
+        fy_lookup, on=["ts_code", "_prev_fy_period"], how="left", validate="m:1"
+    ).join(
+        ly_lookup, on=["ts_code", "_prev_yr_period"], how="left", validate="m:1"
+    )
+    updates: list[pl.Expr] = []
+    if "net_profit_ttm" in cols:
+        updates.append(
+            pl.when(month == 12)
+            .then(pl.col("_clean_cum"))
+            .when(
+                pl.col("_clean_cum").is_not_null()
+                & pl.col("_prev_fy_profit").is_not_null()
+                & pl.col("_prior_yr_profit").is_not_null()
+            )
+            .then(
+                pl.col("_clean_cum")
+                + pl.col("_prev_fy_profit")
+                - pl.col("_prior_yr_profit")
+            )
+            .otherwise(None)
+            .alias("net_profit_ttm")
+        )
+    if "net_profit_cum_ly" in cols:
+        updates.append(pl.col("_prior_yr_profit").alias("net_profit_cum_ly"))
+    if "equity_begin" in cols and "equity_end" in cols:
+        needs_fill = (
+            pl.col("equity_begin").is_null() | pl.col("equity_begin_is_derived")
+            if "equity_begin_is_derived" in cols
+            else pl.col("equity_begin").is_null()
+        )
+        updates.append(
+            pl.when(needs_fill)
+            .then(pl.col("_prev_fy_equity_end"))
+            .otherwise(pl.col("equity_begin"))
+            .alias("equity_begin")
+        )
+    if "equity_begin_is_derived" in cols and "equity_begin" in cols:
+        # Leave explicit False/True untouched; already filtered out None above.
+        pass
+    elif "equity_begin_is_derived" in cols:
+        updates.append(pl.lit(True, dtype=pl.Boolean).alias("equity_begin_is_derived"))
+    if updates:
+        work = work.with_columns(updates)
+    return (
+        work.unique(
+            subset=["ts_code", "effective_date"],
+            keep="last",
+            maintain_order=True,
+        )
+        .select(list(schema.keys()))
+        .cast(schema)
+    )
+
+
+def join_financial_asof(daily: pl.DataFrame, financial: pl.DataFrame) -> pl.DataFrame:
+    """Use the latest visible fiscal period, including visible input corrections."""
+    if financial.is_empty():
+        return daily.sort(["trade_date", "ts_code"]).join_asof(
+            financial.clear(),
+            left_on="trade_date",
+            right_on="effective_date",
+            by="ts_code",
+            strategy="backward",
+            check_sortedness=False,
+        )
+
+    _validate_timeline_frame(financial)
+
+    order = ["ts_code", "effective_date", "report_period", "ann_date"]
+    if "revision_seq" in financial.columns:
+        order.append("revision_seq")
+    ordered = financial.sort(order)
+
+    needs_replay = (
+        pl.col("report_period") < pl.col("report_period").cum_max().over("ts_code")
+    ) | (pl.col("report_period").count().over(["ts_code", "report_period"]) > 1)
+    if "equity_begin_is_derived" in ordered.columns:
+        needs_replay = needs_replay | pl.col("equity_begin_is_derived").is_null()
+
+    replay_codes = (
+        ordered.filter(needs_replay).select("ts_code").unique()["ts_code"].to_list()
+    )
+    if not replay_codes:
+        visible = _vectorized_visible_snapshots(ordered)
+    elif len(replay_codes) == ordered["ts_code"].n_unique():
+        visible = _replay_visible_snapshots(ordered)
+    else:
+        replay_set = pl.col("ts_code").is_in(replay_codes)
+        fast_visible = _vectorized_visible_snapshots(ordered.filter(~replay_set))
+        replay_visible = _replay_visible_snapshots(ordered.filter(replay_set))
+        visible = pl.concat([fast_visible, replay_visible])
+
     return daily.sort(["trade_date", "ts_code"]).join_asof(
         visible.sort(["effective_date", "ts_code"]),
         left_on="trade_date",

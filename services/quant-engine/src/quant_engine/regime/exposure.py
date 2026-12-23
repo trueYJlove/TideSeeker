@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from datetime import date
 from functools import lru_cache
 from math import isfinite
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 import polars as pl
 
@@ -15,6 +16,15 @@ from quant_engine.data.store import SnapshotReader
 
 if TYPE_CHECKING:
     from quant_engine.strategy.schema import ExposureOverlay
+
+
+class _BranchLimitSpec(Protocol):
+    @property
+    def top_k(self) -> int: ...
+    @property
+    def sell_rank_buffer(self) -> int | None: ...
+    @property
+    def max_position_weight(self) -> float | None: ...
 
 _VOL_WINDOW = 20
 _ANNUALIZATION_SQRT = math.sqrt(252.0)
@@ -149,6 +159,54 @@ def snapshot_market_volatility(
     if end is not None:
         return frame.filter(pl.col("trade_date") <= end)
     return frame
+
+
+def build_branch_limits(
+    state_frame: pl.DataFrame | None,
+    state_col: str,
+    route_map: Mapping[str, str],
+    sub_strategies: Mapping[str, _BranchLimitSpec],
+    *,
+    fill_state: str | None = None,
+) -> pl.DataFrame | None:
+    """Build causal full-timeline branch limits for stateful exposure overlays."""
+    if state_frame is None or state_frame.is_empty():
+        return None
+    if state_col not in state_frame.columns or "trade_date" not in state_frame.columns:
+        return None
+    route_rows = [
+        (
+            state,
+            sub_strategies[branch].top_k,
+            (
+                sub_strategies[branch].sell_rank_buffer
+                if sub_strategies[branch].sell_rank_buffer is not None
+                else sub_strategies[branch].top_k
+            ),
+            sub_strategies[branch].max_position_weight,
+        )
+        for state, branch in route_map.items()
+    ]
+    route_table = pl.DataFrame(
+        route_rows,
+        schema={
+            state_col: pl.String,
+            "top_k": pl.Int32,
+            "sell_rank_buffer": pl.Int32,
+            "max_position_weight": pl.Float64,
+        },
+        orient="row",
+    )
+    frame = state_frame.select("trade_date", state_col)
+    if fill_state is not None:
+        frame = frame.with_columns(pl.col(state_col).fill_null(fill_state))
+    limits = (
+        frame.join(route_table, on=state_col, how="inner", validate="m:1")
+        .select("trade_date", "top_k", "sell_rank_buffer", "max_position_weight")
+        .sort("trade_date")
+        .unique(subset=["trade_date"], keep="last", maintain_order=True)
+    )
+    return limits if not limits.is_empty() else None
 
 
 def compute_exposure_schedule(

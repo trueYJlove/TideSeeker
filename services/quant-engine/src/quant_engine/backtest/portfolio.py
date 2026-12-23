@@ -1,5 +1,8 @@
 """Daily portfolio simulation with raw-price checks and adjusted-share accounting."""
 
+from __future__ import annotations
+
+from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -580,7 +583,7 @@ def _execute_session_orders(
     spec: _RouteSpec,
     can_rebalance: bool,
     ranked_today: list[tuple[int, str]],
-    industry_by_code: dict[str, str] | None = None,
+    industry_lookup: _IndustryLookup | None = None,
 ) -> dict[str, _Quote | None]:
     limit = spec.top_k
     keep_targets = (
@@ -676,7 +679,7 @@ def _execute_session_orders(
             limit,
             max_position_weight=spec.max_position_weight,
             max_industry_positions=spec.max_industry_positions,
-            industry_by_code=industry_by_code,
+            industry_lookup=industry_lookup,
             exclude_tickers=sold_today,
             spec=spec,
         )
@@ -764,6 +767,71 @@ def _build_portfolio_audit(
     }
 
 
+class _IndustryLookup:
+    """Point-in-time industry lookup with fallback to static stock_basic."""
+
+    def __init__(
+        self,
+        stocks: pl.DataFrame | None,
+        industry_history: pl.DataFrame | None,
+    ) -> None:
+        self._static: dict[str, str] = (
+            {
+                str(code): str(ind)
+                for code, ind in stocks.select("ts_code", "industry_l1")
+                .drop_nulls()
+                .iter_rows()
+                if str(ind) != ""
+            }
+            if stocks is not None and "industry_l1" in stocks.columns
+            else {}
+        )
+        self._dates: dict[str, list[date]] = {}
+        self._names: dict[str, list[str]] = {}
+        if (
+            industry_history is not None
+            and not industry_history.is_empty()
+            and {"ts_code", "effective_start", "industry_name"}.issubset(
+                industry_history.columns
+            )
+        ):
+            sort_cols = ["ts_code", "effective_start"]
+            if "snapshot_version" in industry_history.columns:
+                sort_cols.append("snapshot_version")
+            valid_hist = (
+                industry_history.filter(
+                    pl.col("effective_start").is_not_null()
+                    & pl.col("industry_name").is_not_null()
+                    & (pl.col("industry_name").cast(pl.String) != "")
+                )
+                .sort(sort_cols)
+                .unique(
+                    subset=["ts_code", "effective_start"],
+                    keep="last",
+                    maintain_order=True,
+                )
+                .sort(["ts_code", "effective_start"])
+                .select(
+                    pl.col("ts_code").cast(pl.String),
+                    pl.col("effective_start").cast(pl.Date),
+                    pl.col("industry_name").cast(pl.String),
+                )
+            )
+            for code, eff, name in valid_hist.iter_rows():
+                if not isinstance(eff, date):
+                    continue
+                self._dates.setdefault(str(code), []).append(eff)
+                self._names.setdefault(str(code), []).append(str(name))
+
+    def resolve(self, code: str, as_of: date | None) -> str:
+        dates = self._dates.get(code)
+        if dates and as_of is not None:
+            idx = bisect_right(dates, as_of) - 1
+            if idx >= 0:
+                return self._names[code][idx]
+        return self._static.get(code, "")
+
+
 def simulate_portfolio(
     market: pl.DataFrame,
     ranked: pl.DataFrame,
@@ -775,6 +843,7 @@ def simulate_portfolio(
     stocks: pl.DataFrame | None = None,
     settings: PortfolioSettings | None = None,
     factor_coverage_summary: FactorCoverageSummary | None = None,
+    industry_history: pl.DataFrame | None = None,
 ) -> PortfolioResult:
     """Simulate opening orders from the immediately preceding in-window close."""
     settings = settings or PortfolioSettings()
@@ -858,17 +927,7 @@ def simulate_portfolio(
         if stocks is not None
         else {}
     )
-    industry_by_code = (
-        {
-            str(code): str(ind)
-            for code, ind in stocks.select("ts_code", "industry_l1")
-            .drop_nulls()
-            .iter_rows()
-            if str(ind) != ""
-        }
-        if stocks is not None and "industry_l1" in stocks.columns
-        else {}
-    )
+    industry_lookup = _IndustryLookup(stocks, industry_history)
     last_rebalance: int | None = None
     last_route_key: str | None = None
     empty_spec = _RouteSpec(regime=None, route_key=None, top_k=0, sell_buffer=0)
@@ -923,7 +982,9 @@ def simulate_portfolio(
             spec,
             can_rebalance,
             ranked_today,
-            industry_by_code=industry_by_code,
+            industry_lookup=(
+                industry_lookup if spec.max_industry_positions is not None else None
+            ),
         )
         if (
             not can_rebalance
@@ -1025,7 +1086,7 @@ def _buy_candidates(
     *,
     max_position_weight: float | None = None,
     max_industry_positions: int | None = None,
-    industry_by_code: dict[str, str] | None = None,
+    industry_lookup: _IndustryLookup | None = None,
     exclude_tickers: set[str] | None = None,
     spec: _RouteSpec | None = None,
 ) -> None:
@@ -1045,11 +1106,10 @@ def _buy_candidates(
         else min(2 * limit, limit + 15)
     )
     excluded = exclude_tickers or set()
-    ind_map = industry_by_code or {}
     ind_counts: dict[str, int] = {}
-    if max_industry_positions is not None and ind_map:
+    if max_industry_positions is not None and industry_lookup is not None:
         for held_ticker in portfolio.holdings:
-            ind = ind_map.get(held_ticker, "")
+            ind = industry_lookup.resolve(held_ticker, previous)
             if ind:
                 ind_counts[ind] = ind_counts.get(ind, 0) + 1
     for rank, ticker in candidates:
@@ -1061,7 +1121,11 @@ def _buy_candidates(
             or (ticker in delisted and delisted[ticker] <= day)
         ):
             continue
-        ind = ind_map.get(ticker, "")
+        ind = (
+            industry_lookup.resolve(ticker, previous)
+            if max_industry_positions is not None and industry_lookup is not None
+            else ""
+        )
         if (
             max_industry_positions is not None
             and ind

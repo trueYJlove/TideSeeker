@@ -2,9 +2,32 @@
 import { PassThrough } from 'node:stream';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const { mockCreateConnection } = vi.hoisted(() => ({
+  mockCreateConnection: vi.fn(),
+}));
+
+vi.mock('node:net', () => ({
+  createConnection: mockCreateConnection,
+}));
+
 import { createApiProxy } from '../../electron/api-proxy';
 import { attachQuitHandlers, EngineManager } from '../../electron/engine-manager';
 import type { QuitApp, QuitSignalSource } from '../../electron/engine-manager';
+
+class FakeControlSocket extends EventEmitter {
+  public closed = false;
+  public readonly setEncoding = vi.fn();
+  public readonly write = vi.fn();
+  public readonly end = vi.fn(() => {
+    this.closed = true;
+    this.emit('close');
+  });
+  public readonly destroy = vi.fn(() => {
+    this.closed = true;
+    this.emit('close');
+  });
+}
 
 class FakeChild extends EventEmitter {
   public readonly stdin = new PassThrough();
@@ -17,12 +40,14 @@ class FakeChild extends EventEmitter {
 function createManager(overrides: Partial<ConstructorParameters<typeof EngineManager>[0]> = {}) {
   const child = new FakeChild();
   const spawnProcess = vi.fn(() => child as unknown as ChildProcessWithoutNullStreams);
+  const killProcessTree = vi.fn();
   const manager = new EngineManager({
     repoRoot: 'C:/test/repository',
     spawnProcess,
+    killProcessTree,
     ...overrides,
   });
-  return { child, manager, spawnProcess };
+  return { child, killProcessTree, manager, spawnProcess };
 }
 
 function sendReady(child: FakeChild, pid = child.pid): void {
@@ -167,7 +192,7 @@ describe('EngineManager', () => {
 
   it('uses only the owned child handle at the shutdown deadline without a control channel', async () => {
     vi.useFakeTimers();
-    const { child, manager } = createManager({ platform: 'win32' });
+    const { child, killProcessTree, manager } = createManager({ platform: 'win32' });
     const starting = manager.start();
     sendReady(child);
     await starting;
@@ -177,16 +202,44 @@ describe('EngineManager', () => {
     attachQuitHandlers(app, manager, exit, signals.source);
     emit('before-quit', { preventDefault: vi.fn() });
     await vi.advanceTimersByTimeAsync(2_000);
+    expect(killProcessTree).toHaveBeenCalledWith(321);
+    expect(child.kill).toHaveBeenCalledWith('SIGKILL');
+    expect(exit).toHaveBeenCalledWith(0);
+  });
+
+  it('kills both the launcher child tree and authenticated control PID tree on win32 shutdown timeout', async () => {
+    vi.useFakeTimers();
+    const socket = new FakeControlSocket();
+    mockCreateConnection.mockReturnValueOnce(socket);
+    const { child, killProcessTree, manager } = createManager({ platform: 'win32' });
+    const starting = manager.start();
+    child.stdout.write('{"event": "ENGINE_CONTROL", "pid": 654, "port": 44444}\n');
+    await Promise.resolve();
+    socket.emit('connect');
+    socket.emit('data', 'owned\n');
+    sendReady(child, 654);
+    await expect(starting).resolves.toEqual({ status: 'READY', message: null });
+
+    const { app, emit } = makeApp();
+    const signals = makeSignals();
+    const exit = vi.fn();
+    attachQuitHandlers(app, manager, exit, signals.source);
+    emit('before-quit', { preventDefault: vi.fn() });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(killProcessTree).toHaveBeenCalledWith(321);
+    expect(killProcessTree).toHaveBeenCalledWith(654);
     expect(child.kill).toHaveBeenCalledWith('SIGKILL');
     expect(exit).toHaveBeenCalledWith(0);
   });
 
   it('rejects a different ready PID without the launch ownership channel', async () => {
-    const { child, manager } = createManager();
+    const { child, killProcessTree, manager } = createManager({ platform: 'win32' });
     const signal = vi.spyOn(process, 'kill');
     const starting = manager.start();
     sendReady(child, 987);
     await expect(starting).resolves.toMatchObject({ status: 'FAILED' });
+    expect(killProcessTree).toHaveBeenCalledWith(321);
+    expect(killProcessTree).not.toHaveBeenCalledWith(987);
     expect(child.kill).toHaveBeenCalledWith('SIGKILL');
     expect(signal).not.toHaveBeenCalled();
   });

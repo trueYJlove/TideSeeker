@@ -168,7 +168,7 @@ class BaseDataProvider(ABC):
         """Optional fallback when a primary provider has incomplete index history."""
         return None
 
-    def close(self) -> None:
+    def close(self) -> None:  # noqa: B027
         """Release provider resources. Reconnect lazily on the next request."""
 
     def abort(self) -> None:

@@ -44,7 +44,7 @@ def _resets(actions: list[Row]) -> dict[date, tuple[float, float]]:
     if len(days) != len(set(days)):
         return {}
     result: dict[date, tuple[float, float]] = {}
-    for old, new in zip(events, events[1:]):
+    for old, new in zip(events, events[1:], strict=False):
         before = number(old.get("backAdjustFactor"))
         after = number(new.get("backAdjustFactor"))
         forward = number(new.get("foreAdjustFactor"))
@@ -91,7 +91,7 @@ def reconcile_ex_discontinuities(
         if not bar["is_suspended"]
         and not (not bar["volume"] and not bar["amount"] and not bar["close"])
     ]
-    for prev_idx, curr_idx in zip(traded, traded[1:]):
+    for prev_idx, curr_idx in zip(traded, traded[1:], strict=False):
         prev = bars[prev_idx]
         curr = bars[curr_idx]
         try:
@@ -233,7 +233,7 @@ class FactorContext:
         sessions = [day for day in calendar if window.start <= day <= window.end]
         if not sessions:
             return cls()
-        dates = dict(zip(calendar[1:], calendar))
+        dates = dict(zip(calendar[1:], calendar, strict=False))
         first, last = sessions[0], sessions[-1]
         following = next((d for d in calendar if d > last), None)
         edge_days: set[date] = {first, last}

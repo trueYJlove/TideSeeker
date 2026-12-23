@@ -2,7 +2,7 @@
 
 import os
 import shutil
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
@@ -29,6 +29,8 @@ from quant_engine.db.sqlite import transaction
 
 _IS_WINDOWS = os.name == "nt"
 _SCHEMA_VERSION = "1"
+FINANCIAL_SOURCE_KEY = "financial_source"
+FINANCIAL_SOURCE_AKSHARE_QUASI_PIT = "akshare_em_quasi_pit"
 _STORAGE_LOCK = StorageRWLock()
 
 
@@ -341,6 +343,12 @@ class SnapshotReader:
     ) -> pl.LazyFrame:
         return self._store._scan(name, start=start or self._start, end=end)
 
+    def parquet_metadata(self, name: str) -> dict[str, str]:
+        paths = self._store._files(name, _TABLES[name])
+        if not paths:
+            return {}
+        return pl.read_parquet_metadata(paths[0])
+
     def factor_history(self, day: date, window: int) -> pl.DataFrame:
         """Read the trailing traded observations and today's suspension rows."""
         today = self.scan("daily_bars", start=day, end=day).collect()
@@ -466,7 +474,12 @@ class ParquetStore:
         return pl.Schema(_TABLES[name].schema)
 
     def _stage(
-        self, name: str, frame: pl.DataFrame, year: int | None, staged: Path
+        self,
+        name: str,
+        frame: pl.DataFrame,
+        year: int | None,
+        staged: Path,
+        metadata: Mapping[str, str] | None = None,
     ) -> Path:
         table = _TABLES[name]
         if name == "financial_pit" and _compatible_pit_schema(frame.schema, table):
@@ -492,11 +505,21 @@ class ParquetStore:
 
         destination.parent.mkdir(parents=True, exist_ok=True)
         ordered = frame.select(table.schema.names()).sort(table.sort_by)
-        ordered.write_parquet(staged, metadata={"schema_version": _SCHEMA_VERSION})
+        file_metadata = {"schema_version": _SCHEMA_VERSION}
+        if metadata:
+            file_metadata.update(metadata)
+        ordered.write_parquet(staged, metadata=file_metadata)
         _check_parquet(staged, table)
         return destination
 
-    def write(self, name: str, frame: pl.DataFrame, *, year: int | None = None) -> None:
+    def write(
+        self,
+        name: str,
+        frame: pl.DataFrame,
+        *,
+        year: int | None = None,
+        metadata: Mapping[str, str] | None = None,
+    ) -> None:
         """Validate and atomically replace a table or one daily-bars partition."""
 
         def replace(
@@ -513,7 +536,10 @@ class ParquetStore:
                         year,
                     )
 
-        self.apply_updates(replace)
+        self.apply_updates(
+            replace,
+            table_metadata={name: metadata} if metadata else None,
+        )
 
     def apply_updates(
         self,
@@ -523,6 +549,7 @@ class ParquetStore:
         ],
         before_switch: Callable[[], None] | None = None,
         expected_baseline: Path | None = None,
+        table_metadata: Mapping[str, Mapping[str, str]] | None = None,
     ) -> None:
         """Build a private generation and switch readers with one atomic rename."""
         staging = self._data_dir / ".staging"
@@ -558,7 +585,13 @@ class ParquetStore:
                     build(SnapshotReader(directory))
                 ):
                     staged = Path(temp) / f"{sequence}.parquet"
-                    destination = candidate._stage(name, frame, year, staged)
+                    destination = candidate._stage(
+                        name,
+                        frame,
+                        year,
+                        staged,
+                        metadata=table_metadata.get(name) if table_metadata else None,
+                    )
                     replace_staged_file(staged, destination)
                 # Non-sync writers (e.g. regime rebuilds) must carry forward
                 # the last sync receipt, including an unacknowledged switch.

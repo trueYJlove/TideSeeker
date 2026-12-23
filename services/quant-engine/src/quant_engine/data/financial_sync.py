@@ -14,7 +14,13 @@ import polars as pl
 from quant_engine.data.base import Row, Value, as_date, number
 from quant_engine.data.pit import build_financial_pit
 from quant_engine.data.providers._worker import AdapterWorker
-from quant_engine.data.store import ParquetStore
+from quant_engine.data.store import (
+    FINANCIAL_SOURCE_AKSHARE_QUASI_PIT,
+    FINANCIAL_SOURCE_KEY,
+    ParquetStore,
+)
+from quant_engine.data.sync_state import sync_writer
+from quant_engine.db.sqlite import transaction
 
 _QUARTER_ENDS = ((3, 31), (6, 30), (9, 30), (12, 31))
 _QUARTER_NUM = {3: 1, 6: 2, 9: 3, 12: 4}
@@ -229,6 +235,7 @@ def sync_akshare_financials(
     yjbb_csv: Path | None = None,
     worker: _QueryWorker | None = None,
     workers: int = 1,
+    database_path: Path | None = None,
 ) -> dict[str, object]:
     """Sync AKShare quarterly quasi-PIT financials into financial_pit atomically."""
     if workers < 1:
@@ -237,6 +244,31 @@ def sync_akshare_financials(
     if not periods:
         raise ValueError("No fiscal quarter ends in requested date range")
 
+    store._data_dir.mkdir(parents=True, exist_ok=True)
+    with sync_writer(store._data_dir) as acquired:
+        if not acquired:
+            raise RuntimeError(
+                "Another sync writer is currently active for this workspace"
+            )
+        return _sync_akshare_financials_locked(
+            store,
+            periods=periods,
+            yjbb_csv=yjbb_csv,
+            worker=worker,
+            workers=workers,
+            database_path=database_path,
+        )
+
+
+def _sync_akshare_financials_locked(
+    store: ParquetStore,
+    *,
+    periods: list[date],
+    yjbb_csv: Path | None,
+    worker: _QueryWorker | None,
+    workers: int,
+    database_path: Path | None,
+) -> dict[str, object]:
     calendar_frame = store.read("trade_calendar")
     if calendar_frame.is_empty():
         raise ValueError("trade_calendar is empty; sync market data first")
@@ -327,12 +359,29 @@ def sync_akshare_financials(
     out_frame = pl.DataFrame(coerced, schema=schema, orient="row").sort(
         ["ts_code", "effective_date", "report_period"]
     )
-    store.write("financial_pit", out_frame)
+    store.write(
+        "financial_pit",
+        out_frame,
+        metadata={FINANCIAL_SOURCE_KEY: FINANCIAL_SOURCE_AKSHARE_QUASI_PIT},
+    )
+    pit_mode = (
+        "STATUTORY_FALLBACK"
+        if bool(out_frame["is_statutory_fallback"].fill_null(False).any())
+        else "EXACT_ANN_DATE"
+    )
+    if database_path is not None:
+        with transaction(database_path, immediate=True) as db:
+            db.execute(
+                "UPDATE sync_provenance SET financial_pit_mode=? WHERE singleton=1",
+                (pit_mode,),
+            )
 
     eff_min = out_frame["effective_date"].min()
     eff_max = out_frame["effective_date"].max()
     return {
         "source": "akshare_em",
+        "pit_mode": pit_mode,
+        "quasi_pit": True,
         "quarters": synced_quarters,
         "skipped_quarters": skipped_quarters,
         "incoming_rows": len(incoming),

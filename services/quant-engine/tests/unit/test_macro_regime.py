@@ -99,3 +99,42 @@ def test_macro_regime_falls_back_to_000300_when_000985_missing() -> None:
     out = compute_macro_regime(idx, bars, cal)
     assert out.height == 130
     assert out["macro_regime"][-1] == MacroRegime.MACRO_BULL.value
+
+
+def test_macro_regime_causal_when_primary_index_starts_later_than_fallback() -> None:
+    days = _days(160)
+    idx_300 = pl.DataFrame(
+        {
+            "index_code": ["000300.SH"] * 160,
+            "trade_date": days,
+            "close": [100.0 + i * 0.5 for i in range(160)],
+            "amount": [1e10] * 160,
+        }
+    )
+    idx_985 = pl.DataFrame(
+        {
+            "index_code": ["000985.CSI"] * 20,
+            "trade_date": days[140:],
+            "close": [100.0] * 20,
+            "amount": [1e10] * 20,
+        }
+    )
+    idx_all = pl.concat([idx_300, idx_985])
+    bars = pl.DataFrame(
+        {
+            "ts_code": ["600001.SH"] * 160,
+            "trade_date": days,
+            "close": [10.0 + i * 0.1 for i in range(160)],
+            "adj_factor": [1.0] * 160,
+            "is_suspended": [False] * 160,
+        }
+    )
+    cal = pl.DataFrame({"trade_date": days})
+    cut = 135
+    full = compute_macro_regime(idx_all, bars, cal).head(cut)
+    truncated = compute_macro_regime(
+        idx_all.filter(pl.col("trade_date") <= days[cut - 1]),
+        bars.filter(pl.col("trade_date") <= days[cut - 1]),
+        cal.filter(pl.col("trade_date") <= days[cut - 1]),
+    )
+    assert_frame_equal(full, truncated)

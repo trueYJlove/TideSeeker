@@ -697,3 +697,26 @@ def test_adapter_worker_disables_bytecode_writes(
     worker = AdapterWorker("baostock", python=fake_python)
     worker._connect()
     assert recorded[:4] == [str(fake_python), "-I", "-B", "-X"]
+
+
+def test_adapter_worker_windows_job_object_terminates_child_on_close(
+    tmp_path: Path,
+) -> None:
+    import os
+
+    if os.name != "nt":
+        pytest.skip("Windows Job Object test")
+    sleeper = tmp_path / "sleep_worker.py"
+    sleeper.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
+    worker = AdapterWorker("baostock", python=Path(sys.executable))
+    worker._script = sleeper
+    proc = worker._connect()
+    try:
+        assert worker._job_handle is not None
+        assert proc.poll() is None
+        job_handle, worker._job_handle = worker._job_handle, None
+        _worker._close_windows_job(job_handle)
+        proc.wait(timeout=3)
+        assert proc.poll() is not None
+    finally:
+        worker.terminate()

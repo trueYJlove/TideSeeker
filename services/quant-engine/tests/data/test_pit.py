@@ -210,3 +210,268 @@ def test_persisted_effective_day_must_follow_announcement(
     daily = pl.DataFrame({"ts_code": ["000001.SZ"], "trade_date": [date(2025, 4, 24)]})
     with pytest.raises(ValueError, match="effective date"):
         join_financial_asof(daily, invalid)
+
+
+def test_join_financial_asof_matches_reference_replay_on_mixed_panel() -> None:
+    from datetime import timedelta
+    from time import perf_counter
+
+    from polars.testing import assert_frame_equal
+
+    from quant_engine.data.pit import _replay_visible_snapshots
+
+    # Mix 5 edge cases in a single panel:
+    # - 000001.SZ: monotonic quarterly disclosures (fast path)
+    # - 000002.SZ: same-day multiple revision_seq (replay path)
+    # - 000003.SZ: retroactive restatement of prior FY (replay path)
+    # - 000004.SZ: legacy equity_begin_is_derived=None ambiguity (replay path)
+    # - 000005.SZ: statutory fallback with ann_date=None (fast path)
+    fin_rows: list[dict[str, object]] = [
+        # 000001.SZ monotonic
+        {
+            "ts_code": "000001.SZ",
+            "report_period": date(2023, 12, 31),
+            "ann_date": date(2024, 3, 20),
+            "effective_date": date(2024, 3, 21),
+            "revision_seq": 0,
+            "net_profit_cum": 100.0,
+            "net_profit_ttm": None,
+            "net_profit_cum_ly": None,
+            "equity_begin": 500.0,
+            "equity_end": 600.0,
+            "equity_begin_is_derived": False,
+        },
+        {
+            "ts_code": "000001.SZ",
+            "report_period": date(2024, 3, 31),
+            "ann_date": date(2024, 4, 25),
+            "effective_date": date(2024, 4, 26),
+            "revision_seq": 0,
+            "net_profit_cum": 30.0,
+            "net_profit_ttm": None,
+            "net_profit_cum_ly": None,
+            "equity_begin": None,
+            "equity_end": 630.0,
+            "equity_begin_is_derived": True,
+        },
+        {
+            "ts_code": "000001.SZ",
+            "report_period": date(2024, 12, 31),
+            "ann_date": date(2025, 3, 20),
+            "effective_date": date(2025, 3, 21),
+            "revision_seq": 0,
+            "net_profit_cum": 140.0,
+            "net_profit_ttm": None,
+            "net_profit_cum_ly": None,
+            "equity_begin": None,
+            "equity_end": 740.0,
+            "equity_begin_is_derived": True,
+        },
+        {
+            "ts_code": "000001.SZ",
+            "report_period": date(2025, 3, 31),
+            "ann_date": date(2025, 4, 25),
+            "effective_date": date(2025, 4, 26),
+            "revision_seq": 0,
+            "net_profit_cum": 40.0,
+            "net_profit_ttm": None,
+            "net_profit_cum_ly": None,
+            "equity_begin": None,
+            "equity_end": 780.0,
+            "equity_begin_is_derived": True,
+        },
+        # 000002.SZ same-day revision_seq
+        {
+            "ts_code": "000002.SZ",
+            "report_period": date(2024, 12, 31),
+            "ann_date": date(2025, 3, 20),
+            "effective_date": date(2025, 3, 21),
+            "revision_seq": 1,
+            "net_profit_cum": 80.0,
+            "net_profit_ttm": None,
+            "net_profit_cum_ly": None,
+            "equity_begin": 300.0,
+            "equity_end": 380.0,
+            "equity_begin_is_derived": False,
+        },
+        {
+            "ts_code": "000002.SZ",
+            "report_period": date(2024, 12, 31),
+            "ann_date": date(2025, 3, 20),
+            "effective_date": date(2025, 3, 21),
+            "revision_seq": 2,
+            "net_profit_cum": 95.0,
+            "net_profit_ttm": None,
+            "net_profit_cum_ly": None,
+            "equity_begin": 300.0,
+            "equity_end": 395.0,
+            "equity_begin_is_derived": False,
+        },
+        # 000003.SZ retroactive restatement
+        {
+            "ts_code": "000003.SZ",
+            "report_period": date(2024, 12, 31),
+            "ann_date": date(2025, 3, 18),
+            "effective_date": date(2025, 3, 19),
+            "revision_seq": 0,
+            "net_profit_cum": 200.0,
+            "net_profit_ttm": None,
+            "net_profit_cum_ly": None,
+            "equity_begin": 800.0,
+            "equity_end": 1000.0,
+            "equity_begin_is_derived": False,
+        },
+        {
+            "ts_code": "000003.SZ",
+            "report_period": date(2025, 3, 31),
+            "ann_date": date(2025, 4, 20),
+            "effective_date": date(2025, 4, 21),
+            "revision_seq": 0,
+            "net_profit_cum": 60.0,
+            "net_profit_ttm": None,
+            "net_profit_cum_ly": None,
+            "equity_begin": None,
+            "equity_end": 1060.0,
+            "equity_begin_is_derived": True,
+        },
+        {
+            "ts_code": "000003.SZ",
+            "report_period": date(2024, 12, 31),
+            "ann_date": date(2025, 4, 28),
+            "effective_date": date(2025, 4, 29),
+            "revision_seq": 1,
+            "net_profit_cum": 180.0,
+            "net_profit_ttm": None,
+            "net_profit_cum_ly": None,
+            "equity_begin": 800.0,
+            "equity_end": 980.0,
+            "equity_begin_is_derived": False,
+        },
+        # 000004.SZ legacy provenance None
+        {
+            "ts_code": "000004.SZ",
+            "report_period": date(2024, 12, 31),
+            "ann_date": date(2025, 3, 20),
+            "effective_date": date(2025, 3, 21),
+            "revision_seq": None,
+            "net_profit_cum": 50.0,
+            "net_profit_ttm": None,
+            "net_profit_cum_ly": None,
+            "equity_begin": None,
+            "equity_end": 400.0,
+            "equity_begin_is_derived": None,
+        },
+        {
+            "ts_code": "000004.SZ",
+            "report_period": date(2025, 3, 31),
+            "ann_date": date(2025, 4, 22),
+            "effective_date": date(2025, 4, 23),
+            "revision_seq": None,
+            "net_profit_cum": 12.0,
+            "net_profit_ttm": None,
+            "net_profit_cum_ly": None,
+            "equity_begin": 400.0,
+            "equity_end": 412.0,
+            "equity_begin_is_derived": None,
+        },
+        # 000005.SZ statutory fallback (ann_date=None)
+        {
+            "ts_code": "000005.SZ",
+            "report_period": date(2024, 12, 31),
+            "ann_date": None,
+            "effective_date": date(2025, 5, 6),
+            "revision_seq": 0,
+            "net_profit_cum": 70.0,
+            "net_profit_ttm": None,
+            "net_profit_cum_ly": None,
+            "equity_begin": 200.0,
+            "equity_end": 270.0,
+            "equity_begin_is_derived": False,
+        },
+    ]
+    schema = {
+        "ts_code": pl.String,
+        "report_period": pl.Date,
+        "ann_date": pl.Date,
+        "effective_date": pl.Date,
+        "revision_seq": pl.Int64,
+        "net_profit_cum": pl.Float64,
+        "net_profit_ttm": pl.Float64,
+        "net_profit_cum_ly": pl.Float64,
+        "equity_begin": pl.Float64,
+        "equity_end": pl.Float64,
+        "equity_begin_is_derived": pl.Boolean,
+    }
+    financial = pl.DataFrame(fin_rows, schema=schema, orient="row")
+    days = [
+        date(2024, 3, 25),
+        date(2024, 5, 1),
+        date(2025, 3, 21),
+        date(2025, 4, 23),
+        date(2025, 4, 26),
+        date(2025, 4, 30),
+        date(2025, 5, 6),
+    ]
+    daily = pl.DataFrame(
+        {
+            "ts_code": [
+                f"00000{i}.SZ" for i in range(1, 6) for _ in days
+            ],
+            "trade_date": days * 5,
+        }
+    )
+    actual = join_financial_asof(daily, financial).sort(["ts_code", "trade_date"])
+    ref_vis = _replay_visible_snapshots(
+        financial.sort(
+            ["ts_code", "effective_date", "report_period", "ann_date", "revision_seq"]
+        )
+    )
+    expected = (
+        daily.sort(["trade_date", "ts_code"])
+        .join_asof(
+            ref_vis.sort(["effective_date", "ts_code"]),
+            left_on="trade_date",
+            right_on="effective_date",
+            by="ts_code",
+            strategy="backward",
+            check_sortedness=False,
+        )
+        .sort(["ts_code", "trade_date"])
+    )
+    assert_frame_equal(actual, expected)
+
+    # Throughput check: 30,000 financial rows x 100,000 daily rows under 1.0s.
+    n_stocks = 2000
+    codes = [f"{i + 1:06d}.SZ" for i in range(n_stocks)]
+    periods = [
+        date(y, m, d)
+        for y in (2021, 2022, 2023, 2024)
+        for m, d in ((3, 31), (6, 30), (9, 30), (12, 31))
+    ][:15]
+    big_fin = pl.DataFrame({"ts_code": codes}).join(
+        pl.DataFrame(
+            {
+                "report_period": periods,
+                "ann_date": [p + timedelta(days=20) for p in periods],
+                "effective_date": [p + timedelta(days=25) for p in periods],
+            }
+        ),
+        how="cross",
+    ).with_columns(
+        revision_seq=pl.lit(0, dtype=pl.Int64),
+        net_profit_cum=pl.lit(1e8, dtype=pl.Float64),
+        net_profit_ttm=pl.lit(None, dtype=pl.Float64),
+        net_profit_cum_ly=pl.lit(None, dtype=pl.Float64),
+        equity_begin=pl.lit(None, dtype=pl.Float64),
+        equity_end=pl.lit(5e8, dtype=pl.Float64),
+        equity_begin_is_derived=pl.lit(True, dtype=pl.Boolean),
+    )
+    trade_days = [date(2024, 1, 2) + timedelta(days=i) for i in range(50)]
+    big_daily = pl.DataFrame({"ts_code": codes}).join(
+        pl.DataFrame({"trade_date": trade_days}), how="cross"
+    )
+    started = perf_counter()
+    joined = join_financial_asof(big_daily, big_fin)
+    elapsed = perf_counter() - started
+    assert joined.height == big_daily.height
+    assert elapsed < 1.0, f"join_financial_asof took {elapsed:.3f}s"

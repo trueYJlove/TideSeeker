@@ -59,7 +59,7 @@ def _filters_out_st(strategy: StrategyConfig, branch_name: str | None) -> bool:
     )
 
 
-def evaluate_open_holdings(
+def evaluate_open_holdings(  # noqa: C901
     read: SnapshotReader,
     strategy: StrategyConfig,
     screen: DailyScreen | None,
@@ -489,15 +489,10 @@ def evaluate_open_holdings(
                 "暂未触发卖出条件，建议继续持有。"
             )
 
-    advisories: list[dict[str, object]] = []
-    for item in records:
-        advisories.append(
-            {
-                key: value
-                for key, value in item.items()
-                if not key.startswith("_")
-            }
-        )
+    advisories: list[dict[str, object]] = [
+        {key: value for key, value in item.items() if not key.startswith("_")}
+        for item in records
+    ]
     advisories.sort(
         key=lambda row: (
             _ACTION_ORDER.get(str(row["action"]), 9),

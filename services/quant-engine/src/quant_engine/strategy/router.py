@@ -16,6 +16,7 @@ from quant_engine.factors.registry import (
 from quant_engine.factors.scorer import CrossSectionalScorer
 from quant_engine.regime.classifier import MarketRegime, build_market_regime
 from quant_engine.regime.exposure import (
+    build_branch_limits,
     compute_exposure_schedule,
     snapshot_market_volatility,
 )
@@ -160,6 +161,7 @@ class StrategyRouter:
         )
         decision = self.route(automatic, manual_override)
         macro_all: pl.DataFrame | None = None
+        sentiment_all: pl.DataFrame | None = None
         if (
             self._strategy.macro_routes is not None
             and manual_override is None
@@ -185,9 +187,8 @@ class StrategyRouter:
             and manual_override is None
             and decision is not None
         ):
-            sentiment = snapshot_short_term_sentiment(read, end=day).filter(
-                pl.col("trade_date") == day
-            )
+            sentiment_all = snapshot_short_term_sentiment(read, end=day)
+            sentiment = sentiment_all.filter(pl.col("trade_date") == day)
             raw_st_state = (
                 sentiment.item(0, "short_term_state")
                 if not sentiment.is_empty()
@@ -239,50 +240,40 @@ class StrategyRouter:
                 },
                 orient="row",
             )
-            full_limits: pl.DataFrame | None = None
-            if (
-                self._strategy.macro_routes is not None
-                and not macro_all.is_empty()
-            ):
-                route_rows = [
-                    (
-                        state,
-                        self._strategy.sub_strategies[branch].top_k,
-                        (
-                            self._strategy.sub_strategies[branch].sell_rank_buffer
-                            if self._strategy.sub_strategies[branch].sell_rank_buffer
-                            is not None
-                            else self._strategy.sub_strategies[branch].top_k
-                        ),
-                        self._strategy.sub_strategies[branch].max_position_weight,
-                    )
-                    for state, branch in self._strategy.macro_routes.items()
-                ]
-                route_table = pl.DataFrame(
-                    route_rows,
-                    schema={
-                        "macro_regime": pl.String,
-                        "top_k": pl.Int32,
-                        "sell_rank_buffer": pl.Int32,
-                        "max_position_weight": pl.Float64,
-                    },
-                    orient="row",
+            if self._strategy.macro_routes is not None:
+                full_limits = build_branch_limits(
+                    macro_all,
+                    "macro_regime",
+                    self._strategy.macro_routes,
+                    self._strategy.sub_strategies,
+                    fill_state=MacroRegime.MACRO_DEFENSIVE.value,
                 )
-                full_limits = (
-                    macro_all.select("trade_date", "macro_regime")
-                    .with_columns(
-                        macro_regime=pl.col("macro_regime").fill_null(
-                            MacroRegime.MACRO_DEFENSIVE.value
-                        )
+            elif self._strategy.sentiment_routes is not None:
+                full_limits = build_branch_limits(
+                    sentiment_all,
+                    "short_term_state",
+                    self._strategy.sentiment_routes,
+                    self._strategy.sub_strategies,
+                    fill_state=ShortTermState.ST_CASH_DEFENSE.value,
+                )
+            else:
+                if regimes.limit(1).collect().is_empty():
+                    regimes_all = (
+                        _generation_regime(read.directory)
+                        if read.immutable
+                        else _derive_regime(read)
+                    ).filter(pl.col("trade_date") <= day)
+                else:
+                    regimes_all = (
+                        regimes.filter(pl.col("trade_date") <= day)
+                        .select("trade_date", "confirmed_regime")
+                        .collect()
                     )
-                    .join(route_table, on="macro_regime", how="inner", validate="m:1")
-                    .select(
-                        "trade_date",
-                        "top_k",
-                        "sell_rank_buffer",
-                        "max_position_weight",
-                    )
-                    .sort("trade_date")
+                full_limits = build_branch_limits(
+                    regimes_all,
+                    "confirmed_regime",
+                    self._strategy.routes,
+                    self._strategy.sub_strategies,
                 )
             sched = compute_exposure_schedule(
                 self._strategy.exposure_overlay,

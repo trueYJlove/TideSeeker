@@ -859,3 +859,91 @@ def test_skip_failed_stocks_rejects_over_cap_and_non_validation_errors(
             repair_revision=1,
             skip_failed_stocks=True,
         )
+
+
+def test_skip_failed_stocks_records_receipt_and_surfaces_coverage_warning(
+    workspace: Path,
+) -> None:
+    from quant_engine.api.routes.data import _coverage
+    from quant_engine.data.generations import published_directory
+    from quant_engine.data.sync_state import (
+        read_skipped_stock_count,
+        reconcile_publication,
+    )
+
+    del workspace
+    config = initialize_workspace()
+    day1, day2 = date(2020, 6, 15), date(2020, 6, 16)
+    window = DateRange(day1, day2)
+    codes = [f"sz.{i:06d}" for i in range(1, 106)]
+    bad_code = "sz.000018"
+
+    class _ManyStocks(BaoStockProvider):
+        def _query(self, api: str, **params: str | int) -> list[Row]:
+            if api == "query_trade_dates":
+                return [
+                    {"calendar_date": day1.isoformat(), "is_trading_day": "1"},
+                    {"calendar_date": day2.isoformat(), "is_trading_day": "1"},
+                ]
+            if api == "query_stock_industry":
+                return []
+            if api == "query_stock_basic":
+                return [
+                    {
+                        "code": c,
+                        "code_name": "sample",
+                        "type": "1",
+                        "ipoDate": "2010-01-01",
+                        "outDate": "",
+                    }
+                    for c in codes
+                ]
+            if api == "query_adjust_factor":
+                return []
+            assert api == "query_history_k_data_plus"
+            c = str(params["code"])
+            if not c.startswith("sh.000"):
+                bad = c == bad_code
+                return [
+                    _raw_bar(day1.isoformat(), 10.0, 10.0),
+                    _raw_bar(
+                        day2.isoformat(),
+                        10.0,
+                        10.0,
+                        amount=100.0 if bad else None,
+                    ),
+                ]
+            return [
+                {
+                    "date": d.isoformat(),
+                    "open": 3000.0,
+                    "high": 3010.0,
+                    "low": 2990.0,
+                    "close": 3000.0,
+                    "pctChg": 0.0,
+                    "amount": 1.0e11,
+                }
+                for d in (day1, day2)
+            ]
+
+    etl = IncrementalETL(config, batch_parts=200)
+    partial = etl.sync(window, _ManyStocks())
+    assert partial.status == "PARTIAL"
+
+    done = etl.sync(
+        window,
+        _ManyStocks(),
+        run_id=partial.run_id,
+        repair_revision=1,
+        skip_failed_stocks=True,
+    )
+    assert done.status == "DONE"
+    assert read_skipped_stock_count(published_directory(config.data_dir)) == 1
+    reconcile_publication(config)
+
+    coverage = _coverage(etl.store, config.database_path)
+    warnings = coverage["warnings"]
+    assert isinstance(warnings, list)
+    skipped_warnings = [w for w in warnings if w["code"] == "SYNC_SKIPPED_STOCKS"]
+    assert len(skipped_warnings) == 1
+    assert "1" in skipped_warnings[0]["message"]

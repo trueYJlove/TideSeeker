@@ -222,3 +222,43 @@ def test_suspended_bar_after_zero_pre_close_ipo_uses_close_for_limits() -> None:
     )
     assert bar["up_limit"] == 11.0
     assert bar["down_limit"] == 9.0
+
+
+def test_suspended_bar_computes_price_limits_from_last_close() -> None:
+    day0, day1 = date(2025, 6, 3), date(2025, 6, 4)
+    stocks: list[Row] = [
+        {
+            "ts_code": "000001.SZ",
+            "board": "MAIN",
+            "list_date": "2020-01-02",
+            "delist_date": None,
+        }
+    ]
+    history: list[Row] = [
+        {
+            "ts_code": "000001.SZ",
+            "trade_date": day0.isoformat(),
+            "open": 10.0,
+            "high": 11.0,
+            "low": 10.0,
+            "close": 11.0,
+            "pre_close": 10.0,
+            "adj_factor": 1.0,
+            "volume": 1000.0,
+            "amount": 10500.0,
+            "turnover_rate": 1.0,
+            "total_mv": 1e9,
+            "circ_mv": 1e9,
+            "is_suspended": False,
+            "is_st": False,
+        }
+    ]
+    completed, _ = complete_daily_bars(
+        stocks, history, [], [], (day0, day1), DateRange(day1, day1)
+    )
+    assert len(completed) == 1
+    row = completed[0]
+    assert row["is_suspended"] is True
+    assert row["pre_close"] == 10.0
+    assert row["up_limit"] == 12.1
+    assert row["down_limit"] == 9.9

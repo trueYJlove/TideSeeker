@@ -33,6 +33,7 @@ from quant_engine.factors.registry import (
 from quant_engine.factors.scorer import CrossSectionalScorer
 from quant_engine.regime.classifier import snapshot_market_regime
 from quant_engine.regime.exposure import (
+    build_branch_limits,
     compute_exposure_schedule,
     snapshot_market_volatility,
 )
@@ -112,6 +113,7 @@ def validate_ranked_signals(
     settings: PortfolioSettings | None = None,
     groups: int = 5,
     factor_coverage_summary: FactorCoverageSummary | None = None,
+    industry_history: pl.DataFrame | None = None,
 ) -> ValidationResult:
     """Validate a ranked daily panel without feeding forward labels to execution."""
     if end < start:
@@ -132,6 +134,7 @@ def validate_ranked_signals(
         stocks=stocks,
         settings=settings,
         factor_coverage_summary=factor_coverage_summary,
+        industry_history=industry_history,
     )
     return ValidationResult(grouped, portfolio)
 
@@ -183,6 +186,7 @@ def _rank_signals(
     sentiment_regimes: pl.DataFrame | None = None,
     industry_history: pl.DataFrame | None = None,
     market_vol: pl.DataFrame | None = None,
+    full_regimes: pl.DataFrame | None = None,
 ) -> tuple[pl.DataFrame, pl.DataFrame, FactorCoverageSummary]:
     if strategy.macro_routes is not None:
         macro_table = pl.DataFrame(
@@ -268,40 +272,28 @@ def _rank_signals(
             (branch.top_k for branch in strategy.sub_strategies.values()),
             default=0,
         )
-        full_branch_limits: pl.DataFrame | None = None
-        if (
-            strategy.macro_routes is not None
-            and macro_regimes is not None
-            and not macro_regimes.is_empty()
-        ):
-            full_macro_table = pl.DataFrame(
-                [
-                    _branch_plan_row(state, branch, strategy.sub_strategies[branch])
-                    for state, branch in strategy.macro_routes.items()
-                ],
-                schema=_plan_schema("macro_regime"),
-                orient="row",
+        if strategy.macro_routes is not None:
+            full_branch_limits = build_branch_limits(
+                macro_regimes,
+                "macro_regime",
+                strategy.macro_routes,
+                strategy.sub_strategies,
+                fill_state=MacroRegime.MACRO_DEFENSIVE.value,
             )
-            full_branch_limits = (
-                macro_regimes.select("trade_date", "macro_regime")
-                .with_columns(
-                    macro_regime=pl.col("macro_regime").fill_null(
-                        MacroRegime.MACRO_DEFENSIVE.value
-                    )
-                )
-                .join(
-                    full_macro_table,
-                    on="macro_regime",
-                    how="inner",
-                    validate="m:1",
-                )
-                .select(
-                    "trade_date",
-                    "top_k",
-                    "sell_rank_buffer",
-                    "max_position_weight",
-                )
-                .sort("trade_date")
+        elif strategy.sentiment_routes is not None:
+            full_branch_limits = build_branch_limits(
+                sentiment_regimes,
+                "short_term_state",
+                strategy.sentiment_routes,
+                strategy.sub_strategies,
+                fill_state=ShortTermState.ST_CASH_DEFENSE.value,
+            )
+        else:
+            full_branch_limits = build_branch_limits(
+                full_regimes if full_regimes is not None else regimes,
+                "confirmed_regime",
+                strategy.routes,
+                strategy.sub_strategies,
             )
         plans = compute_exposure_schedule(
             strategy.exposure_overlay,
@@ -485,6 +477,7 @@ def _rank_signals(
         for name, branch in strategy.sub_strategies.items()
         if name in active_names
     ]
+    del scored
     factor_ids = dict.fromkeys(
         factor.id
         for branch in strategy.sub_strategies.values()
@@ -677,7 +670,11 @@ def run_backtest(
         )
         if needs_ind_hist:
             try:
-                industry_history = read.scan("industry_history").collect()
+                industry_history = (
+                    read.scan("industry_history")
+                    .filter(pl.col("effective_start") <= end)
+                    .collect()
+                )
             except (FileNotFoundError, KeyError, pl.exceptions.PolarsError):
                 industry_history = None
         warm_bars = _supplement_warmup(
@@ -719,6 +716,7 @@ def run_backtest(
         sentiment_regimes=sentiment_regimes,
         industry_history=industry_history,
         market_vol=market_vol,
+        full_regimes=regimes,
     )
     _check_cancel(cancel_event)
     pit_mode = None
@@ -740,6 +738,7 @@ def run_backtest(
     if progress_callback is not None:
         progress_callback(52.0, "QUANTILES", "Calculating quantile statistics")
     market = prepare_quotes(bars, sessions)
+    del bars
     ranked = _clip_window(ranked, start, end)
     plans = _clip_window(plans, start, end)
     labels = _clip_window(build_labels(market, sessions, stocks), start, end)
@@ -757,6 +756,7 @@ def run_backtest(
         stocks=stocks,
         settings=settings,
         factor_coverage_summary=factor_coverage_summary,
+        industry_history=industry_history,
     )
     result = ValidationResult(grouped, portfolio)
     _check_cancel(cancel_event)

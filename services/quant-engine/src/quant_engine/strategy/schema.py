@@ -1,5 +1,6 @@
 """Strict, declarative YAML strategies with typed universe filters."""
 
+from collections.abc import Mapping, Sequence
 from math import fsum, isfinite
 from pathlib import Path
 from typing import Any, Literal, Self
@@ -18,10 +19,10 @@ from quant_engine.regime.sentiment import ShortTermState
 
 BUILTIN_STRATEGIES = Path(__file__).resolve().parents[5] / "strategies" / "builtin"
 
-_BOOL_FIELDS = {"is_st", "is_suspended", "is_one_word_limit_up"}
+BOOL_FILTER_FIELDS = ("is_st", "is_suspended", "is_one_word_limit_up")
 REFERENCE_FILTER_FIELDS = {"board", "exchange", "industry_l1"}
-_TEXT_FIELDS = {"ts_code", *REFERENCE_FILTER_FIELDS}
-_NUMBER_FIELDS = {
+TEXT_FILTER_FIELDS = ("ts_code", "board", "exchange", "industry_l1")
+NUMBER_FILTER_FIELDS = (
     "close",
     "volume",
     "amount",
@@ -32,7 +33,11 @@ _NUMBER_FIELDS = {
     "industry_amt_share_pct",
     "list_days",
     "pe_ttm",
-}
+)
+FILTER_OPERATORS = ("eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in")
+_BOOL_FIELDS = set(BOOL_FILTER_FIELDS)
+_TEXT_FIELDS = set(TEXT_FILTER_FIELDS)
+_NUMBER_FIELDS = set(NUMBER_FILTER_FIELDS)
 _COMPARISONS = {"eq", "ne", "gt", "gte", "lt", "lte"}
 _WEIGHT_TOLERANCE = 1e-6
 
@@ -41,10 +46,13 @@ class _StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
 
-class UniverseFilter(_StrictModel):
+class UniverseFilterShape(_StrictModel):
     field: str
     op: Literal["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in"]
     value: bool | str | int | float | list[str]
+
+
+class UniverseFilter(UniverseFilterShape):
 
     @model_validator(mode="after")
     def check_type(self) -> Self:
@@ -102,20 +110,38 @@ class UniverseFilter(_StrictModel):
         raise AssertionError(f"Unsupported validated filter operation {self.op}")
 
 
-class FactorWeight(_StrictModel):
-    id: str = Field(pattern=FACTOR_ID_PATTERN)
-    weight: float = Field(gt=0, le=1, allow_inf_nan=False)
+class FactorWeightShape(_StrictModel):
+    id: str
+    weight: float
     direction: Direction | None = None
 
 
-class SubStrategy(_StrictModel):
+class FactorWeight(FactorWeightShape):
+    id: str = Field(pattern=FACTOR_ID_PATTERN)
+    weight: float = Field(gt=0, le=1, allow_inf_nan=False)
+
+
+class SubStrategyShape(_StrictModel):
+    top_k: int
+    sell_rank_buffer: int | None = None
+    max_position_weight: float | None = None
+    max_industry_positions: int | None = None
+    exit_mode: Literal["rank", "rules"] | None = None
+    max_holding_days: int | None = None
+    stop_loss_pct: float | None = None
+    trailing_stop_activate_pct: float | None = None
+    trailing_stop_drawdown_pct: float | None = None
+    universe_filters: Sequence[UniverseFilterShape] | None = None
+    factors: Sequence[FactorWeightShape] = Field(default_factory=list)
+
+
+class SubStrategy(SubStrategyShape):
     top_k: int = Field(ge=0)
     sell_rank_buffer: int | None = Field(default=None, ge=1)
     max_position_weight: float | None = Field(
         default=None, gt=0, le=1, allow_inf_nan=False
     )
     max_industry_positions: int | None = Field(default=None, ge=1)
-    exit_mode: Literal["rank", "rules"] | None = None
     max_holding_days: int | None = Field(default=None, ge=1, le=252)
     stop_loss_pct: float | None = Field(
         default=None, gt=0, lt=1, allow_inf_nan=False
@@ -195,8 +221,17 @@ def resolve_direction(factor: FactorWeight, registry: FactorRegistry) -> Directi
     return direction
 
 
-class ExposureOverlay(_StrictModel):
+class ExposureOverlayShape(_StrictModel):
     mode: Literal["vol_prop", "vol_slot"]
+    target_vol: float
+    min_exposure: float = 0.20
+    defensive_cap: float = 1.0
+    deadband: float = 0.15
+    min_slots: int = 1
+    reentry_cooldown_days: int = 10
+
+
+class ExposureOverlay(ExposureOverlayShape):
     target_vol: float = Field(gt=0.05, le=1.0, allow_inf_nan=False)
     min_exposure: float = Field(default=0.20, ge=0.0, le=1.0, allow_inf_nan=False)
     defensive_cap: float = Field(default=1.0, gt=0.0, le=1.0, allow_inf_nan=False)
@@ -213,14 +248,22 @@ class ExposureOverlay(_StrictModel):
         return self
 
 
-class StrategyConfig(_StrictModel):
+class StrategyConfigShape(_StrictModel):
+    id: str
+    version: str
+    universe_filters: Sequence[UniverseFilterShape] = Field(default_factory=list)
+    sub_strategies: Mapping[str, SubStrategyShape]
+    routes: dict[str, str]
+    macro_routes: dict[str, str] | None = None
+    sentiment_routes: dict[str, str] | None = None
+    exposure_overlay: ExposureOverlayShape | None = None
+
+
+class StrategyConfig(StrategyConfigShape):
     id: str = Field(pattern=FACTOR_ID_PATTERN)
     version: str = Field(min_length=1)
     universe_filters: list[UniverseFilter] = Field(default_factory=list)
     sub_strategies: dict[str, SubStrategy]
-    routes: dict[str, str]
-    macro_routes: dict[str, str] | None = None
-    sentiment_routes: dict[str, str] | None = None
     exposure_overlay: ExposureOverlay | None = None
 
     @model_validator(mode="after")

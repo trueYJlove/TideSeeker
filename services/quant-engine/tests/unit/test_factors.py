@@ -604,6 +604,47 @@ def test_short_term_builtins_and_one_word_limit_up_filter() -> None:
     assert out["raw_limit_up_count_10d"][-1] == pytest.approx(2.0)
 
 
+def test_corr_pv_10d_is_invariant_to_stock_split() -> None:
+    registry = FactorRegistry()
+    days = [_DAY + timedelta(days=i) for i in range(20)]
+
+    def build(do_split: bool) -> pl.DataFrame:
+        rows: list[dict[str, object]] = []
+        for idx, day in enumerate(days):
+            adj_price = 20.0 + idx * 0.5
+            adj_vol = 1000.0 + (idx % 5) * 100.0
+            factor = 2.0 if (do_split and idx >= 12) else 1.0
+            close = adj_price / factor
+            volume = adj_vol * factor
+            rows.append(
+                {
+                    "ts_code": "000001.SZ",
+                    "trade_date": day,
+                    "open": close,
+                    "high": close * 1.01,
+                    "low": close * 0.99,
+                    "close": close,
+                    "pre_close": close,
+                    "adj_factor": factor,
+                    "volume": volume,
+                    "amount": close * volume,
+                    "turnover_rate": 2.0,
+                    "total_mv": 1e9,
+                    "circ_mv": 1e9,
+                    "up_limit": close * 1.1,
+                    "down_limit": close * 0.9,
+                    "is_suspended": False,
+                    "is_st": False,
+                }
+            )
+        return pl.DataFrame(rows)
+
+    no_split = registry.compute(build(False), ["corr_pv_10d"])["raw_corr_pv_10d"][-1]
+    with_split = registry.compute(build(True), ["corr_pv_10d"])["raw_corr_pv_10d"][-1]
+    assert no_split is not None and with_split is not None
+    assert abs(with_split - no_split) < 1e-12
+
+
 def test_industry_amt_share_pct_is_strictly_causal() -> None:
     days = [_DAY + timedelta(days=i) for i in range(12)]
     stocks = pl.DataFrame(

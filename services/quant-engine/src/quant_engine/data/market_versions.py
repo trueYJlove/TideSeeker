@@ -252,7 +252,7 @@ def _estimate(remove: list[_Entry]) -> int:
 
 def _token(entries: dict[str, _Entry]) -> str:
     fingerprint = sha256()
-    for name, entry in sorted(entries.items()):
+    for _name, entry in sorted(entries.items()):
         fingerprint.update(entry.version.model_dump_json().encode())
         for path, info in entry.files.items():
             fingerprint.update(

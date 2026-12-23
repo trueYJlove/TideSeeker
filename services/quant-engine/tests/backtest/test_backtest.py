@@ -1578,3 +1578,161 @@ def test_new_builtin_rebalance_intervals() -> None:
     assert default_regime_rebalance("a_share_st_focus_v2") is True
 
 
+def test_simulate_portfolio_uses_pit_industry_history_for_industry_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from quant_engine.config import initialize_workspace
+    from quant_engine.data.store import ParquetStore
+    from quant_engine.strategy.router import StrategyRouter
+    from quant_engine.strategy.schema import parse_strategy
+
+    monkeypatch.setenv("QUANT_WORKSPACE_DIR", str(tmp_path))
+    config = initialize_workspace()
+    store = ParquetStore(config.data_dir)
+    days: list[date] = []
+    cur = date(2024, 1, 2)
+    while len(days) < 90:
+        if cur.weekday() < 5:
+            days.append(cur)
+        cur += timedelta(days=1)
+
+    store.write("trade_calendar", pl.DataFrame({"trade_date": days}))
+    store.write(
+        "stock_basic",
+        pl.DataFrame(
+            {
+                "ts_code": ["000001.SZ", "000002.SZ"],
+                "name": ["A", "B"],
+                "exchange": ["SZ", "SZ"],
+                "board": ["MAIN", "MAIN"],
+                # Static snapshot merges both into BANK; PIT history splits them.
+                "industry_l1": ["BANK", "BANK"],
+                "list_date": [date(2020, 1, 2), date(2020, 1, 2)],
+                "delist_date": pl.Series([None, None], dtype=pl.Date),
+                "is_delisted": [False, False],
+            }
+        ),
+    )
+    store.write(
+        "industry_history",
+        pl.DataFrame(
+            {
+                "ts_code": ["000001.SZ", "000002.SZ"],
+                "classification": ["SW", "SW"],
+                "industry_code": ["T1", "B1"],
+                "industry_name": ["TECH", "BANK"],
+                "source": ["test", "test"],
+                "known_at": ["2023-01-01", "2023-01-01"],
+                "evidence_date": [date(2023, 1, 1), date(2023, 1, 1)],
+                "effective_start": [date(2023, 1, 1), date(2023, 1, 1)],
+                "effective_end": pl.Series([None, None], dtype=pl.Date),
+                "snapshot_version": ["v1", "v1"],
+            }
+        ),
+    )
+    idx_rows = [
+        (
+            ic,
+            d,
+            4000.0 + i * 2.0,
+            4010.0 + i * 2.0,
+            3990.0 + i * 2.0,
+            4000.0 + i * 2.0,
+            0.001,
+            2e11,
+        )
+        for ic in ("000300.SH", "000852.SH", "000985.CSI")
+        for i, d in enumerate(days)
+    ]
+    store.write(
+        "index_daily",
+        pl.DataFrame(idx_rows, schema=store.schema("index_daily"), orient="row"),
+    )
+    bar_rows = []
+    for code, base_p in (("000001.SZ", 10.0), ("000002.SZ", 12.0)):
+        for i, d in enumerate(days):
+            price = base_p + i * 0.05
+            bar_rows.append(
+                (
+                    code,
+                    d,
+                    price,
+                    price * 1.01,
+                    price * 0.99,
+                    price,
+                    price,
+                    1.0,
+                    5e6,
+                    price * 5e6,
+                    2.0,
+                    price * 1e8,
+                    price * 1e8,
+                    round(price * 1.1, 2),
+                    round(price * 0.9, 2),
+                    False,
+                    False,
+                )
+            )
+    store.write(
+        "daily_bars",
+        pl.DataFrame(bar_rows, schema=store.schema("daily_bars"), orient="row"),
+        year=2024,
+    )
+
+    registry = FactorRegistry()
+    strategy = parse_strategy(
+        """
+id: test_pit_ind
+version: "1"
+universe_filters: []
+routes:
+  BULL_LARGE: b
+  BULL_SMALL: b
+  OSC_LARGE: b
+  OSC_SMALL: b
+  BEAR_RISK_OFF: b
+sub_strategies:
+  b:
+    top_k: 2
+    max_industry_positions: 1
+    factors:
+      - {id: log_price, direction: asc, weight: 1.0}
+""",
+        registry,
+    )
+    screen = StrategyRouter(strategy, registry).screen_day(store, days[-5])
+    bt = run_backtest(config, strategy, registry, days[-10], days[-1])
+    assert sorted(screen.candidates["ts_code"].to_list()) == ["000001.SZ", "000002.SZ"]
+    assert sorted(
+        bt.validation.portfolio.trades.filter(pl.col("side") == "BUY")["ts_code"]
+        .unique()
+        .to_list()
+    ) == ["000001.SZ", "000002.SZ"]
+
+    # Adding a future industry reclassification after end must not alter trades.
+    future_hist = pl.concat(
+        [
+            store.read("industry_history"),
+            pl.DataFrame(
+                {
+                    "ts_code": ["000001.SZ"],
+                    "classification": ["SW"],
+                    "industry_code": ["B1"],
+                    "industry_name": ["BANK"],
+                    "source": ["test"],
+                    "known_at": [(days[-1] + timedelta(days=5)).isoformat()],
+                    "evidence_date": [days[-1] + timedelta(days=5)],
+                    "effective_start": [days[-1] + timedelta(days=5)],
+                    "effective_end": pl.Series([None], dtype=pl.Date),
+                    "snapshot_version": ["v2"],
+                }
+            ),
+        ]
+    )
+    store.write("industry_history", future_hist)
+    bt_after = run_backtest(config, strategy, registry, days[-10], days[-1])
+    assert_frame_equal(
+        bt.validation.portfolio.trades, bt_after.validation.portfolio.trades
+    )
+
+

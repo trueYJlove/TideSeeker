@@ -306,6 +306,7 @@ def _sync_financials(
         end=args.end,
         yjbb_csv=args.yjbb_csv,
         workers=args.workers,
+        database_path=config.database_path,
     )
     return 0, result
 

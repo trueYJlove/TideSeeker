@@ -38,7 +38,13 @@ def factors() -> tuple[BaseFactor, ...]:
         & price.is_finite()
         & (price > 0)
     ).then(price / adj_open - 1.0)
-    raw_corr = pl.rolling_corr(price, pl.col("volume"), window_size=10).over(ASSET)
+    adj_volume = pl.when(
+        pl.col("volume").is_finite()
+        & (pl.col("volume") >= 0)
+        & pl.col("adj_factor").is_finite()
+        & (pl.col("adj_factor") > 0)
+    ).then(pl.col("volume") / pl.col("adj_factor"))
+    raw_corr = pl.rolling_corr(price, adj_volume, window_size=10).over(ASSET)
     corr_pv = pl.when(raw_corr.is_nan()).then(0.0).otherwise(raw_corr)
     return (
         BaseFactor(

@@ -20,6 +20,11 @@ const REGIME_ACCENT: Record<RegimeKey, string> = {
   BEAR_RISK_OFF: 'bg-regime-bear',
 };
 
+const MACRO_ROUTES = [
+  { key: 'MACRO_BULL', label: '宏观偏多' },
+  { key: 'MACRO_DEFENSIVE', label: '宏观防御' },
+] as const;
+
 const SENTIMENT_ORDER = [
   'ST_BULL_ACTIVE',
   'ST_OSC_ACTIVE',
@@ -71,6 +76,21 @@ export function FocusedRegimeEditor({
     ...current,
     routes: { ...current.routes, [regime]: value },
   }));
+
+  const updateMacroRoute = (macroKey: string, value: string) => onConfigChange((current) => ({
+    ...current,
+    macro_routes: { ...current.macro_routes, [macroKey]: value },
+  }));
+
+  const updateExposureOverlay = (
+    update: (current: NonNullable<StrategyConfig['exposure_overlay']>) => NonNullable<StrategyConfig['exposure_overlay']>,
+  ) => onConfigChange((current) => {
+    if (!current.exposure_overlay) return current;
+    return {
+      ...current,
+      exposure_overlay: update(current.exposure_overlay),
+    };
+  });
 
   const updateSubStrategy = (
     key: string,
@@ -175,6 +195,54 @@ export function FocusedRegimeEditor({
         </div>
       </section>
 
+      {config.macro_routes && (
+        <section aria-label="宏观周期路由映射">
+          <div className="kpi-matrix grid-cols-1 sm:grid-cols-2">
+            {MACRO_ROUTES.map((item) => {
+              const subKey = config.macro_routes?.[item.key] ?? '';
+              const subStrategy = subKey ? config.sub_strategies[subKey] : undefined;
+              const industryText = subStrategy?.max_industry_positions
+                ? `同行业 ≤ ${subStrategy.max_industry_positions}`
+                : null;
+              const weightText = subStrategy?.max_position_weight
+                ? `单票 ≤ ${Math.round(subStrategy.max_position_weight * 100)}%`
+                : null;
+              return (
+                <div key={item.key} className="bg-panel p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-ink">{item.label}</span>
+                    <span className="font-mono text-xs text-muted">{item.key}</span>
+                  </div>
+                  <div className="mt-2">
+                    <select
+                      aria-label={'宏观路由 ' + item.key}
+                      className="field-input !min-h-8 !rounded-md !px-2 font-mono text-xs"
+                      value={subKey}
+                      onChange={(event) => updateMacroRoute(item.key, event.target.value)}
+                      disabled={readOnly || busy || subStrategies.length === 0}
+                    >
+                      <option value="">请选择子策略</option>
+                      {subStrategies.map(([key]) => (
+                        <option value={key} key={key}>
+                          {key}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <p className="mt-1.5 text-xs tabular-nums text-muted">
+                    {!subStrategy
+                      ? '待配置'
+                      : subStrategy.top_k === 0
+                        ? '空仓防御'
+                        : [`Top ${subStrategy.top_k}`, industryText, weightText].filter(Boolean).join(' · ')}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {config.sentiment_routes && (
         <section aria-label="短线情绪路由映射">
           <div className="kpi-matrix grid-cols-2 xl:grid-cols-4">
@@ -203,6 +271,156 @@ export function FocusedRegimeEditor({
                 </div>
               );
             })}
+          </div>
+        </section>
+      )}
+
+      {config.exposure_overlay && (
+        <section className="panel-surface overflow-hidden" aria-label="仓位控险叠加">
+          <div className="border-b border-line bg-surface/40 px-4 py-2.5">
+            <h3 className="text-xs font-semibold text-ink">仓位控险叠加</h3>
+          </div>
+          <div className="grid grid-cols-2 gap-3 px-4 py-3 sm:grid-cols-4 lg:grid-cols-7">
+            <label className="field-label">
+              模式
+              <select
+                aria-label="控险模式"
+                className="field-input !min-h-8 font-mono text-xs"
+                value={config.exposure_overlay.mode}
+                disabled={readOnly || busy}
+                onChange={(event) =>
+                  updateExposureOverlay((current) => ({
+                    ...current,
+                    mode: event.target.value as 'vol_prop' | 'vol_slot',
+                  }))
+                }
+              >
+                <option value="vol_prop">vol_prop</option>
+                <option value="vol_slot">vol_slot</option>
+              </select>
+            </label>
+            <label className="field-label">
+              目标波动率
+              <input
+                aria-label="目标波动率"
+                className="field-input !min-h-8 font-mono text-xs"
+                type="number"
+                min="0.06"
+                max="1"
+                step="0.01"
+                value={config.exposure_overlay.target_vol}
+                disabled={readOnly || busy}
+                onChange={(event) => {
+                  const raw = event.target.value.trim();
+                  if (raw === '') return;
+                  const parsed = Number(raw);
+                  if (!Number.isFinite(parsed)) return;
+                  updateExposureOverlay((current) => ({ ...current, target_vol: parsed }));
+                }}
+              />
+            </label>
+            <label className="field-label">
+              最低仓位
+              <input
+                aria-label="最低仓位"
+                className="field-input !min-h-8 font-mono text-xs"
+                type="number"
+                min="0"
+                max="1"
+                step="0.01"
+                value={config.exposure_overlay.min_exposure ?? ''}
+                disabled={readOnly || busy}
+                onChange={(event) => {
+                  const raw = event.target.value.trim();
+                  if (raw === '') return;
+                  const parsed = Number(raw);
+                  if (!Number.isFinite(parsed)) return;
+                  updateExposureOverlay((current) => ({ ...current, min_exposure: parsed }));
+                }}
+              />
+            </label>
+            <label className="field-label">
+              防御上限
+              <input
+                aria-label="防御上限"
+                className="field-input !min-h-8 font-mono text-xs"
+                type="number"
+                min="0.01"
+                max="1"
+                step="0.01"
+                value={config.exposure_overlay.defensive_cap ?? ''}
+                disabled={readOnly || busy}
+                onChange={(event) => {
+                  const raw = event.target.value.trim();
+                  if (raw === '') return;
+                  const parsed = Number(raw);
+                  if (!Number.isFinite(parsed)) return;
+                  updateExposureOverlay((current) => ({ ...current, defensive_cap: parsed }));
+                }}
+              />
+            </label>
+            <label className="field-label">
+              调仓死区
+              <input
+                aria-label="调仓死区"
+                className="field-input !min-h-8 font-mono text-xs"
+                type="number"
+                min="0"
+                max="0.5"
+                step="0.01"
+                value={config.exposure_overlay.deadband ?? ''}
+                disabled={readOnly || busy}
+                onChange={(event) => {
+                  const raw = event.target.value.trim();
+                  if (raw === '') return;
+                  const parsed = Number(raw);
+                  if (!Number.isFinite(parsed)) return;
+                  updateExposureOverlay((current) => ({ ...current, deadband: parsed }));
+                }}
+              />
+            </label>
+            <label className="field-label">
+              最少持仓槽
+              <input
+                aria-label="最少持仓槽"
+                className="field-input !min-h-8 font-mono text-xs"
+                type="number"
+                min="0"
+                step="1"
+                value={config.exposure_overlay.min_slots ?? ''}
+                disabled={readOnly || busy}
+                onChange={(event) => {
+                  const raw = event.target.value.trim();
+                  if (raw === '') return;
+                  const parsed = Number(raw);
+                  if (!Number.isFinite(parsed)) return;
+                  updateExposureOverlay((current) => ({ ...current, min_slots: Math.trunc(parsed) }));
+                }}
+              />
+            </label>
+            <label className="field-label">
+              再入场冷却日
+              <input
+                aria-label="再入场冷却日"
+                className="field-input !min-h-8 font-mono text-xs"
+                type="number"
+                min="0"
+                max="60"
+                step="1"
+                value={config.exposure_overlay.reentry_cooldown_days ?? ''}
+                disabled={readOnly || busy}
+                onChange={(event) => {
+                  const raw = event.target.value.trim();
+                  if (raw === '') return;
+                  const parsed = Number(raw);
+                  if (!Number.isFinite(parsed)) return;
+                  updateExposureOverlay((current) => ({
+                    ...current,
+                    reentry_cooldown_days: Math.trunc(parsed),
+                  }));
+                }}
+              />
+            </label>
           </div>
         </section>
       )}
@@ -252,6 +470,7 @@ export function FocusedRegimeEditor({
                         ? {
                             sell_rank_buffer: null,
                             max_position_weight: null,
+                            max_industry_positions: null,
                             exit_mode: null,
                             max_holding_days: null,
                             stop_loss_pct: null,
@@ -316,10 +535,39 @@ export function FocusedRegimeEditor({
           <div>
             {(focusedSubStrategy.exit_mode === 'rules'
               || focusedSubStrategy.max_position_weight != null
+              || focusedSubStrategy.max_industry_positions != null
               || focusedSubStrategy.max_holding_days != null
               || focusedSubStrategy.stop_loss_pct != null
               || focusedSubStrategy.trailing_stop_activate_pct != null) && (
-              <div className="grid grid-cols-2 gap-3 border-b border-line bg-surface/25 px-4 py-3 sm:grid-cols-3 lg:grid-cols-5">
+              <div className="grid grid-cols-2 gap-3 border-b border-line bg-surface/25 px-4 py-3 sm:grid-cols-3 lg:grid-cols-6">
+                <label className="field-label">
+                  同行业上限
+                  <input
+                    aria-label={'同行业上限 ' + focusedSubKey}
+                    className="field-input !min-h-8 font-mono text-xs"
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={focusedSubStrategy.max_industry_positions ?? ''}
+                    disabled={readOnly || busy}
+                    onChange={(event) => {
+                      const raw = event.target.value.trim();
+                      if (raw === '') {
+                        updateSubStrategy(focusedSubKey, (current) => ({
+                          ...current,
+                          max_industry_positions: null,
+                        }));
+                        return;
+                      }
+                      const parsed = Number(raw);
+                      if (!Number.isFinite(parsed)) return;
+                      updateSubStrategy(focusedSubKey, (current) => ({
+                        ...current,
+                        max_industry_positions: Math.trunc(parsed),
+                      }));
+                    }}
+                  />
+                </label>
                 <label className="field-label">
                   单票上限
                   <input

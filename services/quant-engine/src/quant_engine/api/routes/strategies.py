@@ -42,7 +42,11 @@ from quant_engine.db.repositories import WorkspaceRepository, strategy_revision_
 from quant_engine.db.sqlite import transaction
 from quant_engine.factors.registry import FactorRegistry
 from quant_engine.strategy.schema import (
+    BOOL_FILTER_FIELDS,
     BUILTIN_STRATEGIES,
+    FILTER_OPERATORS,
+    NUMBER_FILTER_FIELDS,
+    TEXT_FILTER_FIELDS,
     StrategyConfig,
     parse_strategy,
 )
@@ -191,21 +195,10 @@ async def get_strategy_detail(
         "parsed_config": loaded.config,
         "available_factors": factors,
         "universe_filter_schema": UniverseFilterSchema(
-            boolean_fields=["is_st", "is_suspended", "is_one_word_limit_up"],
-            text_fields=["ts_code", "board", "exchange", "industry_l1"],
-            numeric_fields=[
-                "close",
-                "volume",
-                "amount",
-                "turnover_rate",
-                "total_mv",
-                "circ_mv",
-                "med_amount_20d",
-                "industry_amt_share_pct",
-                "list_days",
-                "pe_ttm",
-            ],
-            operators=["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in"],
+            boolean_fields=list(BOOL_FILTER_FIELDS),
+            text_fields=list(TEXT_FILTER_FIELDS),
+            numeric_fields=list(NUMBER_FILTER_FIELDS),
+            operators=list(FILTER_OPERATORS),
             units={
                 "close": "CNY/share",
                 "volume": "share",

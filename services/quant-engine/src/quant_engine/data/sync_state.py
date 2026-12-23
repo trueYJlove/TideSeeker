@@ -26,11 +26,28 @@ class SyncModes:
     st: str | None = None
     valuation: str | None = None
     legacy_valuation: str | None = None
+    skipped_stock_count: int = 0
 
     def record(self, directory: Path, run_id: str) -> None:
         # A failed candidate is never inspected. Only CURRENT is authoritative.
         with (directory / RECEIPT).open("x", encoding="ascii") as stream:
             json.dump({"run_id": run_id, "modes": asdict(self)}, stream)
+
+
+def read_skipped_stock_count(directory: Path) -> int:
+    """Return how many failed stock partitions the published generation skipped."""
+    try:
+        with (directory / RECEIPT).open("rb") as stream:
+            raw = stream.read(2049)
+        if len(raw) > 2048:
+            return 0
+        record = json.loads(raw)
+        count = record.get("modes", {}).get("skipped_stock_count", 0)
+    except (FileNotFoundError, OSError, ValueError, TypeError, AttributeError):
+        return 0
+    if isinstance(count, int) and not isinstance(count, bool) and count > 0:
+        return count
+    return 0
 
 
 @contextmanager

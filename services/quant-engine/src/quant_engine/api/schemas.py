@@ -7,6 +7,13 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from quant_engine.factors.base import FACTOR_ID_PATTERN
+from quant_engine.strategy.schema import (
+    ExposureOverlayShape,
+    FactorWeightShape,
+    StrategyConfigShape,
+    SubStrategyShape,
+    UniverseFilterShape,
+)
 
 
 class _StrictModel(BaseModel):
@@ -190,50 +197,26 @@ class _StrategyInputModel(_StrictModel):
     model_config = ConfigDict(strict=True)
 
 
-class StrategyUniverseFilterInput(_StrategyInputModel):
-    field: str
-    op: Literal["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in"]
-    value: bool | str | int | float | list[str]
+class StrategyUniverseFilterInput(UniverseFilterShape, _StrategyInputModel):
+    pass
 
 
-class StrategyFactorInput(_StrategyInputModel):
-    id: str
-    weight: float
-    direction: Literal["asc", "desc"] | None = None
+class StrategyFactorInput(FactorWeightShape, _StrategyInputModel):
+    pass
 
 
-class StrategyBranchInput(_StrategyInputModel):
-    top_k: int
-    sell_rank_buffer: int | None = None
-    max_position_weight: float | None = None
-    max_industry_positions: int | None = None
-    exit_mode: Literal["rank", "rules"] | None = None
-    max_holding_days: int | None = None
-    stop_loss_pct: float | None = None
-    trailing_stop_activate_pct: float | None = None
-    trailing_stop_drawdown_pct: float | None = None
+class StrategyBranchInput(SubStrategyShape, _StrategyInputModel):
     universe_filters: list[StrategyUniverseFilterInput] | None = None
     factors: list[StrategyFactorInput] = Field(default_factory=list)
 
 
-class StrategyExposureOverlayInput(_StrategyInputModel):
-    mode: Literal["vol_prop", "vol_slot"]
-    target_vol: float
-    min_exposure: float = 0.20
-    defensive_cap: float = 1.0
-    deadband: float = 0.15
-    min_slots: int = 1
-    reentry_cooldown_days: int = 10
+class StrategyExposureOverlayInput(ExposureOverlayShape, _StrategyInputModel):
+    pass
 
 
-class StrategyConfigInput(_StrategyInputModel):
-    id: str
-    version: str
+class StrategyConfigInput(StrategyConfigShape, _StrategyInputModel):
     universe_filters: list[StrategyUniverseFilterInput] = Field(default_factory=list)
     sub_strategies: dict[str, StrategyBranchInput]
-    routes: dict[str, str]
-    macro_routes: dict[str, str] | None = None
-    sentiment_routes: dict[str, str] | None = None
     exposure_overlay: StrategyExposureOverlayInput | None = None
 
 

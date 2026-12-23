@@ -271,12 +271,12 @@ def _build_completed_bar(
         is_suspended=suspended,
     )
     listing_age = pos - first if listed >= calendar_start else max(pos - first, 5)
-    previous_close = number(bar["pre_close"])
+    previous_close = (
+        number(bar.get("close")) if suspended else number(bar["pre_close"])
+    )
+    if suspended and (previous_close is None or previous_close <= 0):
+        previous_close = number(bar.get("pre_close"))
     assert previous_close is not None
-    if suspended and previous_close <= 0:
-        fallback_close = number(bar.get("close"))
-        if fallback_close is not None and fallback_close > 0:
-            previous_close = fallback_close
     bar["up_limit"], bar["down_limit"] = price_limits(
         previous_close,
         board,

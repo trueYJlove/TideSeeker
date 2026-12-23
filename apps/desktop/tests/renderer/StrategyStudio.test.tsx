@@ -516,4 +516,105 @@ describe('StrategyStudio', () => {
     expect(screen.getByLabelText('最长持仓日 bull_momentum')).toHaveProperty('value', '5');
     expect(screen.getByLabelText('硬止损 bull_momentum')).toHaveProperty('value', '0.08');
   });
+
+  it('clears max_industry_positions when switching a branch to cash-only and exposes macro and overlay controls', async () => {
+    const api = makeApi();
+    const flagshipConfig: StrategyConfig = {
+      id: 'custom_flagship',
+      version: '1',
+      routes: {
+        BULL_LARGE: 'bull_all_a',
+        BULL_SMALL: 'bull_all_a',
+        OSC_LARGE: 'defensive_main',
+        OSC_SMALL: 'defensive_main',
+        BEAR_RISK_OFF: 'defensive_main',
+      },
+      macro_routes: {
+        MACRO_BULL: 'bull_all_a',
+        MACRO_DEFENSIVE: 'defensive_main',
+      },
+      exposure_overlay: {
+        mode: 'vol_slot',
+        target_vol: 0.22,
+        min_exposure: 0.2,
+        defensive_cap: 0.7,
+        deadband: 0.15,
+        min_slots: 1,
+        reentry_cooldown_days: 10,
+      },
+      sub_strategies: {
+        bull_all_a: {
+          top_k: 3,
+          max_industry_positions: 2,
+          max_position_weight: 0.35,
+          factors: [{ id: 'momentum_20d', weight: 1, direction: 'desc' }],
+        },
+        defensive_main: {
+          top_k: 2,
+          max_industry_positions: 1,
+          max_position_weight: 0.28,
+          factors: [{ id: 'roe_ttm', weight: 1, direction: 'desc' }],
+        },
+      },
+      universe_filters: [{ field: 'is_st', op: 'eq', value: false }],
+    };
+    api.listStrategies.mockResolvedValue({
+      data: {
+        items: [{ ...metadata, id: 'custom_flagship', is_builtin: false, is_active: true }],
+        total: 1,
+      },
+    });
+    api.getStrategyDetail.mockResolvedValue({
+      data: {
+        ...detail,
+        metadata: { ...metadata, id: 'custom_flagship', is_builtin: false, is_active: true },
+        parsed_config: flagshipConfig,
+      },
+    });
+    renderPage(api);
+
+    const macroSection = await screen.findByRole('region', { name: '宏观周期路由映射' });
+    expect(within(macroSection).getByLabelText('宏观路由 MACRO_BULL')).toHaveProperty('value', 'bull_all_a');
+    expect(screen.getByLabelText('同行业上限 bull_all_a')).toHaveProperty('value', '2');
+    expect(screen.getByLabelText('目标波动率')).toHaveProperty('value', '0.22');
+
+    // Update overlay target_vol and macro route, and verify clone isolation.
+    fireEvent.change(screen.getByLabelText('目标波动率'), { target: { value: '0.25' } });
+    fireEvent.change(within(macroSection).getByLabelText('宏观路由 MACRO_DEFENSIVE'), {
+      target: { value: 'bull_all_a' },
+    });
+    expect(flagshipConfig.exposure_overlay?.target_vol).toBe(0.22);
+    expect(flagshipConfig.macro_routes?.MACRO_DEFENSIVE).toBe('defensive_main');
+
+    // Switching top_k to 0 must clear max_industry_positions to null.
+    fireEvent.change(screen.getByLabelText('top_k bull_all_a'), { target: { value: '0' } });
+    fireEvent.click(screen.getByRole('button', { name: '校验配置' }));
+    await waitFor(() => expect(api.validateStrategy).toHaveBeenCalled());
+    const callArg = api.validateStrategy.mock.calls.at(-1)?.[0];
+    expect(callArg?.parsed_config?.sub_strategies?.bull_all_a?.max_industry_positions).toBeNull();
+    expect(callArg?.parsed_config?.sub_strategies?.bull_all_a?.top_k).toBe(0);
+    expect(callArg?.parsed_config?.exposure_overlay?.target_vol).toBe(0.25);
+    expect(callArg?.parsed_config?.macro_routes?.MACRO_DEFENSIVE).toBe('bull_all_a');
+  });
+
+  it('cloneConfig deep-clones exposure_overlay', async () => {
+    const { cloneConfig } = await import('../../src/renderer/pages/StrategyStudio/helpers');
+    const original: StrategyConfig = {
+      ...config,
+      exposure_overlay: {
+        mode: 'vol_prop',
+        target_vol: 0.22,
+        min_exposure: 0.2,
+        defensive_cap: 0.7,
+        deadband: 0.15,
+        min_slots: 1,
+        reentry_cooldown_days: 10,
+      },
+    };
+    const cloned = cloneConfig(original);
+    expect(cloned.exposure_overlay).toEqual(original.exposure_overlay);
+    expect(cloned.exposure_overlay).not.toBe(original.exposure_overlay);
+    cloned.exposure_overlay!.target_vol = 0.4;
+    expect(original.exposure_overlay?.target_vol).toBe(0.22);
+  });
 });

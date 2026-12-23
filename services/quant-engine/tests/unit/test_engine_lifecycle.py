@@ -459,3 +459,149 @@ def test_export_openapi_cli_emits_all_operations(tmp_path: Path) -> None:
     assert written.stdout == ""
     assert json.loads(output_path.read_text(encoding="utf-8")) == schema
     assert not workspace.exists()
+
+
+def test_health_latency_during_real_flagship_backtests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import date, timedelta
+
+    import polars as pl
+
+    from quant_engine.config import initialize_workspace
+    from quant_engine.data.store import ParquetStore
+
+    monkeypatch.setenv("QUANT_WORKSPACE_DIR", str(tmp_path))
+    config = initialize_workspace()
+    store = ParquetStore(config.data_dir)
+    n_stocks, n_days = 150, 260
+    sessions: list[date] = []
+    cur = date(2023, 1, 3)
+    while len(sessions) < n_days:
+        if cur.weekday() < 5:
+            sessions.append(cur)
+        cur += timedelta(days=1)
+    codes = [f"{600000 + i:06d}.SH" for i in range(n_stocks)]
+    store.write("trade_calendar", pl.DataFrame({"trade_date": sessions}))
+    store.write(
+        "stock_basic",
+        pl.DataFrame(
+            {
+                "ts_code": codes,
+                "name": codes,
+                "exchange": ["SH"] * n_stocks,
+                "board": ["MAIN"] * n_stocks,
+                "industry_l1": [f"I{i % 10}" for i in range(n_stocks)],
+                "list_date": [date(2018, 1, 2)] * n_stocks,
+                "delist_date": pl.Series([None] * n_stocks, dtype=pl.Date),
+                "is_delisted": [False] * n_stocks,
+            }
+        ),
+    )
+    idx_rows = [
+        (ic, d, 4000.0 + j, 4010.0 + j, 3990.0 + j, 4000.0 + j, 0.001, 2e11)
+        for ic in ("000300.SH", "000852.SH", "000985.CSI")
+        for j, d in enumerate(sessions)
+    ]
+    store.write(
+        "index_daily",
+        pl.DataFrame(idx_rows, schema=store.schema("index_daily"), orient="row"),
+    )
+    base = pl.DataFrame({"ts_code": codes, "_i": list(range(n_stocks))}).join(
+        pl.DataFrame({"trade_date": sessions, "_j": list(range(n_days))}), how="cross"
+    )
+    bars = (
+        base.with_columns(
+            close=(10.0 + (pl.col("_i") % 20) + pl.col("_j") * 0.01).cast(pl.Float64)
+        )
+        .with_columns(
+            open=pl.col("close") * 0.998,
+            high=pl.col("close") * 1.01,
+            low=pl.col("close") * 0.99,
+            pre_close=pl.col("close") * 0.999,
+            adj_factor=pl.lit(1.0),
+            volume=pl.lit(5e6),
+            amount=pl.col("close") * 5e6,
+            turnover_rate=pl.lit(2.0),
+            total_mv=pl.col("close") * 2e8,
+            circ_mv=pl.col("close") * 1.5e8,
+            up_limit=(pl.col("close") * 1.1).round(2),
+            down_limit=(pl.col("close") * 0.9).round(2),
+            is_suspended=pl.lit(False),
+            is_st=pl.lit(False),
+        )
+        .drop("_i", "_j")
+    )
+    for year in sorted({d.year for d in sessions}):
+        store.write(
+            "daily_bars", bars.filter(pl.col("trade_date").dt.year() == year), year=year
+        )
+    store.write(
+        "valuation_daily",
+        bars.select("ts_code", "trade_date", pl.lit(15.0).alias("pe_ttm")),
+    )
+    fin_rows = [
+        (
+            c,
+            "FY",
+            date(2022, 12, 31),
+            date(2023, 3, 20),
+            sessions[60],
+            False,
+            1e8,
+            1e8,
+            9e7,
+            5e8,
+            6e8,
+            True,
+            0,
+            12.0,
+            0.2,
+            1.1,
+            10.0,
+            12.0,
+            30.0,
+        )
+        for c in codes
+    ]
+    store.write(
+        "financial_pit",
+        pl.DataFrame(fin_rows, schema=store.schema("financial_pit"), orient="row"),
+    )
+
+    with _engine(tmp_path) as (_, ready, base_url):
+        headers = {"X-Session-Token": str(ready["session_token"])}
+        with httpx.Client(base_url=base_url, trust_env=False, timeout=10) as client:
+            bodies = [
+                {
+                    "strategy_id": "a_share_mf_focus_v3",
+                    "start": sessions[140].isoformat(),
+                    "end": sessions[-1].isoformat(),
+                },
+                {
+                    "strategy_id": "a_share_st_focus_v2",
+                    "start": sessions[140].isoformat(),
+                    "end": sessions[-1].isoformat(),
+                },
+            ]
+            job_ids = []
+            for body in bodies:
+                resp = client.post("/api/v1/backtests", headers=headers, json=body)
+                assert resp.status_code == 202
+                job_ids.append(resp.json()["job"]["id"])
+            timings: list[float] = []
+            deadline = perf_counter() + 30.0
+            while perf_counter() < deadline:
+                began = perf_counter()
+                assert client.get(_HEALTH, headers=headers).status_code == 200
+                timings.append((perf_counter() - began) * 1000.0)
+                statuses = [
+                    client.get(f"/api/v1/jobs/{jid}", headers=headers).json()["status"]
+                    for jid in job_ids
+                ]
+                if all(st in ("SUCCEEDED", "FAILED", "CANCELLED") for st in statuses):
+                    assert all(st == "SUCCEEDED" for st in statuses), statuses
+                    break
+                sleep(0.01)
+            assert timings
+            assert max(timings) <= 50.0, f"max health latency {max(timings):.2f}ms"

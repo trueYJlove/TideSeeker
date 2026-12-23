@@ -185,7 +185,33 @@ def _prepare(
     )
     if fundamental:
         if financial is not None:
-            active = join_financial_asof(active, financial).sort(KEY_COLUMNS)
+            meta_cols = (
+                "effective_date",
+                "report_period",
+                "ann_date",
+                "revision_seq",
+                "equity_begin_is_derived",
+                "is_statutory_fallback",
+                "report_type",
+            )
+            wanted_fin = [
+                col
+                for col in (
+                    "ts_code",
+                    "effective_date",
+                    "report_period",
+                    "ann_date",
+                    "revision_seq",
+                    "equity_begin_is_derived",
+                    *_FINANCIAL_COLUMNS,
+                )
+                if col in financial.columns
+            ]
+            narrow_fin = financial.select(wanted_fin)
+            active = join_financial_asof(active, narrow_fin).sort(KEY_COLUMNS)
+            drop_meta = [col for col in meta_cols if col in active.columns]
+            if drop_meta:
+                active = active.drop(drop_meta)
             missing_cols = [
                 name for name in _FINANCIAL_COLUMNS if name not in active.columns
             ]

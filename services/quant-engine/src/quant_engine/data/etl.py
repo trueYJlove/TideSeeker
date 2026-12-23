@@ -1082,7 +1082,7 @@ class IncrementalETL:
             raise RepairUnavailable("Completed staging fragments are incomplete")
         return failed
 
-    def _sync(
+    def _sync(  # noqa: C901
         self,
         source: BaseDataProvider,
         window: DateRange,
@@ -1269,7 +1269,8 @@ class IncrementalETL:
                 )
             return SyncResult(run_id, "REVIEW_REQUIRED")
         modes = SyncModes(
-            supplied="UNKNOWN" if source.name == "local_parquet" else "NATIVE"
+            supplied="UNKNOWN" if source.name == "local_parquet" else "NATIVE",
+            skipped_stock_count=len(skipped_codes),
         )
 
         def check_cancel() -> None:
