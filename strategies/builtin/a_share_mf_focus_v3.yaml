@@ -7,12 +7,12 @@ version: "3"
 # MACRO_BULL: size + low turnover + EP + cashflow quality.
 # MACRO_DEFENSIVE: replaces size with low volatility (vol_20d) to curb slow-bear bleed.
 # Exposure overlay (M-1 / LV10): continuous 22% target-vol scaling on ew_vol_20d
-# with 70% defensive cap, 20% floor, and 15% deadband.
+# with 50% defensive cap, 20% floor, and 15% deadband.
 exposure_overlay:
   mode: vol_prop
   target_vol: 0.22
   min_exposure: 0.20
-  defensive_cap: 0.70
+  defensive_cap: 0.50
   deadband: 0.15
 
 universe_filters:

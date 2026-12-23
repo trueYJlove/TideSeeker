@@ -141,7 +141,7 @@ def test_only_two_flagship_builtins_exist_and_validate() -> None:
     assert mf.exposure_overlay is not None
     assert mf.exposure_overlay.mode == "vol_prop"
     assert mf.exposure_overlay.target_vol == 0.22
-    assert mf.exposure_overlay.defensive_cap == 0.70
+    assert mf.exposure_overlay.defensive_cap == 0.50
     assert st.sub_strategies["bull_all_a"].top_k == 3
     assert st.sub_strategies["defensive_main"].top_k == 2
     assert st.sub_strategies["defensive_main"].max_position_weight == 0.28
