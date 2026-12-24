@@ -10,6 +10,7 @@ from quant_engine.data.sync_staging import remove_staged_run, staged_run
 from quant_engine.db.sqlite import transaction
 
 _DELETABLE = frozenset({"PARTIAL", "FAILED", "CANCELLED", "DONE", "SUCCEEDED"})
+_DELETABLE_WITH_REVIEW = _DELETABLE | frozenset({"REVIEW_REQUIRED"})
 
 
 def _finish_cleanup(config: WorkspaceConfig, run_id: str) -> bool:
@@ -40,7 +41,11 @@ def retry_sync_cleanup(config: WorkspaceConfig) -> None:
 
 
 def delete_sync_run(
-    config: WorkspaceConfig, run_id: str, expected_revision: int
+    config: WorkspaceConfig,
+    run_id: str,
+    expected_revision: int,
+    *,
+    discard_review: bool = False,
 ) -> DataSyncRunDeleteResponse:
     with transaction(config.database_path, immediate=True) as db:
         row = db.execute(
@@ -61,12 +66,17 @@ def delete_sync_run(
             raise ApiError(
                 409, "CONFLICT", "Wait for sync to finish", {"reason": "SYNC_BUSY"}
             )
-        if row[2] is not None and row[0] not in {"DONE", "SUCCEEDED"}:
+        if (
+            not discard_review
+            and row[2] is not None
+            and row[0] not in {"DONE", "SUCCEEDED"}
+        ):
             raise ApiError(
                 409, "CONFLICT", "Cannot delete a run awaiting market review",
                 {"reason": "SYNC_REVIEW_REQUIRED"},
             )
-        if row[0] not in _DELETABLE:
+        allowed = _DELETABLE_WITH_REVIEW if discard_review else _DELETABLE
+        if row[0] not in allowed:
             raise ApiError(
                 409, "CONFLICT", "Run is not deletable", {"reason": "SYNC_STATUS"}
             )

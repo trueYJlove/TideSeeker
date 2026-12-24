@@ -369,3 +369,64 @@ def test_linked_staging_is_never_followed(workspace: Path) -> None:
         assert denied.status_code == 409
         assert (outside / "manifest.json").read_bytes() == b"private"
         assert client.get(f"{_RUNS}/{run}").json()["total"] == 1
+
+
+def test_discard_held_review_run_requires_explicit_opt_in_and_preserves_data(
+    workspace: Path, daily_bars: pl.DataFrame
+) -> None:
+    config = initialize_workspace()
+    store = ParquetStore(config.data_dir)
+    store.write("daily_bars", daily_bars, year=2025)
+    store.write("trade_calendar", daily_bars.select("trade_date"))
+    publication = (config.data_dir / "CURRENT").read_bytes()
+    issue_json = (
+        '[{"partition_key":"300892.SZ","error_date":"2020-12-09",'
+        '"error_message":"SYNC_INVALID_UNITS","error_check":"amount_volume"}]'
+    )
+    with _client(config) as client:
+        with transaction(config.database_path, immediate=True) as db:
+            partial_id = _insert(db, "PARTIAL")
+            review_id = _insert(db, "REVIEW_REQUIRED")
+            running_id = _insert(db, "RUNNING")
+            for rid in (partial_id, review_id, running_id):
+                db.execute(
+                    "UPDATE data_sync_runs SET review_issues_json=? WHERE id=?",
+                    (issue_json, rid),
+                )
+        for rid in (partial_id, review_id):
+            staged = config.data_dir / ".staging" / f"run_{rid}"
+            staged.mkdir(parents=True)
+            (staged / "manifest.json").write_bytes(b"staged")
+            denied = client.delete(f"{_RUNS}/{rid}?expected_revision=0")
+            assert denied.status_code == 409
+            assert denied.json()["error"]["details"]["reason"] == "SYNC_REVIEW_REQUIRED"
+            assert staged.exists()
+
+        busy = client.delete(
+            f"{_RUNS}/{running_id}?expected_revision=0&discard_review=true"
+        )
+        assert busy.status_code == 409
+        assert busy.json()["error"]["details"]["reason"] == "SYNC_BUSY"
+
+        for rid in (partial_id, review_id):
+            ok = client.delete(
+                f"{_RUNS}/{rid}?expected_revision=0&discard_review=true"
+            )
+            assert ok.status_code == 200
+            assert ok.json() == {
+                "id": rid,
+                "deleted": True,
+                "cleanup_pending": False,
+            }
+            assert not (config.data_dir / ".staging" / f"run_{rid}").exists()
+            assert client.get(f"{_RUNS}/{rid}").status_code == 404
+            with transaction(config.database_path) as db:
+                assert db.execute(
+                    "SELECT cleanup_pending FROM retired_sync_runs WHERE id=?", (rid,)
+                ).fetchone() == (0,)
+                assert db.execute(
+                    "SELECT COUNT(*) FROM sync_checkpoints WHERE run_id=?", (rid,)
+                ).fetchone() == (0,)
+
+    assert (config.data_dir / "CURRENT").read_bytes() == publication
+    assert_frame_equal(store.read("daily_bars"), daily_bars)

@@ -14,6 +14,7 @@ const reasons: Record<string, string> = {
   SYNC_BUSY: '同步任务正在运行或排队，请等待任务结束后再清理记录。',
   SYNC_CHANGED: '同步记录已变更，请核对刷新后的状态再试。',
   SYNC_STATUS: '该同步任务尚不支持删除，请核对任务状态。',
+  SYNC_REVIEW_REQUIRED: '该同步记录包含待核验的异常行情项，请确认放弃核验后再删除。',
   SYNC_STAGING: '无法确认暂存目录是否安全，请核对本地文件后再试。',
 };
 

@@ -257,8 +257,10 @@ export function createApiProxy(
       })}`)
       : Promise.resolve(invalidArgument()),
     deleteDataSyncRun: (id, query) => isRunId(id) && isRecordRevision(query?.expected_revision)
+      && (query.discard_review === undefined || typeof query.discard_review === 'boolean')
       ? apiRequest(engine, fetcher, 'DELETE', `/api/v1/data/sync-runs/${encodeURIComponent(id)}${queryString({
         expected_revision: query.expected_revision,
+        ...(query.discard_review ? { discard_review: true } : {}),
       })}`)
       : Promise.resolve(invalidArgument()),
     setStrategyArchive: (id, body) => isStrategyId(id)

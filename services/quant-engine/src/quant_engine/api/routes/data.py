@@ -420,7 +420,12 @@ async def delete_data_sync_run(
     request: Request,
     run_id: str = PathParam(min_length=1, max_length=64),
     expected_revision: int = Query(ge=0),
+    discard_review: bool = Query(default=False),
 ) -> DataSyncRunDeleteResponse:
     return await to_thread(
-        delete_sync_run, request.app.state.context.config, run_id, expected_revision
+        delete_sync_run,
+        request.app.state.context.config,
+        run_id,
+        expected_revision,
+        discard_review=discard_review,
     )

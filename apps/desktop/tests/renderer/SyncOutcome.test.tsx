@@ -1,3 +1,4 @@
+import './dialog-test-dom';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
@@ -73,6 +74,7 @@ it('shows a staged retry as unpublished and protects its audit details', async (
     provider: 'baostock', sync_scope: '2020-01-05:2023-01-05:baostock',
     status: 'REVIEW_REQUIRED', id: '193ac947-2e4a-4b93-8351-517493832c58',
     created_at: '2026-12-17T10:00:00Z', publication_held: true,
+    record_revision: 3,
     checkpoints: { total: 4987, done: 4987, failed: 0, pending: 0 },
   };
   const api = {
@@ -82,6 +84,7 @@ it('shows a staged retry as unpublished and protects its audit details', async (
       error_message: 'SYNC_INVALID_UNITS', error_check: 'amount_volume',
     }] } }),
     startDataSync: vi.fn(),
+    deleteDataSyncRun: vi.fn(async () => ({ data: { id: run.id, deleted: true, cleanup_pending: false } })),
   };
   Object.defineProperty(window, 'tideseeker', { configurable: true, value: { api, engine: {
     getLifecycleState: async () => ({ status: 'READY', message: null }),
@@ -101,6 +104,12 @@ it('shows a staged retry as unpublished and protects its audit details', async (
     expect(await screen.findByText(/300892\.SZ.*2020-12-09.*成交量或成交金额单位异常/)).toBeTruthy();
     expect(screen.getByText('发布已暂停，当前行情不受影响')).toBeTruthy();
     expect(api.startDataSync).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '放弃并删除记录' }));
+    expect(await screen.findByText('放弃未发布的待核验记录并删除？')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '放弃并删除' }));
+    await waitFor(() => expect(api.deleteDataSyncRun).toHaveBeenCalledExactlyOnceWith(run.id, {
+      expected_revision: 3, discard_review: true,
+    }));
     expect(unpublishedSync({ status: 'REVIEW_REQUIRED' })).toBe(true);
     expect(syncIssueMessage({ status: 'REVIEW_REQUIRED' })).toContain('当前行情未更新');
   } finally {

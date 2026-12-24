@@ -27,6 +27,7 @@ function formatSyncTime(value: string | null): string {
 
 const PAGE_SIZE = 20;
 const DELETABLE = new Set(['DONE', 'SUCCEEDED', 'PARTIAL', 'FAILED', 'CANCELLED']);
+const DISCARDABLE_REVIEW = new Set(['PARTIAL', 'FAILED', 'CANCELLED', 'REVIEW_REQUIRED']);
 const RESUMABLE_PROVIDERS: ReadonlySet<string> = new Set<SyncProvider>(['baostock', 'tushare_pro', 'akshare']);
 const SYNC_SCOPE_RANGE = /^(\d{4}-\d{2}-\d{2}):(\d{4}-\d{2}-\d{2}):/;
 
@@ -62,6 +63,7 @@ function SyncRunRow({
 }) {
   const interval = SYNC_SCOPE_RANGE.exec(run.sync_scope);
   const deletable = !run.publication_held && DELETABLE.has(run.status);
+  const discardableReview = Boolean(run.publication_held) && DISCARDABLE_REVIEW.has(run.status);
   const canRepair = resumable?.provider === 'baostock' && run.checkpoints.failed > 0
     && run.checkpoints.done + run.checkpoints.failed === run.checkpoints.total;
   const stockTotal = Math.max(0, run.checkpoints.total - 4);
@@ -101,6 +103,13 @@ function SyncRunRow({
                 disabled={deleteDisabled} onClick={onDelete}>
                 <Trash2 size={15} aria-hidden="true" />
               </button>
+            ) : discardableReview ? (
+              <button type="button" className="icon-button !min-h-8 !min-w-8 text-warning hover:!text-rise"
+                title={deleteDisabled ? '请等待同步或刷新完成' : '放弃未发布的待核验记录并删除（不影响已入库行情）'}
+                aria-label={`放弃并删除待核验记录 ${run.provider} · ${formatSyncTime(run.created_at)}`}
+                disabled={deleteDisabled} onClick={onDelete}>
+                <Trash2 size={15} aria-hidden="true" />
+              </button>
             ) : <span className="text-muted">—</span>}
           </div>
         </td>
@@ -110,7 +119,16 @@ function SyncRunRow({
           <td colSpan={6} className="px-4 py-4">
             {run.publication_held && (
               <section aria-label="行情发布状态" className="mb-3 space-y-2 rounded-lg border border-warning/40 p-3 text-xs">
-                <p className="font-semibold text-warning">发布已暂停，当前行情不受影响</p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-semibold text-warning">发布已暂停，当前行情不受影响</p>
+                  {discardableReview && (
+                    <button type="button" className="button-secondary button-sm text-rise"
+                      disabled={deleteDisabled} onClick={onDelete}>
+                      <Trash2 size={13} aria-hidden="true" />
+                      放弃并删除记录
+                    </button>
+                  )}
+                </div>
                 <p className="text-muted">重试只补缺项，不代表数据准确。该批数据须独立核验，不能在此强制发布。</p>
                 {!!detail?.review_issues?.length && (
                   <ul className="max-h-36 overflow-auto text-muted" aria-label="触发核验的记录">
@@ -198,23 +216,27 @@ export function SyncHistory({ tushareConfigured }: { tushareConfigured: boolean 
   }, [syncRunsQuery.data, syncRunsQuery.isFetching, syncRunsQuery.isError, offset, total, selectedRunId]);
 
   const requestDelete = (run: SyncRun) => {
-    if (blocked || run.publication_held || !DELETABLE.has(run.status)) return;
+    const isHeldDiscard = Boolean(run.publication_held) && DISCARDABLE_REVIEW.has(run.status);
+    if (blocked || (!isHeldDiscard && (run.publication_held || !DELETABLE.has(run.status)))) return;
     const range = SYNC_SCOPE_RANGE.exec(run.sync_scope);
     requestConfirmation({
-      title: '删除这条同步记录？',
+      title: isHeldDiscard ? '放弃未发布的待核验记录并删除？' : '删除这条同步记录？',
       subject: <div>
         <p className="font-semibold">{run.provider} · {syncRunStatusLabel(run.status)} · {formatSyncTime(run.created_at)}</p>
         <p className="text-muted">{range ? `${range[1]} 至 ${range[2]}` : run.sync_scope} · {formatNullableNumber(run.checkpoints.total, 0)} 个检查点</p>
       </div>,
-      description: '记录、检查点和本次同步的暂存文件将永久删除，无法再从这些检查点继续同步。已入库的行情和财报不受影响。',
+      description: isHeldDiscard
+        ? '该记录包含未发布的异常校验项。删除后将永久丢弃本次暂存数据、检查点与核验明细，无法再对此记录修复或续传；已入库的正式行情和财报不受影响。'
+        : '记录、检查点和本次同步的暂存文件将永久删除，无法再从这些检查点继续同步。已入库的行情和财报不受影响。',
       destructive: true,
-      confirmLabel: '删除记录',
+      confirmLabel: isHeldDiscard ? '放弃并删除' : '删除记录',
       onConfirm: async () => {
         setNotice('');
         setActionError(null);
         try {
           const response = await requireDeletion(run.id, window.tideseeker.api.deleteDataSyncRun(run.id, {
             expected_revision: run.record_revision,
+            ...(isHeldDiscard ? { discard_review: true } : {}),
           }));
           if (run.id === selectedRunId) setSelectedRunId(null);
           queryClient.removeQueries({ queryKey: ['data-sync-run', run.id] });

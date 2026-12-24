@@ -3558,6 +3558,7 @@ export interface operations {
         parameters: {
             query: {
                 expected_revision: number;
+                discard_review?: boolean;
             };
             header?: never;
             path: {
