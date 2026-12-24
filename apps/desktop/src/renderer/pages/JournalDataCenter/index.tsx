@@ -3,7 +3,7 @@ import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-quer
 import { Activity, ArrowDownToLine, Database, FileClock, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import type { components } from '../../../shared/api-types';
 import type { ApiError } from '../../../shared/ipc-contract';
-import { formatDateRange, formatNullableNumber, formatPercent, formatRatePercent, changeTone } from '../../../shared/formatters';
+import { formatDateRange, formatFixedNumber, formatFixedPercent, formatFixedRatePercent, formatNullableNumber, changeTone } from '../../../shared/formatters';
 import { syncRunStatusLabel } from '../../../shared/labels';
 import { FormDialog } from '../../components/FormDialog';
 import { HistoryPager } from '../../components/HistoryPager';
@@ -346,9 +346,9 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
           <div className="notice-strip mb-4 text-xs leading-5 text-ink">税前毛收益，不含佣金与印花税；分批卖出请拆单录入。</div>
           <div className="kpi-matrix mb-5 grid-cols-2 lg:grid-cols-4">
             <TradeMetric label="总记录 / 持仓中" value={`${summary?.total_trades ?? 0} / ${summary?.open_trades ?? 0}`} note="按当前筛选条件汇总" />
-            <TradeMetric label="已平仓胜率" value={formatRatePercent(summary?.win_rate)} note={`${summary?.closed_trades ?? 0} 笔已平仓`} />
-            <TradeMetric label="平均税前毛收益" value={formatPercent(summary?.avg_realized_return_pct)} note="按已平仓记录计算" tone={changeTone(summary?.avg_realized_return_pct ?? null)} />
-            <TradeMetric label="相对模型 Top-K 平均超额" value={formatPercent(summary?.avg_excess_return_pct)} note="按有效模型基准记录计算" tone={changeTone(summary?.avg_excess_return_pct ?? null)} />
+            <TradeMetric label="已平仓胜率" value={formatFixedRatePercent(summary?.win_rate)} note={`${summary?.closed_trades ?? 0} 笔已平仓`} />
+            <TradeMetric label="平均税前毛收益" value={formatFixedPercent(summary?.avg_realized_return_pct)} note="按已平仓记录计算" tone={changeTone(summary?.avg_realized_return_pct ?? null)} />
+            <TradeMetric label="相对模型 Top-K 平均超额" value={formatFixedPercent(summary?.avg_excess_return_pct)} note="按有效模型基准记录计算" tone={changeTone(summary?.avg_excess_return_pct ?? null)} />
           </div>
 
           <section className="panel-surface overflow-hidden" aria-labelledby="journal-table-title">
@@ -376,20 +376,33 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
               </div>
             ) : (
               <div className={`workspace-table overflow-auto transition-opacity duration-150 ${tradesQuery.isPlaceholderData ? 'opacity-80' : 'opacity-100'}`}>
-                <table className="min-w-[1240px] w-full text-left text-xs">
-                  <thead className="sticky top-0 z-[1] bg-surface text-xs font-medium text-muted"><tr>{(['证券', '状态', '入场日 / 价格', '平仓日 / 价格', '税前毛收益', '相对 Top-K', '排名 / 入场状态', '复权', '备注', '操作'] as const).map((label, index) => <th className={`px-3 py-3 ${index >= 2 && index <= 5 ? 'text-right' : ''}`} key={label}>{label}</th>)}</tr></thead>
+                <table className="min-w-[920px] w-full text-left text-xs">
+                  <thead className="sticky top-0 z-[1] bg-surface text-xs font-medium text-muted"><tr>{(['证券', '入场日 / 价格', '平仓日 / 价格', '税前毛收益', '相对 Top-K', '排名 / 入场状态', '备注', '操作'] as const).map((label, index) => <th className={`px-3 py-3 ${index >= 1 && index <= 4 ? 'text-right' : ''}`} key={label}>{label}</th>)}</tr></thead>
                   <tbody>{trades.map((trade) => (
                     <tr className="border-t border-line/70 hover:bg-surface" key={trade.id}>
-                      <td className="whitespace-nowrap px-3 py-3"><button className="font-mono font-semibold text-tide-ink underline-offset-2 hover:underline" type="button" onClick={() => onOpenStock({ tsCode: trade.ts_code, ...(trade.snapshot_id !== null ? { snapshotId: trade.snapshot_id } : {}), tradeDate: trade.entry_date, source: 'journal', returnTo: 'journal' })}>{trade.ts_code}</button><div className="mt-1 text-xs tabular-nums text-muted">{trade.entry_shares} 股</div></td>
-                      <td className="px-3 py-3"><span className={`text-xs font-semibold ${trade.exit_date ? 'text-muted' : 'text-fall'}`}>{trade.exit_date ? '已平仓' : '持仓中'}</span></td>
-                      <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums">{trade.entry_date}<div className="mt-1 text-muted">¥{formatNullableNumber(trade.entry_price, 2)}</div></td>
-                      <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums">{trade.exit_date ?? '—'}<div className="mt-1 text-muted">{trade.exit_price === null ? '—' : `¥${formatNullableNumber(trade.exit_price, 2)}`}</div></td>
-                      <td className={`whitespace-nowrap px-3 py-3 text-right font-semibold tabular-nums ${changeTone(trade.realized_return_pct)}`}>{formatPercent(trade.realized_return_pct)}</td>
-                      <td className={`whitespace-nowrap px-3 py-3 text-right tabular-nums ${changeTone(trade.realized_return_pct !== null && trade.benchmark_topk_return_pct !== null ? trade.realized_return_pct - trade.benchmark_topk_return_pct : null)}`}>{trade.realized_return_pct !== null && trade.benchmark_topk_return_pct !== null ? formatPercent(trade.realized_return_pct - trade.benchmark_topk_return_pct) : '—'}</td>
+                      <td className="whitespace-nowrap px-3 py-3">
+                        <div className="flex items-center gap-2">
+                          <button className="font-mono font-semibold text-tide-ink underline-offset-2 hover:underline" type="button" onClick={() => onOpenStock({ tsCode: trade.ts_code, ...(trade.snapshot_id !== null ? { snapshotId: trade.snapshot_id } : {}), tradeDate: trade.entry_date, source: 'journal', returnTo: 'journal' })}>{trade.ts_code}</button>
+                          <span className={`text-xs font-semibold ${trade.exit_date ? 'text-muted' : 'text-tide-ink'}`}>{trade.exit_date ? '已平仓' : '持仓中'}</span>
+                        </div>
+                        <div className="mt-1 text-xs tabular-nums text-muted">{trade.entry_shares} 股</div>
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums">{trade.entry_date}<div className="mt-1 text-muted">¥{formatFixedNumber(trade.entry_price, 2)}</div></td>
+                      <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums">{trade.exit_date ?? '—'}<div className="mt-1 text-muted">{trade.exit_price === null ? '—' : `¥${formatFixedNumber(trade.exit_price, 2)}`}</div></td>
+                      <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums">
+                        <div className={`font-semibold ${changeTone(trade.realized_return_pct)}`}>{formatFixedPercent(trade.realized_return_pct)}</div>
+                        <div className="mt-1 text-xs">
+                          {trade.is_adj_corrected ? (
+                            <span className="font-semibold text-status-ok">已复权修正</span>
+                          ) : (
+                            <span className="text-muted">{trade.realized_return_source === 'UNKNOWN' ? '口径未知' : trade.realized_return_source === 'RAW' ? '裸价' : '—'}</span>
+                          )}
+                        </div>
+                      </td>
+                      <td className={`whitespace-nowrap px-3 py-3 text-right tabular-nums ${changeTone(trade.realized_return_pct !== null && trade.benchmark_topk_return_pct !== null ? trade.realized_return_pct - trade.benchmark_topk_return_pct : null)}`}>{trade.realized_return_pct !== null && trade.benchmark_topk_return_pct !== null ? formatFixedPercent(trade.realized_return_pct - trade.benchmark_topk_return_pct) : '—'}</td>
                       <td className="whitespace-nowrap px-3 py-3 tabular-nums">{trade.model_rank_at_entry === null ? '—' : `#${trade.model_rank_at_entry}`}<div className="mt-1 text-muted">{regimeLabel(trade.regime_at_entry)}</div></td>
-                      <td className="px-3 py-3">{trade.is_adj_corrected ? <span className="text-xs font-semibold text-fall">已复权修正</span> : <span className="text-muted">{trade.realized_return_source === 'UNKNOWN' ? '口径未知' : trade.realized_return_source === 'RAW' ? '裸价' : '—'}</span>}</td>
-                      <td className="max-w-[180px] truncate px-3 py-3 text-muted" title={trade.note ?? undefined}>{trade.note ?? '—'}</td>
-                      <td className="whitespace-nowrap px-3 py-2"><div className="flex gap-1"><button className="button-secondary button-sm" type="button" onClick={() => openEditForm(trade)} disabled={!ready}>{trade.exit_date ? '编辑' : '平仓 / 编辑'}</button><button className="icon-button !min-h-8 !min-w-8 text-rise" type="button" aria-label={`删除 ${trade.ts_code} 交易记录`} onClick={() => requestDeleteTrade(trade)} disabled={!ready}><Trash2 size={14} aria-hidden="true" /></button></div></td>
+                      <td className="max-w-[160px] truncate px-3 py-3 text-muted" title={trade.note ?? undefined}>{trade.note ?? '—'}</td>
+                      <td className="whitespace-nowrap px-3 py-2"><div className="flex gap-1"><button className="button-secondary button-sm" type="button" onClick={() => openEditForm(trade)} disabled={!ready}>{trade.exit_date ? '编辑' : '平仓 / 编辑'}</button><button className="icon-button !min-h-8 !min-w-8 text-status-danger" type="button" aria-label={`删除 ${trade.ts_code} 交易记录`} onClick={() => requestDeleteTrade(trade)} disabled={!ready}><Trash2 size={14} aria-hidden="true" /></button></div></td>
                     </tr>
                   ))}</tbody>
                 </table>
@@ -499,7 +512,7 @@ function TradeDialog({ form, setForm, editingTrade, signalDate, saving, error, o
             <label className="field-label">平仓股数（可选）<input className="field-input" type="number" min="1" step="1" value={form.exitShares} onChange={(event) => set('exitShares', event.target.value)} /></label>
           </fieldset>
           <label className="field-label">备注<textarea disabled={saving} className="field-input min-h-24 resize-y py-2" value={form.note} maxLength={1000} onChange={(event) => set('note', event.target.value)} placeholder="成交背景、复盘要点或调整说明" /></label>
-          {error && <p className="rounded-lg border border-rise/30 bg-rise-soft px-3 py-2 text-xs text-rise" role="alert">{error}</p>}
+          {error && <p className="rounded-lg border border-status-danger/30 bg-status-danger-soft px-3 py-2 text-xs text-status-danger" role="alert">{error}</p>}
           {!editingTrade && <p className="text-xs text-muted">单表不支持半平仓；平仓三项须完整填写且股数等于入场股数。分批卖出请拆单记录。</p>}
           <div className="flex justify-end gap-2 border-t border-line pt-4"><button className="button-secondary" type="button" onClick={onClose} disabled={saving}>取消</button><button className="button-primary" type="submit" disabled={saving}>{saving ? '正在保存…' : editingTrade ? '保存更改' : '保存交易'}</button></div>
         </form>

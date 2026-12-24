@@ -162,7 +162,7 @@ export function StockPicker({ value, onChange, onSelect, disabled, mode, queryLa
                     onClick={() => select(stock.ts_code)}
                   >
                     <span className="min-w-0 flex-1 truncate text-ink">{stock.name || '暂无名称'}</span>
-                    {stock.is_delisted && <span className="text-xs text-warning">已退市</span>}
+                    {stock.is_delisted && <span className="text-xs text-warning-ink">已退市</span>}
                     <span className="font-mono text-xs text-secondary">{stock.ts_code}</span>
                   </li>
                 ))}

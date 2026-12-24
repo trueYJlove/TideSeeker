@@ -1,8 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { formatNullableNumber, formatPercent, formatRatePercent } from '../../src/shared/formatters';
+import {
+  formatFixedNumber,
+  formatFixedPercent,
+  formatFixedRatePercent,
+  formatNullableNumber,
+  formatPercent,
+  formatRatePercent,
+} from '../../src/shared/formatters';
 import {
   blockedReasonLabel,
   boardLabel,
+  factorLabel,
   formatDiagnosticWarningMessage,
   regimeLabel,
   shortTermStateLabel,
@@ -16,6 +24,20 @@ describe('formatters and localized labels', () => {
     expect(formatRatePercent(-0)).toBe('0%');
     expect(formatPercent(-0)).toBe('0%');
     expect(formatNullableNumber(-0.01)).toBe('-0.01');
+  });
+
+  it('formats fixed-precision financial numbers and rates for aligned tabular columns', () => {
+    expect(formatFixedNumber(-0)).toBe('0.00');
+    expect(formatFixedNumber(4.1, 2)).toBe('4.10');
+    expect(formatFixedNumber(2313.5, 2)).toBe('2,313.50');
+    expect(formatFixedNumber(85, 3)).toBe('85.000');
+    expect(formatFixedNumber(null)).toBe('—');
+    expect(formatFixedPercent(-0)).toBe('0.00%');
+    expect(formatFixedPercent(0.23)).toBe('+23.00%');
+    expect(formatFixedPercent(-0.086)).toBe('-8.60%');
+    expect(formatFixedRatePercent(-0)).toBe('0.00%');
+    expect(formatFixedRatePercent(0.5)).toBe('50.00%');
+    expect(formatFixedRatePercent(null)).toBe('—');
   });
 
   it('formats unsigned rates without a leading plus sign while keeping signed returns signed', () => {
@@ -44,6 +66,9 @@ describe('formatters and localized labels', () => {
     expect(tradeReasonLabel('TRAILING_STOP')).toBe('移动止盈');
     expect(tradeReasonLabel('REGIME_EXIT')).toBe('转空清仓');
     expect(tradeReasonLabel('REGIME_TRIM')).toBe('减仓修剪');
+    expect(factorLabel('trend_r2_slope_60d')).toBe('趋势斜率');
+    expect(factorLabel('rps_20d')).toBe('20 日相对强度');
+    expect(factorLabel('custom_alpha_x')).toBe('custom_alpha_x');
     expect(
       formatDiagnosticWarningMessage({
         code: 'LOW_FACTOR_COVERAGE',

@@ -44,9 +44,9 @@ export function TopStatusBar({
 
   const warningCount = coverage.data?.warnings.length ?? 0;
   const lifecycleTone = ready && health.data?.status === 'ok'
-    ? 'bg-fall'
+    ? 'bg-status-ok'
     : engine.status === 'FAILED'
-      ? 'bg-rise'
+      ? 'bg-status-danger'
       : 'bg-warning';
   const lifecycleLabel = ready && health.data?.status === 'ok'
     ? '引擎就绪'
@@ -119,7 +119,7 @@ export function TopStatusBar({
               )}
               <span>数据覆盖</span>
               {warningCount > 0 && (
-                <span className="font-mono text-xs font-semibold tabular-nums text-warning">
+                <span className="text-xs font-semibold tabular-nums text-warning-ink">
                   {warningCount}
                 </span>
               )}

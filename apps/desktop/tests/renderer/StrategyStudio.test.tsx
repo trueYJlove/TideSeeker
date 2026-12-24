@@ -158,6 +158,7 @@ describe('StrategyStudio', () => {
     expect(screen.queryByRole('button', { name: '归档策略' })).toBeNull();
     fireEvent.click(await screen.findByRole('button', { name: /custom_inactive/ }));
     await screen.findByRole('heading', { name: 'custom_inactive' });
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
     fireEvent.click(screen.getByRole('button', { name: '归档策略' }));
     expect(api.setStrategyArchive).not.toHaveBeenCalled();
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '确认归档' }));
@@ -172,6 +173,7 @@ describe('StrategyStudio', () => {
       archived: false, expected_revision: 1, expected_content_hash: metadata.content_hash,
     });
     await screen.findByRole('heading', { name: 'custom_inactive' });
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
     expect(screen.getByRole('button', { name: '启用策略' })).toBeTruthy();
     expect(api.updateStrategy).not.toHaveBeenCalled();
     fireEvent.change(screen.getByLabelText('top_k bull_large'), { target: { value: '7' } });
@@ -244,8 +246,9 @@ describe('StrategyStudio', () => {
     const api = makeApi();
     renderPage(api);
     expect(await screen.findByRole('heading', { name: 'a_share_mf_focus_v3' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: '保存变更' })).toHaveProperty('disabled', true);
-    expect(screen.getByRole('button', { name: '停用策略' })).toHaveProperty('disabled', true);
+    expect(screen.queryByRole('button', { name: '保存变更' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '停用策略' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '更多操作' })).toBeNull();
     expect(screen.getByLabelText('五态路由 BEAR_RISK_OFF')).toHaveProperty('disabled', true);
 
     fireEvent.click(screen.getByRole('button', { name: '复制为自定义策略' }));
@@ -368,6 +371,7 @@ describe('StrategyStudio', () => {
     api.updateStrategy.mockResolvedValue({
       error: { code: 'CONFLICT', message: 'conflict', details: { reason: 'STRATEGY_INACTIVE' } },
     });
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
     fireEvent.click(screen.getByRole('button', { name: '启用策略' }));
     await waitFor(() => expect(api.updateStrategy).toHaveBeenCalledWith('custom_inactive', { is_active: true }));
     expect(await screen.findByText('该策略已停用，请先启用后再发起回测。')).toBeTruthy();

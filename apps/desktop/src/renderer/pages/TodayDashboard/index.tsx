@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, ArrowUpRight, BarChart3, CalendarDays, CheckCircle2, CircleHelp, FileClock, Layers3, Play, Search, ShieldCheck, X } from 'lucide-react';
+import { Activity, AlertTriangle, BarChart3, CalendarDays, CheckCircle2, ChevronDown, CircleHelp, FileClock, Layers3, Play, Plus, Search, ShieldCheck, Tag, X } from 'lucide-react';
 import type { EChartsOption } from 'echarts';
 import type { components } from '../../../shared/api-types';
 import type { ApiError } from '../../../shared/ipc-contract';
-import { changeTone, formatNullableNumber, formatPercent, formatRatePercent } from '../../../shared/formatters';
+import { changeTone, formatFixedNumber, formatFixedPercent, formatNullableNumber, formatPercent, formatRatePercent } from '../../../shared/formatters';
 import { RegimeBadge, regimeLabel } from '../../components/RegimeBadge';
-import { shortTermStateLabel } from '../../../shared/labels';
+import { factorLabel, shortTermStateLabel } from '../../../shared/labels';
 import { ErrorBanner } from '../../components/ErrorBanner';
 import { ApiRequestError, requireApiData } from '../../lib/api-client';
 import { useECharts } from '../../lib/useECharts';
@@ -41,10 +41,10 @@ interface StrategyGuidance {
 }
 
 const ADVISORY_META: Record<HoldingAdvisory['action'], { label: string; badgeClass: string }> = {
-  SELL: { label: '建议卖出', badgeClass: 'border-rise/30 bg-rise-soft text-rise' },
-  TRIM: { label: '建议减仓', badgeClass: 'border-warning/30 bg-warning-soft text-warning' },
+  SELL: { label: '建议卖出', badgeClass: 'border-status-danger/30 bg-status-danger-soft text-status-danger' },
+  TRIM: { label: '建议减仓', badgeClass: 'border-warning/30 bg-warning-soft text-warning-ink' },
   WATCH: { label: '观察', badgeClass: 'border-tide/30 bg-tide-soft text-tide-ink' },
-  HOLD: { label: '继续持有', badgeClass: 'border-fall/30 bg-fall-soft text-fall' },
+  HOLD: { label: '继续持有', badgeClass: 'border-status-ok/30 bg-status-ok-soft text-status-ok' },
 };
 
 const RISK_WARNING_LABELS: Record<string, string> = {
@@ -82,15 +82,15 @@ function StrategyGuidanceStrip({ guidance }: { guidance: StrategyGuidance }) {
     >
       <span className="font-semibold text-ink">次日执行指引</span>
       <span className="h-3.5 w-px bg-line" aria-hidden="true" />
-      <span>建议总仓位 <strong className="ml-0.5 font-mono font-semibold text-ink">{exposurePct}</strong></span>
+      <span>建议总仓位 <strong className="ml-0.5 font-semibold text-ink">{exposurePct}</strong></span>
       <span className="h-3.5 w-px bg-line" aria-hidden="true" />
-      <span>目标持股 <strong className="ml-0.5 font-mono font-semibold text-ink">{maxPos}</strong></span>
+      <span>目标持股 <strong className="ml-0.5 font-semibold text-ink">{maxPos}</strong></span>
       <span className="h-3.5 w-px bg-line" aria-hidden="true" />
-      <span>单票上限 <strong className="ml-0.5 font-mono font-semibold text-ink">{singleCap}</strong></span>
+      <span>单票上限 <strong className="ml-0.5 font-semibold text-ink">{singleCap}</strong></span>
       <span className="h-3.5 w-px bg-line" aria-hidden="true" />
-      <span>20日波动率 <strong className="ml-0.5 font-mono font-semibold text-ink">{volText}</strong></span>
+      <span>20日波动率 <strong className="ml-0.5 font-semibold text-ink">{volText}</strong></span>
       <span className="h-3.5 w-px bg-line" aria-hidden="true" />
-      <span>调仓 / 缓冲 <strong className="ml-0.5 font-mono font-semibold text-ink">{cycleText}</strong></span>
+      <span>调仓 / 缓冲 <strong className="ml-0.5 font-semibold text-ink">{cycleText}</strong></span>
     </div>
   );
 }
@@ -117,37 +117,37 @@ function HoldingAdvisoryPanel({
   }, [advisories]);
 
   return (
-    <section className="panel-surface mb-4 overflow-hidden" aria-labelledby="holding-advisory-title">
-      <div className="panel-header">
+    <section className="panel-surface mb-3 overflow-hidden" aria-labelledby="holding-advisory-title">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-line px-4 py-2.5">
         <div>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <AlertTriangle size={16} className={counts.SELL > 0 ? 'text-rise' : counts.TRIM > 0 ? 'text-warning' : 'text-tide-ink'} aria-hidden="true" />
-            <h2 className="text-base font-semibold text-ink" id="holding-advisory-title">持仓卖出与调仓提醒</h2>
-            <span className="font-mono text-xs tabular-nums text-muted">{tradeDate}</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <AlertTriangle size={15} className={counts.SELL > 0 ? 'text-status-danger' : counts.TRIM > 0 ? 'text-warning-ink' : 'text-tide-ink'} aria-hidden="true" />
+            <h2 className="text-sm font-semibold text-ink" id="holding-advisory-title">持仓卖出与调仓提醒</h2>
+            <span className="text-xs tabular-nums text-muted">{tradeDate}</span>
           </div>
-          <p className="mt-0.5 text-xs text-muted">
+          <p className="mt-0.5 sr-only">
             基于交易台账中未平仓记录与当前策略规则生成，仅供次日开盘人工参考。
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
-          {counts.SELL > 0 && <span className="rounded-md border border-rise/30 bg-rise-soft px-2 py-0.5 font-semibold text-rise">建议卖出 {counts.SELL}</span>}
-          {counts.TRIM > 0 && <span className="rounded-md border border-warning/30 bg-warning-soft px-2 py-0.5 font-semibold text-warning">建议减仓 {counts.TRIM}</span>}
+          {counts.SELL > 0 && <span className="rounded-md border border-status-danger/30 bg-status-danger-soft px-2 py-0.5 font-semibold text-status-danger">建议卖出 {counts.SELL}</span>}
+          {counts.TRIM > 0 && <span className="rounded-md border border-warning/30 bg-warning-soft px-2 py-0.5 font-semibold text-warning-ink">建议减仓 {counts.TRIM}</span>}
           {counts.WATCH > 0 && <span className="rounded-md border border-tide/30 bg-tide-soft px-2 py-0.5 font-semibold text-tide-ink">观察 {counts.WATCH}</span>}
-          {counts.HOLD > 0 && <span className="rounded-md border border-fall/30 bg-fall-soft px-2 py-0.5 font-semibold text-fall">继续持有 {counts.HOLD}</span>}
+          {counts.HOLD > 0 && <span className="rounded-md border border-status-ok/30 bg-status-ok-soft px-2 py-0.5 font-semibold text-status-ok">继续持有 {counts.HOLD}</span>}
         </div>
       </div>
-      <div className="overflow-x-auto border-t border-line">
+      <div className="overflow-x-auto">
         <table className="w-full text-left text-xs">
           <thead className="bg-surface text-xs font-medium text-muted">
             <tr>
-              <th className="px-4 py-2.5">建议</th>
-              <th className="px-3 py-2.5">标的</th>
-              <th className="px-3 py-2.5 text-right">持仓进度</th>
-              <th className="px-3 py-2.5 text-right">成本 / 现价</th>
-              <th className="px-3 py-2.5 text-right">浮盈</th>
-              <th className="px-3 py-2.5 text-right">排名 / 缓冲线</th>
-              <th className="px-3 py-2.5">理由</th>
-              <th className="px-4 py-2.5">操作</th>
+              <th className="px-4 py-2">建议</th>
+              <th className="px-3 py-2">标的</th>
+              <th className="px-3 py-2 text-right">持仓进度</th>
+              <th className="px-3 py-2 text-right">成本 / 现价</th>
+              <th className="px-3 py-2 text-right">浮盈</th>
+              <th className="px-3 py-2 text-right">排名 / 缓冲线</th>
+              <th className="px-3 py-2">理由</th>
+              <th className="px-4 py-2">操作</th>
             </tr>
           </thead>
           <tbody>
@@ -157,44 +157,44 @@ function HoldingAdvisoryPanel({
               const warnings = item.risk_warnings ?? [];
               return (
                 <tr key={item.trade_id} className="border-t border-line/70 hover:bg-surface/60">
-                  <td className="whitespace-nowrap px-4 py-2.5">
+                  <td className="whitespace-nowrap px-4 py-2">
                     <span className={`inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-semibold ${meta.badgeClass}`}>
                       {meta.label}
                     </span>
                   </td>
-                  <td className="whitespace-nowrap px-3 py-2.5">
+                  <td className="whitespace-nowrap px-3 py-2">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="font-semibold text-ink">{item.name ?? '—'}</span>
                       {!item.strategy_linked && (
-                        <span className="rounded bg-surface-raised px-1.5 py-0.5 text-[11px] text-muted">未关联策略</span>
+                        <span className="rounded bg-surface-raised px-1.5 py-0.5 text-xs text-muted">未关联策略</span>
                       )}
                       {warnings.map((code) => (
-                        <span key={code} className="rounded bg-rise-soft px-1.5 py-0.5 text-[11px] font-semibold text-rise">
+                        <span key={code} className="rounded bg-status-danger-soft px-1.5 py-0.5 text-xs font-semibold text-status-danger">
                           {RISK_WARNING_LABELS[code] ?? code}
                         </span>
                       ))}
                     </div>
-                    <div className="mt-0.5 font-mono text-xs text-muted">{item.ts_code} · 买入 {item.entry_date}</div>
+                    <div className="mt-0.5 text-xs tabular-nums text-muted"><span className="font-mono">{item.ts_code}</span> · 买入 {item.entry_date}</div>
                   </td>
-                  <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">
-                    <span className={item.is_rebalance_due ? 'font-semibold text-warning' : 'text-ink'}>
+                  <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">
+                    <span className={item.is_rebalance_due ? 'font-semibold text-warning-ink' : 'text-ink'}>
                       {item.holding_trading_days} / {item.rebalance_period_days} 日
                     </span>
                   </td>
-                  <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-ink">
-                    {formatNullableNumber(item.entry_price, 2)} / {formatNullableNumber(item.current_close, 2)}
+                  <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-ink">
+                    {formatFixedNumber(item.entry_price, 2)} / {formatFixedNumber(item.current_close, 2)}
                   </td>
-                  <td className={`whitespace-nowrap px-3 py-2.5 text-right font-semibold tabular-nums ${changeTone(retPct)}`}>
-                    {formatPercent(retPct)}
+                  <td className={`whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums ${changeTone(retPct)}`}>
+                    {formatFixedPercent(retPct)}
                   </td>
-                  <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-ink">
+                  <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-ink">
                     {item.current_rank !== null ? `#${item.current_rank}` : '池外'}
                     {item.sell_rank_buffer !== null ? ` / #${item.sell_rank_buffer}` : ''}
                   </td>
-                  <td className="min-w-[220px] max-w-[360px] px-3 py-2.5 leading-5 text-secondary">
+                  <td className="min-w-[200px] max-w-[340px] px-3 py-2 leading-5 text-secondary">
                     {item.reason_text}
                   </td>
-                  <td className="whitespace-nowrap px-4 py-2.5">
+                  <td className="whitespace-nowrap px-4 py-2">
                     <div className="flex items-center gap-1.5">
                       {onOpenStock && (
                         <button
@@ -262,7 +262,7 @@ function finiteNumber(value: unknown): number | null {
 function pctChange(value: number | null): string {
   if (value === null) return '—';
   const prefix = value > 0 ? '+' : '';
-  return `${prefix}${formatNullableNumber(value, 2)}%`;
+  return `${prefix}${formatFixedNumber(value, 2)}%`;
 }
 
 function MetricTile({ label, value, note, tone }: { label: string; value: string; note?: string; tone?: string }) {
@@ -276,6 +276,7 @@ function MetricTile({ label, value, note, tone }: { label: string; value: string
 }
 
 function StateObservationCard({ regime }: { regime: RegimeRecord | null }) {
+  const [expanded, setExpanded] = useState(false);
   if (!regime) {
     return (
       <section className="panel-surface flex flex-wrap items-center justify-between gap-4 p-5" aria-label="市场状态暂无数据">
@@ -300,13 +301,11 @@ function StateObservationCard({ regime }: { regime: RegimeRecord | null }) {
 
   return (
     <section className="panel-surface overflow-hidden" aria-labelledby="regime-card-title">
-      <div className="panel-header">
-        <div>
+      <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <h2 className="sr-only" id="regime-card-title">当前市场状态观测</h2>
-          <div className="flex flex-wrap items-center gap-3">
-            <RegimeBadge regime={regime.confirmed_regime} size="lg" />
-            <span className="font-mono text-xs tabular-nums text-muted">交易日 {regime.trade_date}</span>
-          </div>
+          <RegimeBadge regime={regime.confirmed_regime} size="sm" />
+          <span className="text-xs tabular-nums text-muted">交易日 {regime.trade_date}</span>
         </div>
         <div className="meta-row tabular-nums">
           <span>
@@ -314,43 +313,55 @@ function StateObservationCard({ regime }: { regime: RegimeRecord | null }) {
           </span>
           <span className="h-3.5 w-px bg-line" aria-hidden="true" />
           <span>
-            持续 <strong className="mx-0.5 font-mono font-medium text-ink">{formatNullableNumber(regime.days_in_regime, 0)}</strong> 日
+            持续 <strong className="mx-0.5 font-medium text-ink">{formatNullableNumber(regime.days_in_regime, 0)}</strong> 日
           </span>
           <span className="h-3.5 w-px bg-line" aria-hidden="true" />
-          <span className={`inline-flex items-center gap-1 font-medium ${regime.is_circuit_breaker ? 'text-rise' : 'text-fall'}`}>
+          <span className={`inline-flex items-center gap-1 font-medium ${regime.is_circuit_breaker ? 'text-status-danger' : 'text-status-ok'}`}>
             <ShieldCheck size={14} strokeWidth={1.6} aria-hidden="true" />
             {regime.is_circuit_breaker ? '熔断保护' : '未触发熔断'}
           </span>
           <span className="h-3.5 w-px bg-line" aria-hidden="true" />
-          <span className={`font-medium ${regime.cooldown_remaining > 0 ? 'text-warning' : 'text-secondary'}`}>
+          <span className={`font-medium ${regime.cooldown_remaining > 0 ? 'text-warning-ink' : 'text-secondary'}`}>
             冷却倒计时 {formatNullableNumber(regime.cooldown_remaining, 0)} 日
           </span>
+          <button
+            type="button"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((value) => !value)}
+            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium text-tide-ink transition-colors hover:bg-tide-soft"
+          >
+            <span>{expanded ? '收起指标' : '观测指标 (6)'}</span>
+            <ChevronDown size={14} className={`transition-transform duration-150 ${expanded ? 'rotate-180' : ''}`} aria-hidden="true" />
+          </button>
         </div>
       </div>
-      <div className="grid grid-cols-2 gap-px bg-line sm:grid-cols-3 xl:grid-cols-6">
-        {OBSERVATIONS.map((item) => {
-          const raw = regime[item.key];
-          const numeric = finiteNumber(raw);
-          const formatted = item.format === 'rate'
-            ? formatRatePercent(numeric)
-            : item.format === 'percent'
-              ? formatPercent(numeric)
-              : numeric === null ? '—' : `${formatNullableNumber(numeric, 2)}×`;
-          return (
-            <MetricTile
-              label={item.label}
-              value={formatted}
-              tone={item.key === 'panic_drop_ratio' ? 'text-warning' : 'text-ink'}
-              key={item.key}
-            />
-          );
-        })}
-      </div>
+      {expanded && (
+        <div className="grid grid-cols-2 gap-px border-t border-line bg-line sm:grid-cols-3 lg:grid-cols-6">
+          {OBSERVATIONS.map((item) => {
+            const raw = regime[item.key];
+            const numeric = finiteNumber(raw);
+            const formatted = item.format === 'rate'
+              ? formatRatePercent(numeric)
+              : item.format === 'percent'
+                ? formatPercent(numeric)
+                : numeric === null ? '—' : `${formatNullableNumber(numeric, 2)}×`;
+            return (
+              <MetricTile
+                label={item.label}
+                value={formatted}
+                tone={item.key === 'panic_drop_ratio' ? 'text-warning-ink' : 'text-ink'}
+                key={item.key}
+              />
+            );
+          })}
+        </div>
+      )}
     </section>
   );
 }
 
 function ShortTermSentimentCard({ sentiment }: { sentiment: ShortTermSentimentRecord }) {
+  const [expanded, setExpanded] = useState(false);
   const lu = formatNullableNumber(sentiment.limit_up_count, 0);
   const ld = formatNullableNumber(sentiment.limit_down_count, 0);
   const ludRatio = finiteNumber(sentiment.limit_up_down_ratio);
@@ -366,14 +377,14 @@ function ShortTermSentimentCard({ sentiment }: { sentiment: ShortTermSentimentRe
 
   return (
     <section className="panel-surface overflow-hidden" aria-labelledby="short-term-sentiment-title">
-      <div className="panel-header">
-        <div className="flex flex-wrap items-center gap-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-sm font-semibold text-ink" id="short-term-sentiment-title">短线情绪门控</h2>
           <span className={`inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-semibold ${stateTone}`}>
             {shortTermStateLabel(sentiment.short_term_state)}
           </span>
           {sentiment.is_panic_veto && (
-            <span className="inline-flex items-center gap-1 rounded-md border border-rise/30 bg-rise-soft px-2 py-0.5 text-xs font-semibold text-rise">
+            <span className="inline-flex items-center gap-1 rounded-md border border-status-danger/30 bg-status-danger-soft px-2 py-0.5 text-xs font-semibold text-status-danger">
               <AlertTriangle size={12} aria-hidden="true" />
               恐慌一票否决
             </span>
@@ -381,50 +392,72 @@ function ShortTermSentimentCard({ sentiment }: { sentiment: ShortTermSentimentRe
         </div>
         <div className="meta-row tabular-nums">
           <span>
-            建议上限 <strong className="mx-0.5 font-mono font-medium text-ink">{maxPos}</strong> 只
+            溢价 <strong className={`font-semibold ${changeTone(finiteNumber(sentiment.prev_limit_up_premium))}`}>{formatPercent(finiteNumber(sentiment.prev_limit_up_premium))}</strong>
           </span>
           <span className="h-3.5 w-px bg-line" aria-hidden="true" />
           <span>
-            单票 ≤ <strong className="mx-0.5 font-mono font-medium text-ink">{singlePct}%</strong>
+            涨跌停 <strong className="font-semibold text-ink">{lu} / {ld}</strong>
           </span>
           <span className="h-3.5 w-px bg-line" aria-hidden="true" />
           <span>
-            总仓位 ≤ <strong className="mx-0.5 font-mono font-medium text-ink">{totalPct}%</strong>
+            上限 <strong className="mx-0.5 font-medium text-ink">{maxPos}</strong> 只
           </span>
+          <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+          <span>
+            单票 ≤ <strong className="mx-0.5 font-medium text-ink">{singlePct}%</strong>
+          </span>
+          <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+          <span>
+            总仓位 ≤ <strong className="mx-0.5 font-medium text-ink">{totalPct}%</strong>
+          </span>
+          <button
+            type="button"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((value) => !value)}
+            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium text-tide-ink transition-colors hover:bg-tide-soft"
+          >
+            <span>{expanded ? '收起明细' : '情绪明细 (5)'}</span>
+            <ChevronDown size={14} className={`transition-transform duration-150 ${expanded ? 'rotate-180' : ''}`} aria-hidden="true" />
+          </button>
         </div>
       </div>
-      <div className="grid grid-cols-2 gap-px bg-line sm:grid-cols-3 xl:grid-cols-5">
-        <MetricTile
-          label="昨日涨停溢价"
-          value={formatPercent(finiteNumber(sentiment.prev_limit_up_premium))}
-          tone={changeTone(finiteNumber(sentiment.prev_limit_up_premium))}
-        />
-        <MetricTile
-          label="涨停 / 跌停"
-          value={`${lu} / ${ld}`}
-          {...(ludRatio === null ? {} : { note: `强弱比 ${formatNullableNumber(ludRatio, 2)}×` })}
-        />
-        <MetricTile
-          label="全市场红盘率"
-          value={formatRatePercent(finiteNumber(sentiment.up_stock_ratio))}
-        />
-        <MetricTile
-          label="站上 5 日线"
-          value={formatRatePercent(finiteNumber(sentiment.breadth_ma5))}
-        />
-        <MetricTile
-          label="成交额比"
-          value={amtRatio === null ? '—' : `${formatNullableNumber(amtRatio, 2)}×`}
-        />
-      </div>
+      {expanded && (
+        <div className="grid grid-cols-2 gap-px border-t border-line bg-line sm:grid-cols-3 lg:grid-cols-5">
+          <MetricTile
+            label="昨日涨停溢价"
+            value={formatPercent(finiteNumber(sentiment.prev_limit_up_premium))}
+            tone={changeTone(finiteNumber(sentiment.prev_limit_up_premium))}
+          />
+          <MetricTile
+            label="涨停 / 跌停"
+            value={`${lu} / ${ld}`}
+            {...(ludRatio === null ? {} : { note: `强弱比 ${formatNullableNumber(ludRatio, 2)}×` })}
+          />
+          <MetricTile
+            label="全市场红盘率"
+            value={formatRatePercent(finiteNumber(sentiment.up_stock_ratio))}
+          />
+          <MetricTile
+            label="站上 5 日线"
+            value={formatRatePercent(finiteNumber(sentiment.breadth_ma5))}
+          />
+          <MetricTile
+            label="成交额比"
+            value={amtRatio === null ? '—' : `${formatNullableNumber(amtRatio, 2)}×`}
+          />
+        </div>
+      )}
     </section>
   );
 }
 
-function ContributionDock({ candidate, onClose, onUpdateCandidate }: {
+function ContributionDock({ candidate, snapshot, onClose, onUpdateCandidate, onOpenStock, onCreateJournalDraft }: {
   candidate: Candidate;
+  snapshot?: Snapshot;
   onClose: () => void;
   onUpdateCandidate: (patch: { user_action: CandidateAction | null; user_note: string | null }) => Promise<void>;
+  onOpenStock?: (context: StockContext) => void;
+  onCreateJournalDraft?: (draft: JournalDraft) => void;
 }) {
   const { resolved } = useTheme();
   const palette = getChartPalette(resolved);
@@ -454,7 +487,7 @@ function ContributionDock({ candidate, onClose, onUpdateCandidate }: {
   const padding = maxValue === minValue ? 1 : (maxValue - minValue) * 0.12;
   const chartOption = useMemo<EChartsOption>(() => ({
     animation: false,
-    grid: { left: 126, right: 20, top: 14, bottom: 22 },
+    grid: { left: 12, right: 20, top: 14, bottom: 22, containLabel: true },
     tooltip: {
       trigger: 'axis',
       axisPointer: { type: 'shadow' },
@@ -462,11 +495,18 @@ function ContributionDock({ candidate, onClose, onUpdateCandidate }: {
       borderColor: palette.tooltipBorder,
       textStyle: { color: palette.tooltipText, fontSize: 12 },
       formatter: (input: unknown) => {
-        const params = Array.isArray(input) ? input as Array<{ axisValue?: unknown; value?: unknown; data?: unknown }> : [];
+        const params = Array.isArray(input) ? input as Array<{ axisValue?: unknown; dataIndex?: unknown; value?: unknown; data?: unknown }> : [];
         const first = params[0];
+        const index = typeof first?.dataIndex === 'number' ? first.dataIndex : -1;
+        const entry = entries[index];
+        const factorId = entry?.[0] ?? String(first?.axisValue ?? '');
+        const label = factorLabel(factorId);
+        const header = label === factorId
+          ? `<strong>${escapeHtml(factorId)}</strong>`
+          : `<strong>${escapeHtml(label)}</strong> <span style="opacity:.72">(${escapeHtml(factorId)})</span>`;
         const raw = first?.value ?? (typeof first?.data === 'object' && first.data !== null && 'value' in first.data ? (first.data as { value?: unknown }).value : first?.data);
         const amount = finiteNumber(raw);
-        return `${escapeHtml(first?.axisValue ?? '')}<br/>加权贡献：${formatNullableNumber(amount, 3)}`;
+        return `${header}<br/>加权贡献：${formatNullableNumber(amount, 3)}`;
       },
     },
     xAxis: {
@@ -478,9 +518,9 @@ function ContributionDock({ candidate, onClose, onUpdateCandidate }: {
     },
     yAxis: {
       type: 'category',
-      data: entries.map(([factor]) => factor),
+      data: entries.map(([factor]) => factorLabel(factor)),
       inverse: true,
-      axisLabel: { color: palette.axisLabelStrong, width: 112, overflow: 'truncate' },
+      axisLabel: { color: palette.axisLabelStrong },
       axisLine: { lineStyle: { color: palette.axisLine } },
     },
     series: [{
@@ -527,28 +567,13 @@ function ContributionDock({ candidate, onClose, onUpdateCandidate }: {
 
   useEffect(() => {
     closeButtonRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
     const handleKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || document.querySelector('dialog[open]')) return;
       if (event.key === 'Escape') {
         onClose();
-        return;
-      }
-      if (event.key !== 'Tab' || !dialogRef.current) return;
-      const controls = [...dialogRef.current.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-      )];
-      if (controls.length === 0) {
-        event.preventDefault();
-        return;
-      }
-      const first = controls[0];
-      const last = controls[controls.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last?.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first?.focus();
       }
     };
     window.addEventListener('keydown', handleKey);
@@ -558,26 +583,62 @@ function ContributionDock({ candidate, onClose, onUpdateCandidate }: {
   return (
     <aside
       ref={dialogRef}
-      className="panel-surface flex flex-col overflow-hidden xl:sticky xl:top-4 xl:max-h-[calc(100vh-92px)]"
+      className="panel-surface flex flex-col overflow-hidden lg:sticky lg:top-4 lg:max-h-[calc(100vh-92px)]"
       role="dialog"
       aria-modal="false"
       aria-labelledby="attribution-title"
     >
-      <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
+      <div className="flex items-start justify-between gap-3 border-b border-line px-4 py-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-baseline gap-2">
             <h2 className="text-base font-semibold text-ink" id="attribution-title">{candidate.name ?? '未命名证券'}</h2>
             <span className="font-mono text-xs text-muted">{candidate.ts_code}</span>
           </div>
-          <p className="mt-1 text-xs tabular-nums text-muted">
-            排名 #{formatNullableNumber(candidate.rank_no, 0)} · 综合分 {formatNullableNumber(candidate.total_score, 3)}
-            {candidate.close !== null && candidate.close !== undefined ? ` · 收 ¥${formatNullableNumber(candidate.close, 2)}` : ''}
+          <p className="mt-0.5 text-xs tabular-nums text-muted">
+            排名 #{formatNullableNumber(candidate.rank_no, 0)} · 综合分 {formatFixedNumber(candidate.total_score, 3)}
+            {candidate.close !== null && candidate.close !== undefined ? ` · 收 ¥${formatFixedNumber(candidate.close, 2)}` : ''}
           </p>
         </div>
         <button ref={closeButtonRef} className="icon-button shrink-0" type="button" aria-label="关闭因子归因抽屉" onClick={onClose}>
           <X size={16} aria-hidden="true" />
         </button>
       </div>
+      {snapshot && (onOpenStock || onCreateJournalDraft) && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-line bg-surface/40 px-4 py-2">
+          {onOpenStock && (
+            <button
+              type="button"
+              className="button-secondary button-sm"
+              onClick={() => onOpenStock({
+                tsCode: candidate.ts_code,
+                snapshotId: snapshot.id,
+                strategyId: snapshot.strategy_id,
+                tradeDate: snapshot.trade_date,
+                source: 'today',
+                returnTo: 'today',
+              })}
+            >
+              <Activity size={13} aria-hidden="true" />
+              查看个股详情
+            </button>
+          )}
+          {onCreateJournalDraft && (
+            <button
+              type="button"
+              className="button-secondary button-sm"
+              onClick={() => onCreateJournalDraft({
+                tsCode: candidate.ts_code,
+                snapshotId: snapshot.id,
+                signalDate: snapshot.trade_date,
+              })}
+            >
+              <Plus size={13} aria-hidden="true" />
+              登记交易
+            </button>
+          )}
+          <span className="ml-auto text-xs text-muted">↑ / ↓ 切换候选</span>
+        </div>
+      )}
 
       <div className="flex-1 divide-y divide-line overflow-y-auto">
         <div className="p-5">
@@ -608,18 +669,24 @@ function ContributionDock({ candidate, onClose, onUpdateCandidate }: {
                 </tr>
               </thead>
               <tbody>
-                {entries.map(([factor, attribution]) => (
-                  <tr className="border-t border-line/70" key={factor}>
-                    <td className="px-2 py-2 font-medium text-ink">{factor}</td>
-                    <td className="px-2 py-2 text-right">{formatNullableNumber(finiteNumber(attribution.raw), 4)}</td>
-                    <td className="px-2 py-2 text-right">
-                      {attribution.percentile === null || attribution.percentile === undefined ? '—' : `${formatNullableNumber(finiteNumber(attribution.percentile), 1)}%`}
-                    </td>
-                    <td className={`px-2 py-2 text-right font-medium ${changeTone(finiteNumber(attribution.contribution))}`}>
-                      {formatNullableNumber(finiteNumber(attribution.contribution), 3)}
-                    </td>
-                  </tr>
-                ))}
+                {entries.map(([factor, attribution]) => {
+                  const label = factorLabel(factor);
+                  return (
+                    <tr className="border-t border-line/70" key={factor}>
+                      <td className="px-2 py-2">
+                        <div className="font-medium text-ink">{label}</div>
+                        {label !== factor && <div className="font-mono text-xs text-muted">{factor}</div>}
+                      </td>
+                      <td className="px-2 py-2 text-right">{formatFixedNumber(finiteNumber(attribution.raw), 4)}</td>
+                      <td className="px-2 py-2 text-right">
+                        {attribution.percentile === null || attribution.percentile === undefined ? '—' : `${formatNullableNumber(finiteNumber(attribution.percentile), 1)}%`}
+                      </td>
+                      <td className={`px-2 py-2 text-right font-medium ${changeTone(finiteNumber(attribution.contribution))}`}>
+                        {formatFixedNumber(finiteNumber(attribution.contribution), 3)}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -754,13 +821,23 @@ function CandidateRow({
 
   return (
     <tr
-      className={`cursor-pointer border-t border-line/70 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-tide ${selected ? 'bg-tide-soft/60' : 'hover:bg-surface'}`}
+      data-candidate-code={candidate.ts_code}
+      className={`group cursor-pointer border-t border-line/70 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-tide ${selected ? 'bg-tide-soft/60' : 'hover:bg-surface'}`}
       onClick={(event) => onSelect(event.currentTarget)}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget) return;
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault();
           onSelect(event.currentTarget);
+        } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault();
+          const sibling = event.key === 'ArrowDown'
+            ? event.currentTarget.nextElementSibling
+            : event.currentTarget.previousElementSibling;
+          if (sibling instanceof HTMLTableRowElement) {
+            sibling.focus();
+            if (selected) onSelect(sibling);
+          }
         }
       }}
       tabIndex={0}
@@ -784,14 +861,14 @@ function CandidateRow({
         <div className="mt-0.5 font-mono text-xs text-muted">{candidate.ts_code}</div>
       </td>
       <td className="whitespace-nowrap px-3 py-3 text-xs text-muted">{candidate.industry_l1 ?? '—'}</td>
-      <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums text-ink">{formatNullableNumber(candidate.close, 2)}</td>
+      <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums text-ink">{formatFixedNumber(candidate.close, 2)}</td>
       <td className={`whitespace-nowrap px-3 py-3 text-right tabular-nums ${changeTone(candidate.pct_chg)}`}>{pctChange(candidate.pct_chg)}</td>
       <td className="whitespace-nowrap px-3 py-3 text-right">
         <div className="inline-flex items-center justify-end gap-2">
           <span className="score-bar hidden h-1.5 w-10 overflow-hidden rounded-full bg-surface-raised sm:inline-block" aria-hidden="true">
             <span className="block h-full rounded-full bg-tide/75" style={{ width: `${scoreRatio}%` }} />
           </span>
-          <span className="font-semibold tabular-nums text-ink">{formatNullableNumber(candidate.total_score, 3)}</span>
+          <span className="font-semibold tabular-nums text-ink">{formatFixedNumber(candidate.total_score, 3)}</span>
         </div>
       </td>
       <td className="candidate-overview min-w-[160px] px-3 py-3">
@@ -800,8 +877,8 @@ function CandidateRow({
             <span>—</span>
           ) : (
             overview.map(([factor, attribution]) => (
-              <span key={factor}>
-                {factor}{' '}
+              <span key={factor} title={factor}>
+                {factorLabel(factor)}{' '}
                 <strong className={`font-semibold ${changeTone(finiteNumber(attribution.contribution))}`}>
                   {formatNullableNumber(finiteNumber(attribution.contribution), 2)}
                 </strong>
@@ -811,25 +888,39 @@ function CandidateRow({
         </div>
       </td>
       <td className="px-3 py-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button className="button-secondary button-sm" type="button" onClick={(event) => { stopRowClick(event); onOpenStock?.(stockContext); }}>
-            个股归因
+        <div className="flex items-center gap-0.5">
+          <button
+            className="icon-button !min-h-7 !min-w-7 opacity-70 transition-opacity hover:bg-surface-raised group-hover:opacity-100 group-focus-within:opacity-100"
+            type="button"
+            title="个股归因"
+            onClick={(event) => { stopRowClick(event); onOpenStock?.(stockContext); }}
+          >
+            <Activity size={14} aria-hidden="true" />
+            <span className="sr-only">个股归因</span>
           </button>
-          <button className="button-secondary button-sm" type="button" onClick={(event) => { stopRowClick(event); onCreateJournalDraft?.({ tsCode: candidate.ts_code, snapshotId: snapshot.id, signalDate: snapshot.trade_date }); }}>
-            记一笔交易
+          <button
+            className="icon-button !min-h-7 !min-w-7 opacity-70 transition-opacity hover:bg-surface-raised group-hover:opacity-100 group-focus-within:opacity-100"
+            type="button"
+            title="记一笔交易"
+            onClick={(event) => { stopRowClick(event); onCreateJournalDraft?.({ tsCode: candidate.ts_code, snapshotId: snapshot.id, signalDate: snapshot.trade_date }); }}
+          >
+            <Plus size={14} aria-hidden="true" />
+            <span className="sr-only">记一笔交易</span>
           </button>
           <div className="relative" ref={popoverRef} onClick={stopRowClick}>
             <button
               type="button"
+              title="行内标记"
               aria-expanded={markOpen}
               onClick={(event) => {
                 stopRowClick(event);
                 setSaveError(null);
                 onToggleMark();
               }}
-              className={`cursor-pointer rounded-md border px-2 py-1 text-xs font-medium transition-colors ${markOpen ? 'border-tide bg-tide-soft text-tide-ink' : 'border-line bg-panel text-secondary hover:border-line-strong hover:text-ink'}`}
+              className={`icon-button !min-h-7 !min-w-7 transition-opacity ${markOpen || candidate.user_action ? 'bg-tide-soft text-tide-ink opacity-100' : 'opacity-70 hover:bg-surface-raised group-hover:opacity-100 group-focus-within:opacity-100'}`}
             >
-              行内标记
+              <Tag size={14} aria-hidden="true" />
+              <span className="sr-only">行内标记</span>
             </button>
             {markOpen && (
               <div className={`absolute right-0 z-20 w-60 rounded-xl border border-line bg-panel p-3 shadow-panel ${openUpward ? 'bottom-full mb-1.5' : 'top-full mt-1.5'}`}>
@@ -860,14 +951,13 @@ function CandidateRow({
                   备注
                   <input className="field-input !min-h-9" aria-label={`候选备注 ${candidate.ts_code}`} value={userNote} maxLength={500} onChange={(event) => setUserNote(event.target.value)} onClick={stopRowClick} />
                 </label>
-                {saveError && <p className="mt-2 text-xs text-rise" role="alert">{saveError}</p>}
+                {saveError && <p className="mt-2 text-xs text-status-danger" role="alert">{saveError}</p>}
                 <button className="button-secondary button-sm mt-2 w-full" type="button" disabled={saving || userNote.length > 500} onClick={(event) => { stopRowClick(event); void saveInlineMark(); }}>
                   {saving ? '正在保存…' : '保存标记与备注'}
                 </button>
               </div>
             )}
           </div>
-          <ArrowUpRight size={14} className="text-tide-ink" aria-hidden="true" />
         </div>
       </td>
     </tr>
@@ -877,8 +967,8 @@ function CandidateRow({
 function BoundaryCard({ status, onChooseOverride }: { status: 'no_regime' | 'cash_only'; onChooseOverride: () => void }) {
   if (status === 'cash_only') {
     return (
-      <div className="flex items-start gap-4 rounded-xl border border-fall/30 bg-fall-soft p-5" role="status">
-        <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-panel text-fall">
+      <div className="flex items-start gap-4 rounded-xl border border-status-ok/30 bg-status-ok-soft p-5" role="status">
+        <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-panel text-status-ok">
           <ShieldCheck size={20} aria-hidden="true" />
         </div>
         <div>
@@ -995,6 +1085,38 @@ export function TodayDashboardPage({
     if (!selectedCandidate) candidateTriggerRef.current?.focus();
   }, [selectedCandidate]);
 
+  useEffect(() => {
+    if (!selectedCandidate || !snapshot?.candidates.length) return;
+    const handleArrow = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return;
+      if (document.querySelector('dialog[open]')) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (
+        target.tagName === 'INPUT'
+        || target.tagName === 'TEXTAREA'
+        || target.tagName === 'SELECT'
+        || target.isContentEditable
+      )) return;
+      if (target?.tagName === 'TR') return;
+      const list = snapshot.candidates;
+      const idx = list.findIndex((item) => item.ts_code === selectedCandidate.ts_code);
+      if (idx < 0) return;
+      const nextIdx = event.key === 'ArrowDown'
+        ? Math.min(list.length - 1, idx + 1)
+        : Math.max(0, idx - 1);
+      const nextCandidate = list[nextIdx];
+      if (!nextCandidate || nextIdx === idx) return;
+      event.preventDefault();
+      setOpenMarkCode(null);
+      setSelectedCandidateCode(nextCandidate.ts_code);
+      const row = Array.from(document.querySelectorAll<HTMLTableRowElement>('tr[data-candidate-code]'))
+        .find((item) => item.dataset.candidateCode === nextCandidate.ts_code);
+      if (row) candidateTriggerRef.current = row;
+    };
+    window.addEventListener('keydown', handleArrow);
+    return () => window.removeEventListener('keydown', handleArrow);
+  }, [selectedCandidate, snapshot?.candidates]);
+
   const closeCandidate = useCallback(() => setSelectedCandidateCode(null), []);
   const closeMark = useCallback(() => setOpenMarkCode(null), []);
   const changeHistory = (strategyId: string, offset: number) => {
@@ -1110,45 +1232,45 @@ export function TodayDashboardPage({
 
   return (
     <div>
-      <div className="mb-5 flex flex-wrap items-baseline gap-x-4 gap-y-1">
+      <div className="mb-3 flex flex-wrap items-baseline gap-x-4 gap-y-1">
         <h1 className="page-title">今日决策看板</h1>
         <p className="text-sm text-muted">确认市场状态，生成候选快照，再逐只查看因子贡献。</p>
       </div>
 
       {error && (
-        <div className="mb-4">
+        <div className="mb-3">
           <ErrorBanner error={error} {...(screeningError ? { onDismiss: () => setScreeningError(null) } : {})} />
         </div>
       )}
       {regimeQuery.isLoading ? (
-        <div className="panel-surface mb-5 flex min-h-[190px] items-center justify-center text-sm text-muted">读取最新市场状态…</div>
+        <div className="panel-surface mb-3 flex min-h-16 items-center justify-center text-sm text-muted">读取最新市场状态…</div>
       ) : regimeQuery.error || !regime ? null : (
-        <div className="mb-5 space-y-3">
+        <div className="mb-3 space-y-2">
           <StateObservationCard regime={regime} />
           {shortTermSentiment && <ShortTermSentimentCard sentiment={shortTermSentiment} />}
         </div>
       )}
 
-      <section className="panel-surface mb-5 p-5 min-[1680px]:grid min-[1680px]:grid-cols-[1.25fr_1fr] min-[1680px]:gap-x-6" id="screening-controls" aria-labelledby="screening-title">
-        <div className="col-span-full flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2">
-              <Search size={16} strokeWidth={1.6} className="text-muted" aria-hidden="true" />
-              <h2 className="text-base font-semibold text-ink" id="screening-title">选股控制</h2>
-            </div>
-            <p className="mt-0.5 text-xs text-muted">策略、交易日和实际市场状态相同时，重新运行会更新已有快照。</p>
+      <section className="panel-surface mb-3 p-3.5 min-[1400px]:grid min-[1400px]:grid-cols-[1.35fr_1fr] min-[1400px]:gap-x-5" id="screening-controls" aria-labelledby="screening-title">
+        <div className="col-span-full flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Search size={15} strokeWidth={1.6} className="text-muted" aria-hidden="true" />
+            <h2 className="text-sm font-semibold text-ink" id="screening-title">选股控制</h2>
+            <span className="text-muted" title="策略、交易日和实际市场状态相同时，重新运行会更新已有快照。">
+              <CircleHelp size={13} aria-hidden="true" />
+            </span>
           </div>
           {manualLabel && (
-            <span className="inline-flex items-center gap-1.5 border-l-2 border-warning pl-2.5 text-xs font-semibold text-warning">
+            <span className="inline-flex items-center gap-1.5 border-l-2 border-warning pl-2.5 text-xs font-semibold text-warning-ink">
               <AlertTriangle size={14} aria-hidden="true" />
               人工覆写视角 · {manualLabel}
             </span>
           )}
         </div>
-        <form className="mt-4 grid grid-cols-1 items-end gap-3 lg:grid-cols-[minmax(190px,1.2fr)_minmax(150px,.8fr)_minmax(190px,1fr)_auto]" onSubmit={(event) => void runScreening(event)}>
+        <form className="mt-2.5 grid grid-cols-1 items-end gap-2.5 lg:grid-cols-[minmax(170px,1.2fr)_minmax(140px,.8fr)_minmax(170px,1fr)_auto]" onSubmit={(event) => void runScreening(event)}>
           <label className="field-label">
             策略
-            <select className="field-input" value={strategyId} onChange={(event) => changeHistory(event.target.value, 0)} disabled={submitting || strategies.length === 0}>
+            <select className="field-input !min-h-9" value={strategyId} onChange={(event) => changeHistory(event.target.value, 0)} disabled={submitting || strategies.length === 0}>
               {!strategyAvailable && <option value={strategyId} disabled>
                 {strategiesQuery.isLoading ? '读取策略列表…' : strategyId + ' · 当前不可用'}
               </option>}
@@ -1157,24 +1279,24 @@ export function TodayDashboardPage({
           </label>
           <label className="field-label">
             目标交易日
-            <input className="field-input tabular-nums" type="date" disabled={submitting} value={tradeDate} max={system.data?.market_date_bounds?.end ?? undefined} min={system.data?.market_date_bounds?.start ?? undefined} onChange={(event) => setTradeDate(event.target.value)} />
+            <input className="field-input !min-h-9 tabular-nums" type="date" disabled={submitting} value={tradeDate} max={system.data?.market_date_bounds?.end ?? undefined} min={system.data?.market_date_bounds?.start ?? undefined} onChange={(event) => setTradeDate(event.target.value)} />
           </label>
           <label className="field-label">
             市场视角
-            <select className="field-input" value={manualOverride} disabled={submitting} onChange={(event) => setManualOverride(event.target.value as ManualRegime | '')}>
+            <select className="field-input !min-h-9" value={manualOverride} disabled={submitting} onChange={(event) => setManualOverride(event.target.value as ManualRegime | '')}>
               <option value="">跟随自动状态</option>
               {MANUAL_REGIMES.map((item) => <option value={item.value} key={item.value}>人工覆写 · {item.label}</option>)}
             </select>
           </label>
-          <button className="button-primary min-w-[168px]" type="submit" disabled={!ready || !tradeDate || submitting || !strategyAvailable}>
+          <button className="button-primary min-w-[144px]" type="submit" disabled={!ready || !tradeDate || submitting || !strategyAvailable}>
             <Play size={15} strokeWidth={1.6} aria-hidden="true" />
             {submitting ? '正在生成…' : '生成候选清单'}
           </button>
         </form>
-        <div className="mt-4 flex flex-wrap items-end justify-between gap-3 border-t border-line pt-4 min-[1680px]:border-l min-[1680px]:border-t-0 min-[1680px]:pl-6 min-[1680px]:pt-0">
-          <label className="flex min-w-[260px] flex-1 flex-col gap-1.5 text-xs font-medium text-secondary">
+        <div className="mt-3 flex flex-wrap items-end justify-between gap-2.5 border-t border-line pt-3 min-[1400px]:mt-2.5 min-[1400px]:border-l min-[1400px]:border-t-0 min-[1400px]:pl-5 min-[1400px]:pt-0">
+          <label className="flex min-w-[220px] flex-1 flex-col gap-1.5 text-xs font-medium text-secondary">
             历史快照
-            <select aria-label="历史快照" disabled={submitting || snapshotsQuery.isLoading} className="field-input" value={selectedSnapshotId === null ? '' : String(selectedSnapshotId)} onChange={(event) => selectSnapshot(event.target.value)}>
+            <select aria-label="历史快照" disabled={submitting || snapshotsQuery.isLoading} className="field-input !min-h-9" value={selectedSnapshotId === null ? '' : String(selectedSnapshotId)} onChange={(event) => selectSnapshot(event.target.value)}>
               <option value="">选择历史快照…</option>
               {snapshot && !snapshots.some((item) => item.id === snapshot.id) && (
                 <option value={snapshot.id}>{snapshot.trade_date} · {snapshot.strategy_id} · 当前快照 #{snapshot.id}</option>
@@ -1228,15 +1350,15 @@ export function TodayDashboardPage({
               {...(onOpenJournal ? { onOpenJournal } : {})}
             />
           )}
-          <div className={`grid items-start gap-4 transition-opacity duration-150 ${snapshotQuery.isPlaceholderData ? 'opacity-80' : 'opacity-100'} ${selectedCandidate ? 'xl:grid-cols-[minmax(0,1.35fr)_minmax(380px,0.85fr)] 2xl:grid-cols-[minmax(0,1fr)_min(34vw,46rem)]' : 'grid-cols-1'}`}>
+          <div className={`grid items-start gap-4 transition-opacity duration-150 ${snapshotQuery.isPlaceholderData ? 'opacity-80' : 'opacity-100'} ${selectedCandidate ? 'lg:grid-cols-[minmax(0,1.25fr)_minmax(340px,0.85fr)] xl:grid-cols-[minmax(0,1.35fr)_minmax(380px,0.85fr)] 2xl:grid-cols-[minmax(0,1fr)_min(34vw,46rem)]' : 'grid-cols-1'}`}>
             <section className="panel-surface min-w-0 overflow-hidden" aria-labelledby="candidate-title">
               <div className="panel-header">
                 <div>
                   <div className="flex flex-wrap items-center gap-2.5">
-                    <CheckCircle2 size={16} className="text-fall" aria-hidden="true" />
+                    <CheckCircle2 size={16} className="text-status-ok" aria-hidden="true" />
                     <h2 className="text-base font-semibold text-ink" id="candidate-title">候选清单</h2>
-                    <span className="font-mono text-xs font-semibold tabular-nums text-tide-ink">{snapshot.trade_date}</span>
-                    {snapshot.is_manual_override && <span className="border-l-2 border-warning pl-2 text-xs font-semibold text-warning">人工覆写视角</span>}
+                    <span className="text-xs font-semibold tabular-nums text-tide-ink">{snapshot.trade_date}</span>
+                    {snapshot.is_manual_override && <span className="border-l-2 border-warning pl-2 text-xs font-semibold text-warning-ink">人工覆写视角</span>}
                   </div>
                   <p className="mt-0.5 text-xs tabular-nums text-muted">
                     {snapshot.strategy_id} · {regimeLabel(snapshot.effective_regime)} · {formatNullableNumber(snapshot.candidates.length, 0)} 只候选 · 快照 #{snapshot.id}
@@ -1308,8 +1430,11 @@ export function TodayDashboardPage({
             {selectedCandidate && (
               <ContributionDock
                 candidate={selectedCandidate}
+                snapshot={snapshot}
                 onClose={closeCandidate}
                 onUpdateCandidate={updateCandidate}
+                {...(onOpenStock ? { onOpenStock } : {})}
+                {...(onCreateJournalDraft ? { onCreateJournalDraft } : {})}
               />
             )}
           </div>

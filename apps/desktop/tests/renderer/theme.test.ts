@@ -34,4 +34,32 @@ describe('themeStore', () => {
     expect(themeStore.getSnapshot().preference).toBe('system');
     expect(window.localStorage.getItem('tideseeker.theme')).toBe('system');
   });
+
+  it('adds and clears the theme-switching guard class when transitioning between themes', () => {
+    const rafCallbacks: FrameRequestCallback[] = [];
+    const origRaf = window.requestAnimationFrame;
+    const origCancelRaf = window.cancelAnimationFrame;
+    window.requestAnimationFrame = vi.fn((cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+    window.cancelAnimationFrame = vi.fn();
+    try {
+      document.documentElement.classList.remove('theme-switching');
+      themeStore.setPreference('light');
+      rafCallbacks.splice(0).forEach((cb) => cb(0));
+      expect(document.documentElement.classList.contains('theme-switching')).toBe(false);
+
+      themeStore.setPreference('dark');
+      expect(document.documentElement.dataset.theme).toBe('dark');
+      expect(document.documentElement.classList.contains('theme-switching')).toBe(true);
+
+      rafCallbacks.splice(0).forEach((cb) => cb(16));
+      expect(document.documentElement.classList.contains('theme-switching')).toBe(false);
+    } finally {
+      window.requestAnimationFrame = origRaf;
+      window.cancelAnimationFrame = origCancelRaf;
+      document.documentElement.classList.remove('theme-switching');
+    }
+  });
 });

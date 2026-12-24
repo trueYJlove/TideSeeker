@@ -3,6 +3,14 @@ export function formatNullableNumber(value: number | null | undefined, digits = 
   return new Intl.NumberFormat('zh-CN', { maximumFractionDigits: digits }).format(Object.is(value, -0) ? 0 : value);
 }
 
+export function formatFixedNumber(value: number | null | undefined, digits = 2): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
+  return new Intl.NumberFormat('zh-CN', {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).format(Object.is(value, -0) ? 0 : value);
+}
+
 export function formatPercent(value: number | null | undefined, digits = 2): string {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
   const percent = value * 100;
@@ -10,9 +18,21 @@ export function formatPercent(value: number | null | undefined, digits = 2): str
   return percent > 0 ? `+${formatted}` : formatted;
 }
 
+export function formatFixedPercent(value: number | null | undefined, digits = 2): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
+  const percent = value * 100;
+  const formatted = `${formatFixedNumber(percent, digits)}%`;
+  return percent > 0 ? `+${formatted}` : formatted;
+}
+
 export function formatRatePercent(value: number | null | undefined, digits = 2): string {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
   return `${formatNullableNumber(value * 100, digits)}%`;
+}
+
+export function formatFixedRatePercent(value: number | null | undefined, digits = 2): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
+  return `${formatFixedNumber(value * 100, digits)}%`;
 }
 
 export function formatDateRange(

@@ -110,7 +110,7 @@ export function SyncRepairPanel({ disabled, failed, onSubmit, canSkipPublish = f
           }} />
       </label>
       {importing && <p role="status" className="text-muted">正在读取更正文件…</p>}
-      {error && <p role="alert" className="text-rise">{error}</p>}
+      {error && <p role="alert" className="text-status-danger">{error}</p>}
       {corrections.length > 0 && <>
         <div className="flex items-center justify-between gap-2">
           <p className="min-w-0 break-all text-muted">{fileName} · {corrections.length} 条更正</p>

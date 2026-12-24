@@ -40,7 +40,7 @@ function JobRow({ job }: { job: ManagedJob }) {
           <p className="mt-0.5 truncate text-xs text-muted">{job.message ?? job.stage ?? '正在读取作业状态…'}</p>
         </div>
         <div className="flex items-center gap-3">
-          <span className="min-w-12 text-right font-mono text-sm tabular-nums text-muted">
+          <span className="min-w-12 text-right text-sm tabular-nums text-muted">
             {percent === null ? '—' : `${Math.round(percent)}%`}
           </span>
           <button

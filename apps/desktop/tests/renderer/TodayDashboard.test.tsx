@@ -391,4 +391,77 @@ describe('TodayDashboard', () => {
     expect(screen.getByText(/当前市场状态策略切换为空仓/)).toBeTruthy();
     expect(api.getScreeningSnapshot).not.toHaveBeenCalled();
   });
+
+  it('supports arrow-key fast review in the non-modal attribution dock without trapping Tab', async () => {
+    const secondCandidate: components['schemas']['ScreeningSnapshotCandidate'] = {
+      ...candidate, ts_code: '600002.SH', rank_no: 2, total_score: 70.1, name: '合成样本乙',
+    };
+    const api = defaultApi();
+    api.getScreeningSnapshot.mockResolvedValue({
+      data: { ...snapshot, candidates: [candidate, secondCandidate] },
+    });
+    Object.defineProperty(window, 'tideseeker', {
+      configurable: true,
+      value: { api, engine: { getLifecycleState: vi.fn(), restart: vi.fn(), onLifecycleChange: vi.fn(() => () => {}) } },
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0, staleTime: 0 } } });
+    render(
+      <QueryClientProvider client={client}>
+        <TodayDashboardPage selectedSnapshotId={42} />
+      </QueryClientProvider>,
+    );
+
+    const row1 = await screen.findByRole('row', { name: /合成样本甲/ });
+    const row2 = screen.getByRole('row', { name: /合成样本乙/ });
+    fireEvent.click(row1);
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('合成样本甲');
+    expect(dialog.getAttribute('aria-modal')).toBe('false');
+
+    // Non-modal dock must not trap Tab inside itself.
+    const tabEvent = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    dialog.dispatchEvent(tabEvent);
+    expect(tabEvent.defaultPrevented).toBe(false);
+
+    // ArrowDown updates the open dock to the next candidate and returns focus there on Escape.
+    fireEvent.keyDown(window, { key: 'ArrowDown' });
+    await waitFor(() => expect(dialog.textContent).toContain('合成样本乙'));
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(document.activeElement).toBe(row2);
+  });
+
+  it('starts regime and sentiment observation grids collapsed and expands on toggle', async () => {
+    const api = defaultApi();
+    api.getLatestRegime.mockResolvedValue({
+      data: {
+        regime: {
+          trade_date: '2025-06-30', raw_regime: 'BULL_LARGE', confirmed_regime: 'BULL_LARGE',
+          is_circuit_breaker: false, days_in_regime: 6, cooldown_remaining: 0, confidence_score: null,
+          breadth_ma20: 0.62, comp_idx_dev: 0.03, comp_ma20_slope: 0.01,
+          style_spread_20d: 0.02, mkt_amt_ratio: 1.2, panic_drop_ratio: 0.01,
+        },
+        short_term_sentiment: {
+          trade_date: '2025-06-30', short_term_state: 'ST_BULL_ACTIVE', is_panic_veto: false,
+          is_osc_sentiment_active: true, is_bear_pulse_active: false, limit_up_count: 55,
+          limit_down_count: 3, limit_up_ratio: 0.012, limit_down_ratio: 0.001,
+          limit_up_down_ratio: 18.3, prev_limit_up_premium: 0.021, prev_limit_up_win_rate: 0.68,
+          up_stock_ratio: 0.67, breadth_ma5: 0.61, mkt_amt_ratio: 1.2, panic_drop_ratio: 0.01,
+          suggested_max_positions: 3, suggested_single_weight: 0.3, suggested_total_exposure: 0.85,
+        },
+      } as never,
+    });
+    renderDashboard(api);
+    const regimeToggle = await screen.findByRole('button', { name: '观测指标 (6)' });
+    expect(regimeToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByText('个股站上 20 日均线')).toBeNull();
+    fireEvent.click(regimeToggle);
+    expect(screen.getByText('个股站上 20 日均线')).toBeTruthy();
+
+    const sentimentToggle = screen.getByRole('button', { name: '情绪明细 (5)' });
+    expect(sentimentToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByText('全市场红盘率')).toBeNull();
+    fireEvent.click(sentimentToggle);
+    expect(screen.getByText('全市场红盘率')).toBeTruthy();
+  });
 });

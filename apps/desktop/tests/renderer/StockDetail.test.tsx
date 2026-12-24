@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { EChartsOption } from 'echarts';
 import type { components } from '../../src/shared/api-types';
@@ -206,6 +206,11 @@ describe('StockDetail', () => {
     const api = defaultApi({ bars: [bar({ trade_date: '<img src=x>', confirmed_regime: '<script>bad</script>', is_suspended: true, open: null, high: null, low: null, close: null, volume: null }), bar()] });
     renderPage(api);
     expect(await screen.findByText('样本科技')).toBeTruthy();
+    const chartSection = screen.getByRole('region', { name: '量价与市场状态' });
+    for (const label of ['大盘趋势', '小盘趋势', '大盘震荡', '小盘震荡', '风险防御']) {
+      expect(within(chartSection).getByText(label)).toBeTruthy();
+    }
+    expect(within(chartSection).queryByText('五态背景')).toBeNull();
     await waitFor(() => expect(stockOption()).toBeTruthy());
     expect(api.getStockBars).toHaveBeenCalledWith('600001.SH', { adjust: 'qfq', limit: 120 });
     let option = stockOption();
@@ -253,6 +258,13 @@ describe('StockDetail', () => {
     const lightPalette = getChartPalette('light');
     expect(series?.data?.[0]?.itemStyle.color).toBe(lightPalette.rise);
     expect(series?.data?.[1]?.itemStyle.color).toBe(lightPalette.fall);
+    const klineSeries = (stockOption() as { series: Array<{ type: string; itemStyle?: { color: string; color0: string; borderColor: string; borderColor0: string } }> }).series.find((item) => item.type === 'candlestick');
+    expect(klineSeries?.itemStyle).toMatchObject({
+      color: 'transparent',
+      borderColor: lightPalette.rise,
+      color0: lightPalette.fall,
+      borderColor0: lightPalette.fall,
+    });
     const tooltip = (option as { tooltip: { formatter: (input: unknown) => string } }).tooltip;
     const tooltipText = tooltip.formatter([{ dataIndex: 0 }]);
     expect(tooltipText).toContain('momentum&lt;svg&gt;');

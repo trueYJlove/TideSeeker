@@ -141,15 +141,15 @@ export function FocusedRegimeEditor({
                     ) : (
                       <span
                         className={
-                          'shrink-0 font-mono text-xs font-semibold tabular-nums ' +
-                          (summary.balanced ? 'text-fall' : 'text-warning')
+                          'shrink-0 text-xs font-semibold tabular-nums ' +
+                          (summary.balanced ? 'text-status-ok' : 'text-warning-ink')
                         }
                       >
                         {weightPct}%
                       </span>
                     )
                   ) : (
-                    <span className="shrink-0 text-xs font-medium text-rise">
+                    <span className="shrink-0 text-xs font-medium text-status-danger">
                       未映射
                     </span>
                   )}
@@ -177,14 +177,14 @@ export function FocusedRegimeEditor({
 
                 <button
                   type="button"
+                  title={regime.key}
                   onClick={() => onSelectRegime(regime.key)}
-                  className="mt-1.5 flex w-full items-center justify-between text-xs text-muted hover:text-ink"
+                  className="mt-1.5 flex w-full items-center justify-between gap-2 whitespace-nowrap text-xs text-muted hover:text-ink"
                 >
-                  <span className="font-mono">{regime.key}</span>
                   <span className="tabular-nums">
                     {subStrategy
                       ? summary.isCashOnly
-                        ? 'Top 0'
+                        ? 'Top 0 · 空仓'
                         : `Top ${subStrategy.top_k} · ${summary.factorCount} 因子`
                       : '待配置'}
                   </span>
@@ -303,7 +303,7 @@ export function FocusedRegimeEditor({
               目标波动率
               <input
                 aria-label="目标波动率"
-                className="field-input !min-h-8 font-mono text-xs"
+                className="field-input !min-h-8 text-xs tabular-nums"
                 type="number"
                 min="0.06"
                 max="1"
@@ -323,7 +323,7 @@ export function FocusedRegimeEditor({
               最低仓位
               <input
                 aria-label="最低仓位"
-                className="field-input !min-h-8 font-mono text-xs"
+                className="field-input !min-h-8 text-xs tabular-nums"
                 type="number"
                 min="0"
                 max="1"
@@ -343,7 +343,7 @@ export function FocusedRegimeEditor({
               防御上限
               <input
                 aria-label="防御上限"
-                className="field-input !min-h-8 font-mono text-xs"
+                className="field-input !min-h-8 text-xs tabular-nums"
                 type="number"
                 min="0.01"
                 max="1"
@@ -363,7 +363,7 @@ export function FocusedRegimeEditor({
               调仓死区
               <input
                 aria-label="调仓死区"
-                className="field-input !min-h-8 font-mono text-xs"
+                className="field-input !min-h-8 text-xs tabular-nums"
                 type="number"
                 min="0"
                 max="0.5"
@@ -383,7 +383,7 @@ export function FocusedRegimeEditor({
               最少持仓槽
               <input
                 aria-label="最少持仓槽"
-                className="field-input !min-h-8 font-mono text-xs"
+                className="field-input !min-h-8 text-xs tabular-nums"
                 type="number"
                 min="0"
                 step="1"
@@ -402,7 +402,7 @@ export function FocusedRegimeEditor({
               再入场冷却日
               <input
                 aria-label="再入场冷却日"
-                className="field-input !min-h-8 font-mono text-xs"
+                className="field-input !min-h-8 text-xs tabular-nums"
                 type="number"
                 min="0"
                 max="60"
@@ -439,7 +439,7 @@ export function FocusedRegimeEditor({
                 独立于 A 股日线与宏观状态机；可在「YAML 配置」中克隆自定义标的与参数。
               </p>
             </div>
-            <span className="rounded bg-surface px-2 py-0.5 font-mono text-[11px] font-medium text-secondary">
+            <span className="rounded bg-surface px-2 py-0.5 text-xs font-medium tabular-nums text-secondary">
               单只上限 {Math.round((config.etf_allocation.max_weight ?? 0.5) * 100)}%
             </span>
           </div>
@@ -452,19 +452,19 @@ export function FocusedRegimeEditor({
             </div>
             <div className="rounded-lg border border-line bg-surface/40 px-3 py-2">
               <div className="text-muted">波动率窗口</div>
-              <div className="mt-1 font-mono font-semibold text-ink">
+              <div className="mt-1 font-semibold tabular-nums text-ink">
                 {config.etf_allocation.vol_window_days ?? 60} 个交易日
               </div>
             </div>
             <div className="rounded-lg border border-line bg-surface/40 px-3 py-2">
               <div className="text-muted">单只权重上限</div>
-              <div className="mt-1 font-mono font-semibold text-ink">
+              <div className="mt-1 font-semibold tabular-nums text-ink">
                 {Math.round((config.etf_allocation.max_weight ?? 0.5) * 100)}%
               </div>
             </div>
             <div className="rounded-lg border border-line bg-surface/40 px-3 py-2">
               <div className="text-muted">偏离再平衡死区</div>
-              <div className="mt-1 font-mono font-semibold text-ink">
+              <div className="mt-1 font-semibold tabular-nums text-ink">
                 {Math.round((config.etf_allocation.rebalance_deadband ?? 0.05) * 100)}%
               </div>
             </div>
@@ -498,7 +498,7 @@ export function FocusedRegimeEditor({
                 <span>目标入选数（top_k）</span>
                 <input
                   aria-label={'top_k ' + focusedSubKey}
-                  className="field-input !min-h-8 !w-20 !px-2 text-center font-mono text-xs"
+                  className="field-input !min-h-8 !w-20 !px-2 text-center text-xs tabular-nums"
                   type="number"
                   min="0"
                   step="1"
@@ -541,8 +541,8 @@ export function FocusedRegimeEditor({
                 <div className="flex items-center gap-2">
                   <span
                     className={
-                      'font-mono text-xs font-semibold tabular-nums ' +
-                      (focusedSummary.balanced ? 'text-fall' : 'text-warning')
+                      'text-xs font-semibold tabular-nums ' +
+                      (focusedSummary.balanced ? 'text-status-ok' : 'text-warning-ink')
                     }
                     role="status"
                   >
@@ -591,7 +591,7 @@ export function FocusedRegimeEditor({
                   同行业上限
                   <input
                     aria-label={'同行业上限 ' + focusedSubKey}
-                    className="field-input !min-h-8 font-mono text-xs"
+                    className="field-input !min-h-8 text-xs tabular-nums"
                     type="number"
                     min="1"
                     step="1"
@@ -619,7 +619,7 @@ export function FocusedRegimeEditor({
                   单票上限
                   <input
                     aria-label={'单票上限 ' + focusedSubKey}
-                    className="field-input !min-h-8 font-mono text-xs"
+                    className="field-input !min-h-8 text-xs tabular-nums"
                     type="number"
                     min="0.01"
                     max="1"
@@ -639,7 +639,7 @@ export function FocusedRegimeEditor({
                   最长持仓日
                   <input
                     aria-label={'最长持仓日 ' + focusedSubKey}
-                    className="field-input !min-h-8 font-mono text-xs"
+                    className="field-input !min-h-8 text-xs tabular-nums"
                     type="number"
                     min="1"
                     max="252"
@@ -659,7 +659,7 @@ export function FocusedRegimeEditor({
                   硬止损
                   <input
                     aria-label={'硬止损 ' + focusedSubKey}
-                    className="field-input !min-h-8 font-mono text-xs"
+                    className="field-input !min-h-8 text-xs tabular-nums"
                     type="number"
                     min="0.01"
                     max="0.99"
@@ -679,7 +679,7 @@ export function FocusedRegimeEditor({
                   移动止盈触发
                   <input
                     aria-label={'移动止盈触发 ' + focusedSubKey}
-                    className="field-input !min-h-8 font-mono text-xs"
+                    className="field-input !min-h-8 text-xs tabular-nums"
                     type="number"
                     min="0.01"
                     max="4.99"
@@ -699,7 +699,7 @@ export function FocusedRegimeEditor({
                   移动止盈回撤
                   <input
                     aria-label={'移动止盈回撤 ' + focusedSubKey}
-                    className="field-input !min-h-8 font-mono text-xs"
+                    className="field-input !min-h-8 text-xs tabular-nums"
                     type="number"
                     min="0.01"
                     max="0.99"
@@ -769,17 +769,17 @@ export function FocusedRegimeEditor({
                             ))}
                           </select>
                           {factorMeta && (
-                            <p className="mt-1 truncate text-xs leading-4 text-muted 2xl:mt-0 2xl:whitespace-normal">
-                              {factorMeta.display_name} · {factorMeta.category} · 回看 {factorMeta.lookback_days} 日
-                              {factorMeta.requires_fundamental ? ' · 需要财报数据' : ''}
-                              {directionRequired && !directionValue ? ' · 请选择升序或降序' : ''}
+                            <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs leading-4 text-muted 2xl:mt-0">
+                              <span className="font-mono">{factorMeta.id}</span>
+                              {factorMeta.requires_fundamental && <span>· 需要财报数据</span>}
+                              {directionRequired && !directionValue && <span className="font-medium text-warning-ink">· 请选择升序或降序</span>}
                             </p>
                           )}
                         </div>
 
                         <input
                           aria-label={'权重 ' + focusedSubKey + ' ' + String(index + 1)}
-                          className="field-input !min-h-8 font-mono text-xs"
+                          className="field-input !min-h-8 text-xs tabular-nums"
                           type="number"
                           min="0"
                           max="1"
@@ -804,7 +804,7 @@ export function FocusedRegimeEditor({
                               style={{ width: `${String(ratioPct)}%` }}
                             />
                           </div>
-                          <span className="w-9 text-right font-mono text-xs tabular-nums text-muted">{ratioPct}%</span>
+                          <span className="w-9 text-right text-xs tabular-nums text-muted">{ratioPct}%</span>
                         </div>
 
                         <select
@@ -885,7 +885,7 @@ export function FocusedRegimeEditor({
         <div className="meta-row min-w-0">
           <span className="font-semibold text-ink">股票池过滤 ({filters.length})</span>
           {(missingStFilter || missingSuspensionFilter) && (
-            <span className="inline-flex items-center gap-1 font-semibold text-warning">
+            <span className="inline-flex items-center gap-1 font-semibold text-warning-ink">
               <ShieldAlert size={13} aria-hidden="true" />
               安全条件缺失
             </span>

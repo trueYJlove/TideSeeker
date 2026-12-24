@@ -5,7 +5,7 @@ export const NAV_PLOT_LAYER = 1;
 export const DRAWDOWN_PLOT_LAYER = 2;
 export const QUANTILE_PLOT_LAYER = 1;
 
-const ENTRY_DURATION = 1000;
+const ENTRY_DURATION = 220;
 // The supplied Chart.js prototype uses easeOutQuart on the first paint. Sample
 // that curve rather than tweening either the previous run's values or its axes.
 const ENTRY_FRAMES = Array.from({ length: 33 }, (_, index) => {

@@ -28,7 +28,7 @@ export function ReportWorkspace({ mode, children }: ReportWorkspaceProps) {
         </div>
       )}
       <section aria-label="回测诊断与可视化工作区" aria-busy={mode !== null} inert={readOnly}
-        className="min-w-0 space-y-5">
+        className="min-w-0 space-y-4">
         {children}
       </section>
     </div>

@@ -84,8 +84,8 @@ function SyncRunRow({
         <td className="px-3 py-3 text-muted [overflow-wrap:anywhere]" title={run.sync_scope}>
           {interval ? <><span className="whitespace-nowrap">{interval[1]}</span> 至 <span className="whitespace-nowrap">{interval[2]}</span></> : run.sync_scope}
         </td>
-        <td className="whitespace-nowrap px-3 py-3"><span className={`rounded-md px-2 py-0.5 text-xs font-medium ${run.status === 'SUCCEEDED' || run.status === 'DONE' ? 'bg-fall-soft text-fall' : run.status === 'FAILED' ? 'bg-rise-soft text-rise' : 'bg-warning-soft text-warning'}`}>{syncRunStatusLabel(run.status)}</span></td>
-        <td className="px-3 py-3 text-right tabular-nums">{formatNullableNumber(run.checkpoints.done, 0)}/{formatNullableNumber(run.checkpoints.total, 0)} 完成{run.checkpoints.failed > 0 && <span className={`ml-2 ${finished ? 'text-warning' : 'text-rise'}`}>{run.checkpoints.failed} {finished ? '已跳过' : '失败'}</span>}</td>
+        <td className="whitespace-nowrap px-3 py-3"><span className={`rounded-md px-2 py-0.5 text-xs font-medium ${run.status === 'SUCCEEDED' || run.status === 'DONE' ? 'bg-status-ok-soft text-status-ok' : run.status === 'FAILED' ? 'bg-status-danger-soft text-status-danger' : 'bg-warning-soft text-warning-ink'}`}>{syncRunStatusLabel(run.status)}</span></td>
+        <td className="px-3 py-3 text-right tabular-nums">{formatNullableNumber(run.checkpoints.done, 0)}/{formatNullableNumber(run.checkpoints.total, 0)} 完成{run.checkpoints.failed > 0 && <span className={`ml-2 ${finished ? 'text-warning-ink' : 'text-status-danger'}`}>{run.checkpoints.failed} {finished ? '已跳过' : '失败'}</span>}</td>
         <td className="whitespace-nowrap px-3 py-2 text-right">
           <div className="flex flex-wrap items-center justify-end gap-1">
             {resumable && (!run.publication_held || !canRepair) && (
@@ -97,14 +97,14 @@ function SyncRunRow({
               </button>
             )}
             {deletable ? (
-              <button type="button" className="icon-button !min-h-8 !min-w-8 hover:!text-rise"
+              <button type="button" className="icon-button !min-h-8 !min-w-8 hover:!text-status-danger"
                 title={deleteDisabled ? '请等待同步或刷新完成' : '删除同步记录'}
                 aria-label={`删除同步记录 ${run.provider} · ${formatSyncTime(run.created_at)}`}
                 disabled={deleteDisabled} onClick={onDelete}>
                 <Trash2 size={15} aria-hidden="true" />
               </button>
             ) : discardableReview ? (
-              <button type="button" className="icon-button !min-h-8 !min-w-8 text-warning hover:!text-rise"
+              <button type="button" className="icon-button !min-h-8 !min-w-8 text-warning-ink hover:!text-status-danger"
                 title={deleteDisabled ? '请等待同步或刷新完成' : '放弃未发布的待核验记录并删除（不影响已入库行情）'}
                 aria-label={`放弃并删除待核验记录 ${run.provider} · ${formatSyncTime(run.created_at)}`}
                 disabled={deleteDisabled} onClick={onDelete}>
@@ -120,9 +120,9 @@ function SyncRunRow({
             {run.publication_held && (
               <section aria-label="行情发布状态" className="mb-3 space-y-2 rounded-lg border border-warning/40 p-3 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="font-semibold text-warning">发布已暂停，当前行情不受影响</p>
+                  <p className="font-semibold text-warning-ink">发布已暂停，当前行情不受影响</p>
                   {discardableReview && (
-                    <button type="button" className="button-secondary button-sm text-rise"
+                    <button type="button" className="button-secondary button-sm text-status-danger"
                       disabled={deleteDisabled} onClick={onDelete}>
                       <Trash2 size={13} aria-hidden="true" />
                       放弃并删除记录

@@ -57,6 +57,38 @@ const SYNC_STATUS_LABELS: Record<string, string> = {
   CANCELLED: '已取消',
 };
 
+const FACTOR_LABELS: Record<string, string> = {
+  rps_20d: '20 日相对强度',
+  trend_r2_slope_60d: '趋势斜率',
+  dist_high_60d: '距 60 日高点',
+  ret_5d: '5 日收益',
+  bias_20d: '20 日乖离率',
+  price_pos_20d: '20 日价格位置',
+  vol_ratio_5_20: '量比',
+  turnover_20d: '20 日换手率',
+  up_vol_ratio_20d: '上涨成交占比',
+  implied_circ_mv_20d: '20 日隐含流通市值',
+  vol_20d: '20 日波动率',
+  downside_vol_20d: '下行波动率',
+  max_dd_60d: '60 日最大回撤',
+  ep_ttm: '盈利收益率',
+  roe_ttm: '净资产收益率',
+  profit_yoy: '净利润同比',
+  roe_ann: '年化 ROE',
+  ocf_to_bv: '经营现金流/净资产',
+  ocf_to_eps: '现金流含金量',
+  ret_3d: '3 日收益',
+  vol_ratio_3_20: '3/20 日量比',
+  limit_up_count_10d: '10 日涨停次数',
+  intraday_strength_5d: '5 日收盘承接强度',
+  turnover_std_10d: '10 日换手波动率',
+  amp_5d: '5 日平均振幅',
+  ov_minus_id_10d: '10 日隔夜减日内',
+  corr_pv_10d: '10 日价量相关性',
+  turnover_5d: '5 日换手率',
+  log_price: '对数股价',
+};
+
 const LOW_COVERAGE_PATTERN = /^Factor\s+(\S+)\s+has minimum coverage below 10%\.$/;
 const MARKET_GAPS_PATTERN = /^No daily bars for (\d+) trading session\(s\)\. First and last quoted dates: (\d{4}-\d{2}-\d{2}) \/ (\d{4}-\d{2}-\d{2})\.$/;
 const EMPTY_SIGNALS_PATTERN = /^(\d+)\s+active signal day\(s\) had no ranked candidates\.$/;
@@ -86,6 +118,10 @@ export function tradeReasonLabel(reason: string): string {
 
 export function syncRunStatusLabel(status: string): string {
   return SYNC_STATUS_LABELS[status.toUpperCase()] ?? status;
+}
+
+export function factorLabel(factorId: string): string {
+  return FACTOR_LABELS[factorId] ?? factorId;
 }
 
 export function formatDiagnosticWarningMessage(warning: { code: string; message: string }): string {

@@ -845,12 +845,12 @@ describe('BacktestLab delayed responses', () => {
       expect(report.hasAttribute('inert')).toBe(false);
       expect(report.contains(chart)).toBe(true);
       expect(chartMocks.chart.clear).not.toHaveBeenCalled();
-      expect(within(report).getByText('+23%')).toBeTruthy();
+      expect(within(report).getByText('+23.00%')).toBeTruthy();
       if (reduced || !changed) expect(animate).not.toHaveBeenCalled();
       else {
         expect(animate.mock.contexts).toEqual(canvases);
         const [frames, timing] = animate.mock.calls[0]!;
-        expect(timing.duration).toBe(1000);
+        expect(timing.duration).toBe(220);
         expect(frames[0]).toMatchObject({ transform: 'scaleY(0)', transformOrigin: '0 80px' });
         expect(frames[16]).toMatchObject({ offset: 0.5, transform: 'scaleY(0.9375)' });
         expect(frames[32]?.transform).toBe('scaleY(1)');
@@ -910,7 +910,7 @@ describe('BacktestLab delayed responses', () => {
     const api = defaultApi();
     renderPage(api, vi.fn());
     await screen.findByText('龙头科技');
-    await screen.findByText('0.08');
+    await screen.findByText('0.0800');
     const trades = deferred<Awaited<ReturnType<typeof api.listBacktestTrades>>>();
     const quantiles = deferred<Awaited<ReturnType<typeof api.getBacktestQuantiles>>>();
     api.listBacktestTrades.mockReturnValueOnce(trades.promise);

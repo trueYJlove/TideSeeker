@@ -2,7 +2,7 @@ import { FormDialog } from '../../components/FormDialog';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { archiveError } from '../../lib/archive-error';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, ChevronRight, Copy, Play, Plus, RefreshCw, Save, Search, ShieldAlert, ShieldCheck, X } from 'lucide-react';
+import { Check, ChevronRight, Copy, MoreHorizontal, Play, Plus, RefreshCw, Save, Search, ShieldAlert, ShieldCheck, X } from 'lucide-react';
 import type { ApiError } from '../../../shared/ipc-contract';
 import { ErrorBanner } from '../../components/ErrorBanner';
 import { requireApiData, requireDeletion } from '../../lib/api-client';
@@ -28,7 +28,7 @@ import {
 function ValidationIssues({ issues, invalid = false }: { issues: ValidationIssue[]; invalid?: boolean }) {
   if (!invalid && issues.length === 0) return null;
   return (
-    <section className="rounded-xl border border-rise/30 bg-rise-soft px-4 py-3 text-xs text-ink" role="alert" aria-live="assertive">
+    <section className="rounded-xl border border-status-danger/30 bg-status-danger-soft px-4 py-3 text-xs text-ink" role="alert" aria-live="assertive">
       <h3 className="font-semibold">配置未通过校验</h3>
       {issues.length === 0 ? (
         <p className="mt-1">引擎未返回具体字段错误，请检查配置后重试。</p>
@@ -36,7 +36,7 @@ function ValidationIssues({ issues, invalid = false }: { issues: ValidationIssue
         <ul className="mt-2 space-y-1.5">
           {issues.map((issue, index) => (
             <li className="break-words" key={validationPath(issue) + issue.code + String(index)}>
-              <code className="rounded bg-rise-soft px-1 py-0.5">{validationPath(issue)}</code>
+              <code className="rounded bg-status-danger-soft px-1 py-0.5">{validationPath(issue)}</code>
               <span className="ml-2 font-semibold">{issue.code}</span>
               <span className="ml-2">{issue.message}</span>
             </li>
@@ -70,7 +70,7 @@ function StrategyListItem({
     >
       <span className="flex min-w-0 items-center gap-1.5">
         <span
-          className={'h-1.5 w-1.5 shrink-0 rounded-full ' + (strategy.is_active ? 'bg-fall' : 'bg-warning')}
+          className={'h-1.5 w-1.5 shrink-0 rounded-full ' + (strategy.is_active ? 'bg-status-ok' : 'bg-warning')}
           aria-hidden="true"
         />
         <span className="min-w-0 flex-1 truncate text-xs font-semibold text-ink">{strategy.id}</span>
@@ -84,7 +84,7 @@ function StrategyListItem({
           {strategy.is_builtin ? '内置只读' : '自定义'}
         </span>
         <span>·</span>
-        <span className={strategy.is_active ? 'text-fall' : 'text-warning'}>
+        <span className={strategy.is_active ? 'text-status-ok' : 'text-warning-ink'}>
           {strategy.is_active ? '已启用' : '已停用'}
         </span>
       </span>
@@ -105,6 +105,8 @@ export function StrategyStudioPage({
   const queryClient = useQueryClient();
   const loadedDetailKeyRef = useRef<string | null>(null);
   const loadedStrategyIdRef = useRef<string | null>(null);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
@@ -206,6 +208,31 @@ export function StrategyStudioPage({
     window.addEventListener('beforeunload', warnBeforeClose);
     return () => window.removeEventListener('beforeunload', warnBeforeClose);
   }, [hasDraft]);
+
+  useEffect(() => {
+    setMoreMenuOpen(false);
+  }, [selectedId]);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(event.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        setMoreMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [moreMenuOpen]);
 
   useEffect(() => {
     if (!currentDetail) return;
@@ -498,7 +525,7 @@ export function StrategyStudioPage({
       </header>
 
       {statusMessage && (
-        <p className="rounded-xl border border-fall/30 bg-fall-soft px-4 py-2.5 text-xs font-medium text-ink" role="status">
+        <p className="rounded-xl border border-status-ok/30 bg-status-ok-soft px-4 py-2.5 text-xs font-medium text-ink" role="status">
           <Check size={14} className="mr-2 inline" aria-hidden="true" />
           {statusMessage}
         </p>
@@ -513,9 +540,9 @@ export function StrategyStudioPage({
 
       {listError && <ErrorBanner error={listError} />}
 
-      <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[clamp(232px,15vw,20rem)_minmax(0,1fr)]">
+      <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[clamp(220px,18vw,20rem)_minmax(0,1fr)]">
         <aside
-          className="panel-surface min-w-0 overflow-hidden xl:sticky xl:top-4"
+          className="panel-surface min-w-0 overflow-hidden lg:sticky lg:top-4"
           aria-labelledby="strategy-list-title"
         >
           <div className="p-3.5">
@@ -551,7 +578,7 @@ export function StrategyStudioPage({
                         <div className="flex flex-wrap items-center gap-2">
                           <button className="button-secondary button-sm" type="button" aria-label={`恢复策略 ${item.id}`}
                             onClick={() => void changeStrategy(item, 'restore')} disabled={!ready || Boolean(busy) || hasDraft}>恢复</button>
-                          <button className="button-secondary button-sm !text-rise" type="button" aria-label={`永久删除策略 ${item.id}`}
+                          <button className="button-secondary button-sm !text-status-danger" type="button" aria-label={`永久删除策略 ${item.id}`}
                             onClick={() => confirmStrategy(item, 'purge')} disabled={!ready || Boolean(busy) || hasDraft || archive.isFetching}>永久删除</button>
                         </div>
                       )}
@@ -643,13 +670,13 @@ export function StrategyStudioPage({
                         {isBuiltin ? '内置只读' : '自定义'}
                       </span>
                       <span className="h-3 w-px bg-line" aria-hidden="true" />
-                      <span className={'font-medium ' + (metadata.is_active ? 'text-fall' : 'text-warning')}>
+                      <span className={'font-medium ' + (metadata.is_active ? 'text-status-ok' : 'text-warning-ink')}>
                         {metadata.is_active ? '已启用' : '已停用'}
                       </span>
                       {hasDraft && (
                         <>
                           <span className="h-3 w-px bg-line" aria-hidden="true" />
-                          <span className="font-medium text-warning">未保存草稿</span>
+                          <span className="font-medium text-warning-ink">未保存草稿</span>
                         </>
                       )}
                       <span className="hidden font-mono xl:inline">
@@ -668,37 +695,25 @@ export function StrategyStudioPage({
                       <RefreshCw size={13} aria-hidden="true" />
                       校验配置
                     </button>
-                    <button
-                      className="button-secondary button-sm"
-                      type="button"
-                      onClick={() => openCreateDialog(true)}
-                      disabled={!ready || Boolean(busy)}
-                    >
-                      <Copy size={13} aria-hidden="true" />
-                      复制为自定义策略
-                    </button>
-                    <button
-                      className="button-primary button-sm"
-                      type="button"
-                      onClick={() => void saveStrategy()}
-                      disabled={!ready || isBuiltin || Boolean(metadata.archived_at) || !hasDraft || Boolean(busy)}
-                    >
-                      <Save size={13} aria-hidden="true" />
-                      保存变更
-                    </button>
-                    <button
-                      className="button-secondary button-sm"
-                      type="button"
-                      onClick={() => void toggleStrategy()}
-                      disabled={!ready || isBuiltin || Boolean(metadata.archived_at) || hasDraft || Boolean(busy)}
-                    >
-                      {metadata.is_active ? '停用策略' : '启用策略'}
-                    </button>
-                    {!isBuiltin && (
-                      <button className="button-secondary button-sm" type="button"
-                        onClick={() => confirmStrategy(metadata, 'archive')}
-                        disabled={!ready || hasDraft || Boolean(busy) || Boolean(metadata.archived_at)}>
-                        归档策略
+                    {isBuiltin ? (
+                      <button
+                        className="button-primary button-sm"
+                        type="button"
+                        onClick={() => openCreateDialog(true)}
+                        disabled={!ready || Boolean(busy)}
+                      >
+                        <Copy size={13} aria-hidden="true" />
+                        复制为自定义策略
+                      </button>
+                    ) : (
+                      <button
+                        className="button-primary button-sm"
+                        type="button"
+                        onClick={() => void saveStrategy()}
+                        disabled={!ready || Boolean(metadata.archived_at) || !hasDraft || Boolean(busy)}
+                      >
+                        <Save size={13} aria-hidden="true" />
+                        保存变更
                       </button>
                     )}
                     <button
@@ -710,6 +725,58 @@ export function StrategyStudioPage({
                       <Play size={13} aria-hidden="true" />
                       去回测实验室验证
                     </button>
+                    {!isBuiltin && (
+                      <div className="relative" ref={moreMenuRef}>
+                        <button
+                          className="icon-button !min-h-[30px] !min-w-[30px] border border-control-border"
+                          type="button"
+                          aria-label="更多操作"
+                          aria-expanded={moreMenuOpen}
+                          aria-haspopup="menu"
+                          onClick={() => setMoreMenuOpen((open) => !open)}
+                        >
+                          <MoreHorizontal size={15} aria-hidden="true" />
+                        </button>
+                        {moreMenuOpen && (
+                          <div className="absolute right-0 top-full z-30 mt-1.5 w-44 rounded-xl border border-line bg-panel p-1 shadow-panel">
+                            <button
+                              className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-ink transition-colors hover:bg-surface disabled:cursor-not-allowed disabled:opacity-45"
+                              type="button"
+                              onClick={() => {
+                                setMoreMenuOpen(false);
+                                openCreateDialog(true);
+                              }}
+                              disabled={!ready || Boolean(busy)}
+                            >
+                              <Copy size={13} className="text-muted" aria-hidden="true" />
+                              复制为自定义策略
+                            </button>
+                            <button
+                              className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-ink transition-colors hover:bg-surface disabled:cursor-not-allowed disabled:opacity-45"
+                              type="button"
+                              onClick={() => {
+                                setMoreMenuOpen(false);
+                                void toggleStrategy();
+                              }}
+                              disabled={!ready || Boolean(metadata.archived_at) || hasDraft || Boolean(busy)}
+                            >
+                              {metadata.is_active ? '停用策略' : '启用策略'}
+                            </button>
+                            <button
+                              className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-status-danger transition-colors hover:bg-status-danger-soft disabled:cursor-not-allowed disabled:opacity-45"
+                              type="button"
+                              onClick={() => {
+                                setMoreMenuOpen(false);
+                                confirmStrategy(metadata, 'archive');
+                              }}
+                              disabled={!ready || hasDraft || Boolean(busy) || Boolean(metadata.archived_at)}
+                            >
+                              归档策略
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -755,12 +822,12 @@ export function StrategyStudioPage({
                       </p>
                     )}
                     {!isBuiltin && !metadata.is_active && (
-                      <p className="font-medium text-warning" role="note">
+                      <p className="font-medium text-warning-ink" role="note">
                         该策略已停用，不能发起新的回测；启用后可继续验证。
                       </p>
                     )}
                     {hasDraft && (
-                      <p className="font-medium text-warning" role="status">
+                      <p className="font-medium text-warning-ink" role="status">
                         有未保存草稿。离开本页或关闭窗口时会先提醒。
                       </p>
                     )}

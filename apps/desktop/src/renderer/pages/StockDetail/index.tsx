@@ -4,12 +4,13 @@ import { Activity, ArrowLeft, BarChart3, CalendarDays, FileClock, Plus, Search, 
 import type { EChartsOption } from 'echarts';
 import type { components } from '../../../shared/api-types';
 import type { ApiError } from '../../../shared/ipc-contract';
-import { changeTone, formatNullableNumber, formatPercent } from '../../../shared/formatters';
+import { changeTone, formatFixedNumber, formatFixedPercent, formatNullableNumber } from '../../../shared/formatters';
 import { boardLabel, regimeLabel } from '../../../shared/labels';
 import { StockPicker } from '../../components/StockPicker';
 import { STOCK_CODE, stockQuery } from '../../lib/stock-search';
 import { ErrorBanner } from '../../components/ErrorBanner';
 import { FactorContributionChart } from '../../components/FactorContributionChart';
+import { RegimeLegend } from '../../components/RegimeLegend';
 import { ApiRequestError, requireApiData } from '../../lib/api-client';
 import { useECharts } from '../../lib/useECharts';
 import { buildRegimeSegments, escapeHtml, getChartPalette } from '../../lib/chart-theme';
@@ -79,7 +80,7 @@ function useStockChart(bars: StockBar[], adjust: AdjustMode, attribution: StockA
       const lines = [
         `<strong>${escapeHtml(bar.trade_date)}</strong> · ${escapeHtml(regimeLabel(bar.confirmed_regime))}`,
         `开 ${formatNullableNumber(bar.open, 2)} / 高 ${formatNullableNumber(bar.high, 2)} / 低 ${formatNullableNumber(bar.low, 2)} / 收 ${formatNullableNumber(bar.close, 2)}`,
-        `涨跌幅 ${formatPercent(bar.pct_chg === null ? null : bar.pct_chg / 100)} · 成交量 ${formatNullableNumber(bar.volume, 0)}`,
+        `涨跌幅 ${formatFixedPercent(bar.pct_chg === null ? null : bar.pct_chg / 100)} · 成交量 ${formatNullableNumber(bar.volume, 0)}`,
         `状态：${status}`,
       ];
       return lines.join('<br/>');
@@ -112,7 +113,13 @@ function useStockChart(bars: StockBar[], adjust: AdjustMode, attribution: StockA
             const values = [bar.open, bar.close, bar.low, bar.high].map(finite);
             return values.every((value) => value !== null) ? values : null;
           }) as never,
-          itemStyle: { color: palette.rise, color0: palette.fall, borderColor: palette.rise, borderColor0: palette.fall },
+          itemStyle: {
+            color: 'transparent',
+            color0: palette.fall,
+            borderColor: palette.rise,
+            borderColor0: palette.fall,
+            borderWidth: 1.4,
+          },
           markArea: { silent: true, data: [...regimeAreas, ...suspendedAreas] as never },
           ...(markLineData.length > 0 ? { markLine: { symbol: 'none', silent: true, data: markLineData as never } } : {}),
         },
@@ -178,6 +185,10 @@ export function StockDetailPage({ context, onContextChange, onReturn, onCreateJo
     retry: false,
   });
   const bars = useMemo(() => [...(barsQuery.data?.items ?? [])].sort((left, right) => left.trade_date.localeCompare(right.trade_date)), [barsQuery.data?.items]);
+  const presentRegimes = useMemo(
+    () => new Set(bars.map((bar) => bar.confirmed_regime).filter((regime): regime is string => Boolean(regime))),
+    [bars],
+  );
   const attribution = attributionQuery.data;
   const latest = attribution?.latest_bar ?? bars.at(-1) ?? null;
   const profile = attribution?.profile;
@@ -273,24 +284,23 @@ export function StockDetailPage({ context, onContextChange, onReturn, onCreateJo
           <section className="panel-surface mb-5 p-5" aria-labelledby="stock-header-title">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
-                <p className="text-xs font-medium text-muted">{profile?.exchange ?? 'A 股'} · {boardLabel(profile?.board)}</p>
-                <h2 className="mt-1 text-lg font-semibold text-ink" id="stock-header-title">{profile?.name ?? '本地档案暂无名称'} <span className="ml-2 font-mono text-sm font-normal text-muted">{selectedCode}</span></h2>
+                <h2 className="text-lg font-semibold text-ink" id="stock-header-title">{profile?.name ?? '本地档案暂无名称'} <span className="ml-2 font-mono text-sm font-normal text-muted">{selectedCode}</span></h2>
                 <p className="mt-1 text-xs text-muted">
-                  {profile?.industry_l1 ?? '行业未知'}
+                  {profile?.exchange ?? 'A 股'} · {boardLabel(profile?.board)} · {profile?.industry_l1 ?? '行业未知'}
                   {profile?.list_date ? ` · 上市 ${profile.list_date}` : ''}
-                  {latest?.is_st ? <span className="ml-2 font-semibold text-warning">· 最新 ST</span> : null}
+                  {latest?.is_st ? <span className="ml-2 font-semibold text-warning-ink">· 最新 ST</span> : null}
                   {latest?.is_suspended ? <span className="ml-2 font-semibold text-secondary">· 最新停牌</span> : null}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-6 border-t border-line pt-3 sm:border-t-0 sm:pt-0">
                 <div className="text-left sm:text-right">
                   <div className="text-xs text-muted">最新收盘</div>
-                  <div className="mt-1 text-lg font-semibold tabular-nums text-ink">{latest?.close === null || latest?.close === undefined ? '—' : `¥${formatNullableNumber(latest.close, 2)}`}</div>
+                  <div className="mt-1 text-lg font-semibold tabular-nums text-ink">{latest?.close === null || latest?.close === undefined ? '—' : `¥${formatFixedNumber(latest.close, 2)}`}</div>
                 </div>
                 <span className="hidden h-8 w-px bg-line sm:block" aria-hidden="true" />
                 <div className="text-left sm:text-right">
                   <div className="text-xs text-muted">日涨跌幅</div>
-                  <div className={`mt-1 text-lg font-semibold tabular-nums ${changeTone(latest?.pct_chg ?? null)}`}>{latest?.pct_chg === null || latest?.pct_chg === undefined ? '—' : `${latest.pct_chg > 0 ? '+' : ''}${formatNullableNumber(latest.pct_chg, 2)}%`}</div>
+                  <div className={`mt-1 text-lg font-semibold tabular-nums ${changeTone(latest?.pct_chg ?? null)}`}>{latest?.pct_chg === null || latest?.pct_chg === undefined ? '—' : `${latest.pct_chg > 0 ? '+' : ''}${formatFixedNumber(latest.pct_chg, 2)}%`}</div>
                 </div>
               </div>
             </div>
@@ -304,7 +314,7 @@ export function StockDetailPage({ context, onContextChange, onReturn, onCreateJo
                 <div className="segmented" aria-label="行情区间">{PERIODS.map((value) => <button className={`segmented-btn ${period === value ? 'segmented-btn-active' : ''}`} type="button" aria-pressed={period === value} key={value} onClick={() => setPeriod(value)}>{value} 日</button>)}</div>
               </div>
             </div>
-            <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line pt-2.5 text-xs text-muted"><span className="flex items-center gap-1.5 text-secondary"><i className="regime-swatch border-rise/70 bg-rise/25" aria-hidden="true" />上涨</span><span className="flex items-center gap-1.5 text-secondary"><i className="regime-swatch border-fall/70 bg-fall/25" aria-hidden="true" />下跌</span><span className="flex items-center gap-1.5"><i className="regime-swatch border-muted/50 bg-muted/20" aria-hidden="true" />停牌日</span><span className="flex items-center gap-1.5"><i className="regime-swatch border-regime-osc-large/60 bg-regime-osc-large/25" aria-hidden="true" />五态背景</span></div>
+            <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line pt-2.5 text-xs text-muted"><span className="flex items-center gap-1.5 text-secondary"><i className="regime-swatch border-rise bg-transparent" aria-hidden="true" />上涨</span><span className="flex items-center gap-1.5 text-secondary"><i className="regime-swatch border-fall/70 bg-fall/25" aria-hidden="true" />下跌</span><span className="flex items-center gap-1.5"><i className="regime-swatch border-muted/50 bg-muted/20" aria-hidden="true" />停牌日</span><span className="hidden h-3.5 w-px bg-line sm:inline-block" aria-hidden="true" /><RegimeLegend presentRegimes={presentRegimes} /></div>
             {barsQuery.isLoading && ready && <div className="mt-3 text-xs text-muted" role="status">读取日线行情…</div>}
             <div className={`relative mt-2 transition-opacity duration-150 ${barsQuery.isPlaceholderData ? 'opacity-80' : 'opacity-100'}`}>
               <div className={`workspace-chart w-full ${bars.length === 0 ? 'invisible' : ''}`} ref={chart.chartRef} role="img" aria-label={`${selectedCode} 日线 K 线、成交量与五态图`} />
@@ -313,7 +323,7 @@ export function StockDetailPage({ context, onContextChange, onReturn, onCreateJo
             {adjust === 'none' && <p className="mt-1.5 text-xs text-muted">不复权模式会叠加本地成交记录价格与最新涨跌停参考线。</p>}
           </section>
 
-          <section className="grid gap-5 xl:grid-cols-[minmax(0,1.15fr)_minmax(360px,.85fr)]">
+          <section className="grid gap-5 lg:grid-cols-[minmax(0,1.15fr)_minmax(320px,.85fr)]">
             <div className="space-y-5">
               <section className="panel-surface p-5" aria-labelledby="attribution-title">
                 <div className="mb-4 flex flex-wrap items-baseline justify-between gap-3">
@@ -326,11 +336,11 @@ export function StockDetailPage({ context, onContextChange, onReturn, onCreateJo
                 {attributionQuery.isLoading && ready ? <div className="flex min-h-32 items-center justify-center text-sm text-muted">读取个股归因…</div> : snapshot ? <FactorContributionChart items={snapshot.factors} /> : context?.source === 'backtest' ? <div className="rounded-xl bg-surface p-5 text-sm leading-6 text-muted" role="status">历史回测不生成盘后快照，仅展示当时量价与风险审计。</div> : <div className="rounded-xl border border-dashed border-line bg-surface p-5 text-sm text-muted" role="status">当前代码与查询上下文没有匹配的选股快照。</div>}
                 {snapshot && (
                   <div className="meta-row mt-4 border-t border-line pt-3 tabular-nums">
-                    <span>排名 <strong className="font-mono font-semibold text-ink">#{snapshot.rank_no}</strong></span>
+                    <span>排名 <strong className="font-semibold text-ink">#{snapshot.rank_no}</strong></span>
                     <span className="h-3.5 w-px bg-line" aria-hidden="true" />
                     <span>{regimeLabel(snapshot.regime)}</span>
                     <span className="h-3.5 w-px bg-line" aria-hidden="true" />
-                    <span>总分 <strong className="font-mono font-semibold text-ink">{formatNullableNumber(snapshot.total_score, 3)}</strong></span>
+                    <span>总分 <strong className="font-semibold text-ink">{formatFixedNumber(snapshot.total_score, 3)}</strong></span>
                     {snapshot.strategy_version && (
                       <>
                         <span className="h-3.5 w-px bg-line" aria-hidden="true" />
@@ -358,7 +368,7 @@ export function StockDetailPage({ context, onContextChange, onReturn, onCreateJo
             <div className="space-y-5">
               <section className="panel-surface p-5" aria-labelledby="risk-title">
                 <div className="flex items-center gap-2"><ShieldAlert size={16} strokeWidth={1.6} className="text-muted" aria-hidden="true" /><h2 className="text-base font-semibold text-ink" id="risk-title">风险审计</h2><span className="ml-auto text-xs text-muted">按公告日 PIT 查询</span></div>
-                {attributionQuery.isLoading && ready ? <div className="mt-4 text-xs text-muted">读取风险事件…</div> : attribution?.risk_tags.length ? <ul className="mt-4 space-y-2">{attribution.risk_tags.map((tag, index) => <li className="notice-strip" key={`${tag.code}-${tag.ann_date}-${index}`}><div className="flex items-center justify-between gap-2"><strong className="font-mono text-xs text-ink">{tag.code}</strong><span className="text-xs font-semibold text-warning">{tag.severity}</span></div><p className="mt-1 text-xs leading-5 text-ink">{tag.summary}</p><p className="mt-1 text-xs tabular-nums text-muted">公告 {tag.ann_date ?? '—'} · 事件 {tag.event_date ?? '—'}</p></li>)}</ul> : <p className="mt-4 rounded-lg bg-surface px-3 py-3 text-xs text-muted" role="status">当前本地 PIT 风险事件为空。</p>}
+                {attributionQuery.isLoading && ready ? <div className="mt-4 text-xs text-muted">读取风险事件…</div> : attribution?.risk_tags.length ? <ul className="mt-4 space-y-2">{attribution.risk_tags.map((tag, index) => <li className="notice-strip" key={`${tag.code}-${tag.ann_date}-${index}`}><div className="flex items-center justify-between gap-2"><strong className="font-mono text-xs text-ink">{tag.code}</strong><span className="text-xs font-semibold text-warning-ink">{tag.severity}</span></div><p className="mt-1 text-xs leading-5 text-ink">{tag.summary}</p><p className="mt-1 text-xs tabular-nums text-muted">公告 {tag.ann_date ?? '—'} · 事件 {tag.event_date ?? '—'}</p></li>)}</ul> : <p className="mt-4 rounded-lg bg-surface px-3 py-3 text-xs text-muted" role="status">当前本地 PIT 风险事件为空。</p>}
               </section>
 
               <section className="panel-surface p-5" aria-labelledby="appearances-title">
@@ -368,7 +378,7 @@ export function StockDetailPage({ context, onContextChange, onReturn, onCreateJo
 
               <section className="panel-surface p-5" aria-labelledby="related-trades-title">
                 <div className="flex items-center justify-between gap-3"><div className="flex items-center gap-2"><Activity size={16} strokeWidth={1.6} className="text-muted" aria-hidden="true" /><h2 className="text-base font-semibold text-ink" id="related-trades-title">个人交易记录</h2></div><button className="text-xs font-semibold text-tide-ink hover:underline" type="button" onClick={() => onCreateJournalDraft({ tsCode: selectedCode, ...(context?.snapshotId !== undefined ? { snapshotId: context.snapshotId } : {}), ...(markDate ? { signalDate: markDate } : {}) })} disabled={!ready}>记一笔</button></div>
-                {attribution?.related_trades.length ? <ul className="mt-3 divide-y divide-line">{attribution.related_trades.map((trade) => <li className="flex items-center justify-between gap-3 py-2.5 text-xs tabular-nums" key={trade.id}><span>{trade.entry_date} · {trade.exit_date ? '已平仓' : '持仓中'} · {trade.entry_shares} 股</span><span className={`font-semibold ${changeTone(trade.realized_return_pct)}`}>{formatPercent(trade.realized_return_pct)}</span></li>)}</ul> : <p className="mt-3 rounded-lg bg-surface px-3 py-3 text-xs text-muted" role="status">暂无该证券的人工交易记录。</p>}
+                {attribution?.related_trades.length ? <ul className="mt-3 divide-y divide-line">{attribution.related_trades.map((trade) => <li className="flex items-center justify-between gap-3 py-2.5 text-xs tabular-nums" key={trade.id}><span>{trade.entry_date} · {trade.exit_date ? '已平仓' : '持仓中'} · {trade.entry_shares} 股</span><span className={`font-semibold ${changeTone(trade.realized_return_pct)}`}>{formatFixedPercent(trade.realized_return_pct)}</span></li>)}</ul> : <p className="mt-3 rounded-lg bg-surface px-3 py-3 text-xs text-muted" role="status">暂无该证券的人工交易记录。</p>}
               </section>
             </div>
           </section>

@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import type { EChartsOption } from 'echarts';
 import type { components } from '../../shared/api-types';
 import { formatNullableNumber } from '../../shared/formatters';
+import { factorLabel } from '../../shared/labels';
 import { escapeHtml, getChartPalette } from '../lib/chart-theme';
 import { useTheme } from '../lib/theme';
 import { useECharts } from '../lib/useECharts';
@@ -25,7 +26,7 @@ export function FactorContributionChart({ items }: { items: Contribution[] }) {
   );
   const chartOption = useMemo<EChartsOption>(() => ({
     animation: false,
-    grid: { left: 142, right: 24, top: 14, bottom: 28 },
+    grid: { left: 12, right: 24, top: 14, bottom: 28, containLabel: true },
     tooltip: {
       trigger: 'axis',
       axisPointer: { type: 'shadow' },
@@ -39,10 +40,14 @@ export function FactorContributionChart({ items }: { items: Contribution[] }) {
         const first = params[0];
         const index = typeof first?.dataIndex === 'number' ? first.dataIndex : -1;
         const item = validItems[index]
-          ?? validItems.find((candidate) => candidate.factor_id === String(first?.axisValue ?? ''));
+          ?? validItems.find((candidate) => candidate.factor_id === String(first?.axisValue ?? '') || factorLabel(candidate.factor_id) === String(first?.axisValue ?? ''));
         if (!item) return '';
+        const displayName = factorLabel(item.factor_id);
+        const header = displayName === item.factor_id
+          ? `<strong>${escapeHtml(item.factor_id)}</strong>`
+          : `<strong>${escapeHtml(displayName)}</strong> <span style="opacity:.72">(${escapeHtml(item.factor_id)})</span>`;
         return [
-          `<strong>${escapeHtml(item.factor_id)}</strong>`,
+          header,
           `相对中位数超额贡献：${formatNullableNumber(item.excess_contribution, 3)}`,
           `原始值：${formatNullableNumber(item.raw_value, 4)}`,
           `截面分位：${item.percentile === null ? '—' : `${formatNullableNumber(item.percentile, 1)}%`}`,
@@ -59,9 +64,9 @@ export function FactorContributionChart({ items }: { items: Contribution[] }) {
     },
     yAxis: {
       type: 'category',
-      data: validItems.map((item) => item.factor_id),
+      data: validItems.map((item) => factorLabel(item.factor_id)),
       inverse: true,
-      axisLabel: { color: palette.axisLabelStrong, width: 128, overflow: 'truncate' },
+      axisLabel: { color: palette.axisLabelStrong },
       axisLine: { lineStyle: { color: palette.axisLine } },
     },
     series: [{

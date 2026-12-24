@@ -41,10 +41,29 @@ function syncWindowTheme(resolved: ResolvedTheme): void {
   void setTheme(resolved).catch(() => undefined);
 }
 
+let themeSwitchFrame: number | null = null;
+
 function applyThemeToDocument(resolved: ResolvedTheme): void {
   if (typeof document !== 'undefined') {
-    document.documentElement.dataset.theme = resolved;
-    document.documentElement.style.colorScheme = resolved;
+    const root = document.documentElement;
+    const switching = Boolean(root.dataset.theme && root.dataset.theme !== resolved);
+    if (switching) {
+      root.classList.add('theme-switching');
+    }
+    root.dataset.theme = resolved;
+    root.style.colorScheme = resolved;
+    if (switching) {
+      void root.offsetHeight;
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        if (themeSwitchFrame !== null) window.cancelAnimationFrame(themeSwitchFrame);
+        themeSwitchFrame = window.requestAnimationFrame(() => {
+          themeSwitchFrame = null;
+          root.classList.remove('theme-switching');
+        });
+      } else {
+        root.classList.remove('theme-switching');
+      }
+    }
   }
   syncWindowTheme(resolved);
 }

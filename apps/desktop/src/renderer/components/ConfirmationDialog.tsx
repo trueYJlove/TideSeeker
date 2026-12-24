@@ -75,7 +75,7 @@ function ConfirmationDialog({
       }}
     >
       <div className="flex items-center gap-3">
-        <span className={'grid size-9 shrink-0 place-items-center rounded-xl ' + (destructive ? 'bg-rise-soft text-rise' : 'bg-tide-soft text-tide-ink')}>
+        <span className={'grid size-9 shrink-0 place-items-center rounded-xl ' + (destructive ? 'bg-status-danger-soft text-status-danger' : 'bg-tide-soft text-tide-ink')}>
           <Icon size={19} aria-hidden="true" />
         </span>
         <h2 className="text-base font-semibold" id={id}>{title}</h2>
