@@ -101,13 +101,30 @@ def test_invalid_yaml_is_rejected_before_routing(
         load_strategy(path, FactorRegistry())
 
 
-def test_only_two_flagship_builtins_exist_and_validate() -> None:
+def test_three_flagship_builtins_exist_and_validate() -> None:
     builtin_dir = Path(__file__).resolve().parents[4] / "strategies/builtin"
     yaml_ids = sorted(p.stem for p in builtin_dir.glob("*.yaml"))
-    assert yaml_ids == ["a_share_mf_focus_v3", "a_share_st_focus_v2"]
+    assert yaml_ids == [
+        "a_share_mf_focus_v3",
+        "a_share_st_focus_v2",
+        "cross_asset_etf_rp_v1",
+    ]
     registry = FactorRegistry()
     mf = load_strategy(builtin_dir / "a_share_mf_focus_v3.yaml", registry)
     st = load_strategy(builtin_dir / "a_share_st_focus_v2.yaml", registry)
+    etf = load_strategy(builtin_dir / "cross_asset_etf_rp_v1.yaml", registry)
+    assert etf.is_etf_allocation()
+    assert etf.etf_allocation is not None
+    assert etf.etf_allocation.mode == "inverse_vol_rp"
+    assert etf.etf_allocation.symbols == [
+        "518880.SH",
+        "513500.SH",
+        "511010.SH",
+        "510880.SH",
+    ]
+    assert etf.etf_allocation.vol_window_days == 60
+    assert etf.etf_allocation.max_weight == 0.50
+    assert etf.etf_allocation.rebalance_deadband == 0.05
     for config in (mf, st):
         assert config.uses_macro_routes()
         assert config.macro_routes == {

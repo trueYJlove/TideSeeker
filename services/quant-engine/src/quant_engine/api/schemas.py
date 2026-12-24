@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from quant_engine.factors.base import FACTOR_ID_PATTERN
 from quant_engine.strategy.schema import (
+    EtfAllocationShape,
     ExposureOverlayShape,
     FactorWeightShape,
     StrategyConfigShape,
@@ -214,10 +215,15 @@ class StrategyExposureOverlayInput(ExposureOverlayShape, _StrategyInputModel):
     pass
 
 
+class StrategyEtfAllocationInput(EtfAllocationShape, _StrategyInputModel):
+    pass
+
+
 class StrategyConfigInput(StrategyConfigShape, _StrategyInputModel):
     universe_filters: list[StrategyUniverseFilterInput] = Field(default_factory=list)
     sub_strategies: dict[str, StrategyBranchInput]
     exposure_overlay: StrategyExposureOverlayInput | None = None
+    etf_allocation: StrategyEtfAllocationInput | None = None
 
 
 class StrategyValidateRequest(_StrictModel):

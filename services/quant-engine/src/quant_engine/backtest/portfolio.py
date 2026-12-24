@@ -4,14 +4,18 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from math import floor, fsum, isfinite
+from typing import TYPE_CHECKING
 
 import polars as pl
 
 from quant_engine.backtest.labels import LIMIT_EPSILON
+
+if TYPE_CHECKING:
+    from quant_engine.strategy.schema import StrategyConfig
 
 _QUOTE_COLUMNS = (
     "_session",
@@ -54,8 +58,8 @@ RegimeAttribution = dict[str, dict[str, float | int]]
 PortfolioAudit = dict[str, int | float | FactorCoverageSummary | RegimeAttribution]
 
 
-_MULTI_FACTOR_20D = ("a_share_mf_focus_v3",)
-_MACRO_NO_FORCE_REBALANCE: tuple[str, ...] = ()
+_MULTI_FACTOR_20D = ("a_share_mf_focus_v3", "cross_asset_etf_rp_v1")
+_MACRO_NO_FORCE_REBALANCE: tuple[str, ...] = ("cross_asset_etf_rp_v1",)
 
 
 def rebalance_interval(strategy_id: str, override: int | None = None) -> int:
@@ -70,6 +74,28 @@ def default_regime_rebalance(strategy_id: str, override: bool | None = None) -> 
     if override is not None:
         return override
     return strategy_id not in _MACRO_NO_FORCE_REBALANCE
+
+
+def default_portfolio_settings(
+    strategy: StrategyConfig,
+    overrides: Mapping[str, object] | None = None,
+) -> PortfolioSettings:
+    """Build PortfolioSettings with asset-class defaults for ETF vs stock."""
+    values: dict[str, object] = dict(overrides) if overrides else {}
+    if strategy.is_etf_allocation():
+        values.setdefault("rebalance_period_days", 20)
+        values.setdefault("rebalance_on_regime_change", False)
+        values.setdefault("slippage_bps", 5.0)
+        values.setdefault("commission_rate", 0.00025)
+        values.setdefault("stamp_duty_rate", 0.0)
+        values.setdefault("lot_size_100", True)
+        values.setdefault("minimum_commission", 5.0)
+    else:
+        values.setdefault("rebalance_period_days", rebalance_interval(strategy.id))
+        values.setdefault(
+            "rebalance_on_regime_change", default_regime_rebalance(strategy.id)
+        )
+    return PortfolioSettings(**values)  # type: ignore[arg-type]
 
 
 def entry_regime_attribution(

@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from quant_engine.config import initialize_workspace
 from quant_engine.data.ashare_rules import complete_daily_bars
-from quant_engine.data.base import DateRange, Partition, Row
+from quant_engine.data.base import DEFAULT_ETF_SYNC_CODES, DateRange, Partition, Row
 from quant_engine.data.etl import IncrementalETL
 from quant_engine.data.providers.baostock import BaoStockProvider
 from quant_engine.data.sync_errors import MarketValidationError, ValidationCode
@@ -150,7 +150,7 @@ def test_resume_through_sync_api_stages_before_market_review(
     assert first.status == "PARTIAL"
     assert first.failures == ((_TARGET, ValidationCode.ADJUSTMENT),)
     done = etl._checkpoints(first.run_id)
-    assert len(done) == 4
+    assert len(done) == 4 + len(DEFAULT_ETF_SYNC_CODES)
     assert not (config.data_dir / "CURRENT").exists()
 
     retry = _Recorded()

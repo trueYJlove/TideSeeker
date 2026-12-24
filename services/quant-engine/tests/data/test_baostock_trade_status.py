@@ -7,7 +7,13 @@ import polars as pl
 import pytest
 
 from quant_engine.config import initialize_workspace
-from quant_engine.data.base import INDICES, DateRange, Partition, Row
+from quant_engine.data.base import (
+    DEFAULT_ETF_SYNC_CODES,
+    INDICES,
+    DateRange,
+    Partition,
+    Row,
+)
 from quant_engine.data.etl import IncrementalETL
 from quant_engine.data.providers.baostock import BaoStockProvider
 from quant_engine.data.sync_errors import MarketValidationError, ValidationCode
@@ -153,6 +159,7 @@ def test_baostock_resume_reuses_done_parts_and_stages_history(
         Partition("reference", "stocks"),
         Partition("stock", "000001.SZ"),
         *(Partition("index", code) for code in INDICES),
+        *(Partition("etf", code) for code in DEFAULT_ETF_SYNC_CODES),
     }
     assert etl.store.read("daily_bars").is_empty()
 

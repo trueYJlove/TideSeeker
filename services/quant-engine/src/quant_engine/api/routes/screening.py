@@ -19,6 +19,7 @@ from quant_engine.api.response_schemas import (
 from quant_engine.api.schemas import ScreeningCandidatePatchRequest, ScreeningRunRequest
 from quant_engine.api.strategy_service import load_strategy, validate_strategy_id
 from quant_engine.backtest.portfolio import rebalance_interval
+from quant_engine.data.base import CROSS_ASSET_ETFS
 from quant_engine.data.store import ParquetStore
 from quant_engine.db.repositories import ArchivedStrategyError, WorkspaceRepository
 from quant_engine.strategy.holdings import evaluate_open_holdings
@@ -36,13 +37,26 @@ def _screen(
     loaded = load_strategy(request.strategy_id, config_root, repository)
     strategy, registry = loaded.config, loaded.registry
     with store.read_snapshot() as read:
-        day = (
-            request.trade_date
-            or read.scan("daily_bars")
-            .select(pl.col("trade_date").max())
-            .collect()
-            .item()
-        )
+        if request.trade_date is not None:
+            day = request.trade_date
+        elif strategy.is_etf_allocation():
+            day = (
+                read.scan("etf_bars")
+                .select(pl.col("trade_date").max())
+                .collect()
+                .item()
+                or read.scan("daily_bars")
+                .select(pl.col("trade_date").max())
+                .collect()
+                .item()
+            )
+        else:
+            day = (
+                read.scan("daily_bars")
+                .select(pl.col("trade_date").max())
+                .collect()
+                .item()
+            )
         if day is None:
             raise ApiError(
                 400, "INVALID_ARGUMENT", "No workspace market data is available"
@@ -227,6 +241,28 @@ def _snapshot_detail(
                         named=True
                     )
                 }
+                missing_codes = [code for code in codes if code not in references]
+                if missing_codes:
+                    for code in missing_codes:
+                        if code in CROSS_ASSET_ETFS:
+                            etf_name, etf_cat = CROSS_ASSET_ETFS[code]
+                            references[code] = {
+                                "ts_code": code,
+                                "name": etf_name,
+                                "industry_l1": etf_cat,
+                            }
+                missing_price_codes = [code for code in codes if code not in prices]
+                if missing_price_codes:
+                    etf_rows = (
+                        read.scan("etf_bars", start=day, end=day)
+                        .filter(pl.col("ts_code").is_in(missing_price_codes))
+                        .select("ts_code", "close", "pre_close")
+                        .collect()
+                    )
+                    for row in etf_rows.select(
+                        "ts_code", "close", "pre_close"
+                    ).iter_rows(named=True):
+                        prices[str(row["ts_code"])] = row
             if open_trades and loaded is not None:
                 manual_override = (
                     str(snapshot["effective_regime"])

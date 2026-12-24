@@ -13,13 +13,13 @@ from uuid import uuid4
 
 import polars as pl
 
+from quant_engine.backtest.etf import simulate_etf_portfolio
 from quant_engine.backtest.labels import build_labels, prepare_quotes, warmup_start
 from quant_engine.backtest.portfolio import (
     FactorCoverageSummary,
     PortfolioResult,
     PortfolioSettings,
-    default_regime_rebalance,
-    rebalance_interval,
+    default_portfolio_settings,
     simulate_portfolio,
 )
 from quant_engine.backtest.quantile import quantile_statistics
@@ -611,10 +611,76 @@ def run_backtest(
     _check_cancel(cancel_event)
     if progress_callback is not None:
         progress_callback(2.0, "WARMUP", "Loading warmed market snapshot")
-    settings = settings or PortfolioSettings(
-        rebalance_period_days=rebalance_interval(strategy.id),
-        rebalance_on_regime_change=default_regime_rebalance(strategy.id),
-    )
+    settings = settings or default_portfolio_settings(strategy)
+    if strategy.is_etf_allocation():
+        alloc = strategy.etf_allocation
+        assert alloc is not None
+        store = ParquetStore(config.data_dir)
+        with store.read_snapshot() as read:
+            market_generation = read.directory.name if read.immutable else "flat"
+            etf_bars = (
+                read.scan("etf_bars", end=end)
+                .filter(pl.col("ts_code").is_in(alloc.symbols))
+                .collect()
+            )
+            calendar = read("trade_calendar")
+            regimes = read.scan("market_regime_daily").collect()
+        _check_cancel(cancel_event)
+        quoted = {
+            day
+            for day in etf_bars["trade_date"].unique().to_list()
+            if isinstance(day, date) and start <= day <= end
+        }
+        if not quoted:
+            raise NoBacktestData
+        etf_days = set(etf_bars["trade_date"].unique().to_list())
+        cal_days = set(calendar["trade_date"].to_list())
+        last_obs = max(etf_days)
+        sessions = sorted(etf_days | {d for d in cal_days if d <= last_obs})
+        expected = {d for d in cal_days if start <= d <= end}
+        etf_coverage: dict[str, str | int] = {
+            "first_date": min(quoted).isoformat(),
+            "last_date": max(quoted).isoformat(),
+            "quoted_sessions": len(quoted),
+            "missing_sessions": len(expected - quoted),
+        }
+        if progress_callback is not None:
+            progress_callback(70.0, "PORTFOLIO", "Simulating ETF portfolio")
+        ranked, result = simulate_etf_portfolio(
+            etf_bars,
+            sessions,
+            strategy,
+            start=start,
+            end=end,
+            settings=settings,
+            regimes=regimes,
+        )
+        _check_cancel(cancel_event)
+        run_id, artifact_dir = _publish(
+            config.root / "backtest_artifacts",
+            result,
+            strategy,
+            start,
+            end,
+            settings,
+            groups,
+            None,
+            False,
+            etf_coverage,
+            market_generation,
+            cancel_event,
+            progress_callback,
+        )
+        try:
+            _check_cancel(cancel_event)
+        except BacktestCancelled:
+            import shutil
+
+            shutil.rmtree(artifact_dir, ignore_errors=True)
+            raise
+        if progress_callback is not None:
+            progress_callback(100.0, "DONE", "Backtest artifacts published")
+        return BacktestRun(run_id, artifact_dir, ranked, result)
     strategy.check_registry(registry)
     metadata = [
         registry.metadata(weight.id)

@@ -17,12 +17,17 @@ from quant_engine.api.errors import ApiError
 from quant_engine.api.strategy_service import load_strategy
 from quant_engine.backtest.portfolio import (
     PortfolioSettings,
-    default_regime_rebalance,
-    rebalance_interval,
+    default_portfolio_settings,
 )
 from quant_engine.backtest.run import run_backtest
 from quant_engine.config import WorkspaceConfig, initialize_workspace
-from quant_engine.data.base import BaseDataProvider, DateRange, ProviderError
+from quant_engine.data.base import (
+    DEFAULT_ETF_SYNC_CODES,
+    BaseDataProvider,
+    DateRange,
+    ProviderError,
+)
+from quant_engine.data.etf_sync import sync_etf_bars
 from quant_engine.data.etl import IncrementalETL
 from quant_engine.data.financial_sync import sync_akshare_financials
 from quant_engine.data.generations import generation_access, prune_generations
@@ -186,7 +191,13 @@ def _screen(
         if args.date is not None:
             day = args.date
         else:
-            bounds = read.market_date_bounds()
+            bounds = (
+                read.etf_date_bounds()
+                if strategy.is_etf_allocation()
+                else read.market_date_bounds()
+            )
+            if bounds is None:
+                bounds = read.market_date_bounds()
             if bounds is None:
                 raise ValueError(
                     "No workspace daily bars. Run sync or use a populated workspace."
@@ -246,23 +257,30 @@ def _backtest(
     registry, strategy, _, _, revision = _strategy(args, config, repository)
     start, end = args.start, args.end
     if start is None or end is None:
-        first, last = _market_bounds(ParquetStore(config.data_dir))
+        store = ParquetStore(config.data_dir)
+        bounds = (
+            store.etf_date_bounds()
+            if strategy.is_etf_allocation()
+            else store.market_date_bounds()
+        )
+        if bounds is None:
+            bounds = _market_bounds(store)
+        first, last = bounds
         start, end = start or first, end or last
-    settings = PortfolioSettings(
-        initial_cash=args.initial_cash,
-        rebalance_period_days=rebalance_interval(
-            strategy.id, args.rebalance_period_days
-        ),
-        rebalance_on_regime_change=default_regime_rebalance(
-            strategy.id, False if args.no_regime_rebalance else None
-        ),
-        delist_haircut=args.delist_haircut,
-        lot_size_100=args.lot_size_100,
-        minimum_commission=args.minimum_commission,
-        slippage_bps=args.slippage_bps,
-        commission_rate=args.commission_rate,
-        stamp_duty_rate=args.stamp_duty_rate,
-    )
+    overrides: dict[str, object] = {
+        "initial_cash": args.initial_cash,
+        "delist_haircut": args.delist_haircut,
+        "lot_size_100": args.lot_size_100,
+        "minimum_commission": args.minimum_commission,
+        "slippage_bps": args.slippage_bps,
+        "commission_rate": args.commission_rate,
+        "stamp_duty_rate": args.stamp_duty_rate,
+    }
+    if args.rebalance_period_days is not None:
+        overrides["rebalance_period_days"] = args.rebalance_period_days
+    if args.no_regime_rebalance:
+        overrides["rebalance_on_regime_change"] = False
+    settings = default_portfolio_settings(strategy, overrides)
     # Unlike API jobs, the CLI has no QUEUED/RUNNING row. Block pruning until
     # the backtest audit has durably recorded its pinned input generation.
     with generation_access(config.data_dir):
@@ -293,6 +311,20 @@ def _backtest(
         "artifact_dir": result.artifact_dir,
         "audit": audit,
     }
+
+
+def _sync_etfs(
+    args: argparse.Namespace,
+    config: WorkspaceConfig,
+    repository: WorkspaceRepository,
+) -> tuple[int, dict[str, object]]:
+    codes = (
+        [item.strip() for item in args.codes.split(",") if item.strip()]
+        if args.codes
+        else DEFAULT_ETF_SYNC_CODES
+    )
+    result = sync_etf_bars(config, start=args.start, end=args.end, codes=codes)
+    return 0, result
 
 
 def _sync_financials(
@@ -383,6 +415,17 @@ def _parser() -> argparse.ArgumentParser:
         prog="quant-engine", description="TideSeeker local research engine"
     )
     commands = parser.add_subparsers(dest="command", required=True)
+    sync_etfs = commands.add_parser(
+        "sync-etfs",
+        help="synchronize cross-asset ETF bars into isolated etf_bars via BaoStock",
+    )
+    sync_etfs.add_argument("--start", type=_day, default=date(2013, 1, 1))
+    sync_etfs.add_argument("--end", type=_day)
+    sync_etfs.add_argument(
+        "--codes",
+        help="comma-separated ETF codes (default: core cross-asset pool)",
+    )
+    sync_etfs.set_defaults(handler=_sync_etfs)
     sync_fin = commands.add_parser(
         "sync-financials",
         help="synchronize quasi-PIT quarterly financials from AKShare EastMoney",

@@ -143,6 +143,12 @@ class StrategyRouter:
         *,
         manual_override: MarketRegime | str | None = None,
     ) -> DailyScreen:
+        if self._strategy.is_etf_allocation():
+            from quant_engine.backtest.etf import screen_etf_snapshot
+
+            return screen_etf_snapshot(
+                read, self._strategy, day, manual_override=manual_override
+            )
         regimes = read.scan("market_regime_daily")
         current = (
             regimes.filter(pl.col("trade_date") == day)

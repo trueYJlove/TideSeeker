@@ -62,6 +62,14 @@ export function cloneConfig(config: StrategyConfig): StrategyConfig {
     ...(config.macro_routes ? { macro_routes: { ...config.macro_routes } } : {}),
     ...(config.sentiment_routes ? { sentiment_routes: { ...config.sentiment_routes } } : {}),
     ...(config.exposure_overlay ? { exposure_overlay: { ...config.exposure_overlay } } : {}),
+    ...(config.etf_allocation
+      ? {
+          etf_allocation: {
+            ...config.etf_allocation,
+            symbols: [...config.etf_allocation.symbols],
+          },
+        }
+      : {}),
   };
 }
 

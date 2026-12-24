@@ -19,6 +19,7 @@ FLAGS = ["-I", "-B", "-X", "utf8"]
 STRATEGIES = {
     "a_share_mf_focus_v3",
     "a_share_st_focus_v2",
+    "cross_asset_etf_rp_v1",
 }
 
 

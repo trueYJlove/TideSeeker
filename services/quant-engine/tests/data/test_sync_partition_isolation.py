@@ -11,7 +11,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from quant_engine.config import initialize_workspace
-from quant_engine.data.base import DateRange, Row, TransientProviderError
+from quant_engine.data.base import (
+    DEFAULT_ETF_SYNC_CODES,
+    DateRange,
+    Row,
+    TransientProviderError,
+)
 from quant_engine.data.etl import IncrementalETL, SyncCancelled
 from quant_engine.data.providers.baostock import BaoStockProvider
 from quant_engine.data.sync_errors import ValidationCode
@@ -50,7 +55,8 @@ class _Sample(BaoStockProvider):
             ]
         code = str(params["code"])
         if api == "query_adjust_factor":
-            self.requested.append(code)
+            if code in _CODES:
+                self.requested.append(code)
             if self.offline and code == _CODES[1]:
                 raise TransientProviderError("offline", disconnected=True)
             return []
@@ -125,7 +131,10 @@ def test_sync_api_keeps_valid_stocks_and_retries_only_rejected_ones(
         detail = client.get(path).json()
         assert detail["status"] == "PARTIAL"
         parts = detail["checkpoints"]
-        assert len(parts) == 8 and sum(p["status"] == "DONE" for p in parts) == 6
+        assert len(parts) == 8 + len(DEFAULT_ETF_SYNC_CODES)
+        assert sum(p["status"] == "DONE" for p in parts) == 6 + len(
+            DEFAULT_ETF_SYNC_CODES
+        )
         assert {
             p["partition_key"]: p["error_message"]
             for p in parts

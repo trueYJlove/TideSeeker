@@ -14,6 +14,7 @@ from quant_engine.data.ashare_rules import (
     validate_stock_bar,
 )
 from quant_engine.data.base import (
+    DEFAULT_ETF_SYNC_CODES,
     INDICES,
     BaseDataProvider,
     Batch,
@@ -46,7 +47,49 @@ from quant_engine.data.sync_errors import MarketValidationError, ValidationCode
 _DAILY_FIELDS = (
     "date,open,high,low,close,preclose,volume,amount,turn,tradestatus,isST,peTTM"
 )
+_ETF_FIELDS = "date,open,high,low,close,preclose,volume,amount"
 _INDEX_FIELDS = "date,open,high,low,close,pctChg,amount"
+
+
+def reconcile_etf_splits(rows: list[Row]) -> None:
+    """Detect and repair ETF share splits missing from BaoStock adjust factors.
+
+    BaoStock includes cash-dividend adjust factors for bond/dividend ETFs, but
+    omits unit splits (e.g., 513100.SH 1-for-5 on 2022-01-14). The exchange
+    pre_close on the ex-date accurately reflects the split reference price.
+    """
+    extra_scale = 1.0
+    prev_close: float | None = None
+    prev_raw_af: float | None = None
+    for row in rows:
+        raw_af = number(row.get("adj_factor")) or 1.0
+        pre_close = number(row.get("pre_close"))
+        vol = number(row.get("volume")) or 0.0
+        close = number(row.get("close"))
+        if (
+            prev_close is not None
+            and prev_raw_af is not None
+            and prev_raw_af > 0
+            and pre_close is not None
+            and pre_close > 0
+            and vol > 0
+            and close is not None
+            and close > 0
+        ):
+            ex_ratio = prev_close / pre_close
+            af_step = raw_af / prev_raw_af
+            gap = ex_ratio / af_step if af_step > 0 else 1.0
+            if abs(gap - 1.0) > 0.02:
+                nearest = round(gap)
+                if nearest >= 2 and abs(gap - nearest) / nearest < 0.01:
+                    step_scale = float(nearest)
+                else:
+                    step_scale = gap
+                extra_scale *= step_scale
+        row["adj_factor"] = raw_af * extra_scale
+        if vol > 0 and close is not None and close > 0:
+            prev_close = close
+            prev_raw_af = raw_af
 
 
 def _st_only_factor_break(rows: list[Row], split: int, start: date) -> bool:
@@ -190,6 +233,7 @@ class BaoStockProvider(BaseDataProvider):
             Partition("reference", "stocks"),
             *stocks,
             *(Partition("index", code) for code in INDICES),
+            *(Partition("etf", code) for code in DEFAULT_ETF_SYNC_CODES),
         ]
 
     def _history(self, code: str, fields: str, window: DateRange) -> list[Row]:
@@ -369,6 +413,60 @@ class BaoStockProvider(BaseDataProvider):
         )
         return self._index_source.fetch(partition, window)
 
+    def _etf_bars(self, symbol: str, code: str, window: DateRange) -> list[Row]:
+        actions = self._query(
+            "query_adjust_factor",
+            code=code,
+            start_date="1990-12-19",
+            end_date=window.end.isoformat(),
+        )
+        factors: list[tuple[date, float]] = []
+        for row in actions:
+            factor_value = number(row.get("backAdjustFactor"))
+            if factor_value is None or factor_value <= 0:
+                continue
+            factors.append((required_date(row["dividOperateDate"]), factor_value))
+        factors.sort(key=lambda item: item[0])
+        dates = [day for day, _ in factors]
+        result: list[Row] = []
+        for row in self._history(
+            code, _ETF_FIELDS, DateRange(window.warmup_start, window.end)
+        ):
+            o = number(row.get("open"))
+            h = number(row.get("high"))
+            low_p = number(row.get("low"))
+            c = number(row.get("close"))
+            if (
+                o is None
+                or h is None
+                or low_p is None
+                or c is None
+                or o <= 0
+                or h <= 0
+                or low_p <= 0
+                or c <= 0
+            ):
+                continue
+            day = required_date(row["date"])
+            position = bisect_right(dates, day)
+            result.append(
+                {
+                    "ts_code": symbol,
+                    "trade_date": day.isoformat(),
+                    "open": o,
+                    "high": h,
+                    "low": low_p,
+                    "close": c,
+                    "pre_close": number(row.get("preclose")),
+                    "adj_factor": factors[position - 1][1] if position else 1.0,
+                    "volume": number(row.get("volume")) or 0.0,
+                    "amount": number(row.get("amount")) or 0.0,
+                }
+            )
+        result.sort(key=lambda item: required_date(item["trade_date"]))
+        reconcile_etf_splits(result)
+        return result
+
     def fetch(self, partition: Partition, window: DateRange) -> Batch:
         if partition.scope == "reference":
             batch: Batch = {"stock_basic": self._stocks()}
@@ -385,6 +483,8 @@ class BaoStockProvider(BaseDataProvider):
         code = f"{'sh' if market == 'CSI' else market.lower()}.{digits}"
         if partition.scope == "stock":
             return {"daily_bars": self._bars(symbol, code, window)}
+        if partition.scope == "etf":
+            return {"etf_bars": self._etf_bars(symbol, code, window)}
         if partition.scope == "index":
             rows = self._history(code, _INDEX_FIELDS, window)
             if not rows:

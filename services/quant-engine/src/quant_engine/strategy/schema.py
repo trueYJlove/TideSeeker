@@ -1,5 +1,6 @@
 """Strict, declarative YAML strategies with typed universe filters."""
 
+import re
 from collections.abc import Mapping, Sequence
 from math import fsum, isfinite
 from pathlib import Path
@@ -18,6 +19,8 @@ from quant_engine.regime.macro import MacroRegime
 from quant_engine.regime.sentiment import ShortTermState
 
 BUILTIN_STRATEGIES = Path(__file__).resolve().parents[5] / "strategies" / "builtin"
+ETF_CODE_PATTERN = r"^(51|56|58)[0-9]{4}\.SH$|^159[0-9]{3}\.SZ$"
+_ETF_CODE_RE = re.compile(ETF_CODE_PATTERN)
 
 BOOL_FILTER_FIELDS = ("is_st", "is_suspended", "is_one_word_limit_up")
 REFERENCE_FILTER_FIELDS = {"board", "exchange", "industry_l1"}
@@ -248,6 +251,35 @@ class ExposureOverlay(ExposureOverlayShape):
         return self
 
 
+class EtfAllocationShape(_StrictModel):
+    mode: Literal["inverse_vol_rp", "equal_weight"]
+    symbols: list[str]
+    vol_window_days: int = 60
+    max_weight: float = 0.50
+    rebalance_deadband: float = 0.05
+
+
+class EtfAllocationConfig(EtfAllocationShape):
+    vol_window_days: int = Field(default=60, ge=5, le=252)
+    max_weight: float = Field(default=0.50, gt=0.0, le=1.0, allow_inf_nan=False)
+    rebalance_deadband: float = Field(default=0.05, ge=0.0, le=0.5, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def check_etf_allocation(self) -> Self:
+        if not self.symbols:
+            raise ValueError("etf_allocation.symbols must be nonempty")
+        if len(set(self.symbols)) != len(self.symbols):
+            raise ValueError("etf_allocation.symbols must be distinct")
+        for symbol in self.symbols:
+            if not _ETF_CODE_RE.fullmatch(symbol):
+                raise ValueError(f"Unsupported ETF code {symbol!r}")
+        if self.max_weight * len(self.symbols) < 1.0 - 1e-6:
+            raise ValueError(
+                "etf_allocation.max_weight * len(symbols) must be >= 1.0"
+            )
+        return self
+
+
 class StrategyConfigShape(_StrictModel):
     id: str
     version: str
@@ -257,6 +289,7 @@ class StrategyConfigShape(_StrictModel):
     macro_routes: dict[str, str] | None = None
     sentiment_routes: dict[str, str] | None = None
     exposure_overlay: ExposureOverlayShape | None = None
+    etf_allocation: EtfAllocationShape | None = None
 
 
 class StrategyConfig(StrategyConfigShape):
@@ -265,6 +298,7 @@ class StrategyConfig(StrategyConfigShape):
     universe_filters: list[UniverseFilter] = Field(default_factory=list)
     sub_strategies: dict[str, SubStrategy]
     exposure_overlay: ExposureOverlay | None = None
+    etf_allocation: EtfAllocationConfig | None = None
 
     @model_validator(mode="after")
     def check_routes(self) -> Self:
@@ -306,6 +340,15 @@ class StrategyConfig(StrategyConfigShape):
                     f"sentiment_routes reference unknown sub-strategies: "
                     f"{sorted(unknown_sentiment)}"
                 )
+        if self.etf_allocation is not None and (
+            self.macro_routes is not None
+            or self.sentiment_routes is not None
+            or self.exposure_overlay is not None
+        ):
+            raise ValueError(
+                "etf_allocation cannot be combined with macro_routes, "
+                "sentiment_routes, or exposure_overlay"
+            )
         if self.exposure_overlay is not None:
             max_top_k = max(
                 (branch.top_k for branch in self.sub_strategies.values()),
@@ -316,6 +359,9 @@ class StrategyConfig(StrategyConfigShape):
                     "exposure_overlay.min_slots must be <= max sub-strategy top_k"
                 )
         return self
+
+    def is_etf_allocation(self) -> bool:
+        return self.etf_allocation is not None
 
     def uses_macro_routes(self) -> bool:
         return self.macro_routes is not None

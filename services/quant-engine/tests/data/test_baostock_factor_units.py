@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from quant_engine.config import initialize_workspace
-from quant_engine.data.base import DateRange, Partition, Row
+from quant_engine.data.base import DEFAULT_ETF_SYNC_CODES, DateRange, Partition, Row
 from quant_engine.data.etl import IncrementalETL
 from quant_engine.data.providers.baostock import BaoStockProvider
 from quant_engine.data.sync_errors import MarketValidationError, ValidationCode
@@ -177,7 +177,10 @@ def test_backfill_resume_through_api_keeps_old_snapshot_and_future_increment(
     assert blocked.status == "PARTIAL"
     assert blocked.failures == ((_TARGET, ValidationCode.ADJUSTMENT),)
     checkpoints = etl._checkpoints(blocked.run_id)
-    assert len(checkpoints) == 4 and current.read_text().strip() == snapshot
+    assert (
+        len(checkpoints) == 4 + len(DEFAULT_ETF_SYNC_CODES)
+        and current.read_text().strip() == snapshot
+    )
     source = _Source()
     monkeypatch.setattr("quant_engine.api.routes.data._provider", lambda *_: source)
     with TestClient(

@@ -119,6 +119,77 @@ def _portable(frame: pl.DataFrame) -> Iterator[Row]:
     return (portable_row(row) for row in frame.iter_rows(named=True))
 
 
+def merge_etf_bars(existing: pl.DataFrame, incoming: pl.DataFrame) -> pl.DataFrame:
+    """Merge ETF bars while keeping adj_factor continuous across sync seams."""
+    if existing.is_empty():
+        return (
+            incoming.unique(subset=["ts_code", "trade_date"], keep="last").sort(
+                "ts_code", "trade_date"
+            )
+            if not incoming.is_empty()
+            else existing
+        )
+    if incoming.is_empty():
+        return existing
+    scaled_chunks: list[pl.DataFrame] = []
+    for code in incoming["ts_code"].unique().sort().to_list():
+        inc = incoming.filter(pl.col("ts_code") == code).sort("trade_date")
+        old = existing.filter(pl.col("ts_code") == code).sort("trade_date")
+        scale = 1.0
+        if not old.is_empty() and not inc.is_empty():
+            overlap = old.select(
+                "trade_date", pl.col("adj_factor").alias("old_af")
+            ).join(
+                inc.select("trade_date", pl.col("adj_factor").alias("new_af")),
+                on="trade_date",
+                how="inner",
+            )
+            if not overlap.is_empty():
+                first = overlap.sort("trade_date").row(0, named=True)
+                old_af = float(first["old_af"])
+                new_af = float(first["new_af"])
+                if old_af > 0 and new_af > 0:
+                    scale = old_af / new_af
+            else:
+                old_last = old.row(-1, named=True)
+                inc_first = inc.row(0, named=True)
+                if inc_first["trade_date"] > old_last["trade_date"]:
+                    old_close = old_last["close"]
+                    old_af = old_last["adj_factor"]
+                    new_pre = inc_first["pre_close"]
+                    new_af = inc_first["adj_factor"]
+                    if (
+                        old_close
+                        and old_af
+                        and new_pre
+                        and new_af
+                        and old_close > 0
+                        and old_af > 0
+                        and new_pre > 0
+                        and new_af > 0
+                    ):
+                        ex_ratio = float(old_close) / float(new_pre)
+                        af_step = float(new_af) / float(old_af)
+                        gap = ex_ratio / af_step if af_step > 0 else 1.0
+                        if abs(gap - 1.0) > 0.02:
+                            nearest = round(gap)
+                            scale = (
+                                float(nearest)
+                                if nearest >= 2
+                                and abs(gap - nearest) / nearest < 0.01
+                                else gap
+                            )
+        if abs(scale - 1.0) > 1e-9:
+            inc = inc.with_columns(
+                (pl.col("adj_factor") * scale).alias("adj_factor")
+            )
+        scaled_chunks.append(inc)
+    combined = pl.concat([existing, *scaled_chunks], how="vertical")
+    return combined.unique(subset=["ts_code", "trade_date"], keep="last").sort(
+        "ts_code", "trade_date"
+    )
+
+
 def _merge(old: pl.DataFrame, new: pl.DataFrame, keys: list[str]) -> pl.DataFrame:
     return pl.concat([old, new]).unique(subset=keys, keep="last")
 
@@ -933,6 +1004,15 @@ class IncrementalETL:
                     _merge(read(name), self._frame(name, incoming[name]), keys),
                     None,
                 )
+
+        if incoming.get("etf_bars"):
+            yield (
+                "etf_bars",
+                merge_etf_bars(
+                    read("etf_bars"), self._frame("etf_bars", incoming["etf_bars"])
+                ),
+                None,
+            )
 
         if (
             "daily_bars" in incoming

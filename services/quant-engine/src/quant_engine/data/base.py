@@ -15,6 +15,21 @@ Row = dict[str, Value]
 Batch = dict[str, list[Row]]
 T = TypeVar("T")
 INDICES = ("000300.SH", "000852.SH", "000985.CSI")
+CROSS_ASSET_ETFS: dict[str, tuple[str, str]] = {
+    "518880.SH": ("华安黄金ETF", "商品/黄金"),
+    "513500.SH": ("博时标普500ETF", "海外权益/美股"),
+    "511010.SH": ("国泰5年国债ETF", "利率债/国债"),
+    "510880.SH": ("华泰柏瑞红利ETF", "A股高股息/红利"),
+    "513100.SH": ("国泰纳指100ETF", "海外权益/纳指"),
+    "511260.SH": ("国泰10年国债ETF", "利率债/国债"),
+}
+DEFAULT_ETF_SYNC_CODES: tuple[str, ...] = (
+    "518880.SH",
+    "513500.SH",
+    "511010.SH",
+    "510880.SH",
+    "513100.SH",
+)
 
 
 @dataclass(frozen=True)

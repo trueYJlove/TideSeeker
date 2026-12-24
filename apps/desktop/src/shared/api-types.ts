@@ -1130,6 +1130,31 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** EtfAllocationConfig */
+        EtfAllocationConfig: {
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "inverse_vol_rp" | "equal_weight";
+            /** Symbols */
+            symbols: string[];
+            /**
+             * Vol Window Days
+             * @default 60
+             */
+            vol_window_days: number;
+            /**
+             * Max Weight
+             * @default 0.5
+             */
+            max_weight: number;
+            /**
+             * Rebalance Deadband
+             * @default 0.05
+             */
+            rebalance_deadband: number;
+        };
         /** ExposureOverlay */
         ExposureOverlay: {
             /**
@@ -2073,6 +2098,7 @@ export interface components {
                 [key: string]: string;
             } | null;
             exposure_overlay?: components["schemas"]["ExposureOverlay"] | null;
+            etf_allocation?: components["schemas"]["EtfAllocationConfig"] | null;
         };
         /** StrategyConfigInput */
         StrategyConfigInput: {
@@ -2099,6 +2125,7 @@ export interface components {
                 [key: string]: string;
             } | null;
             exposure_overlay?: components["schemas"]["StrategyExposureOverlayInput"] | null;
+            etf_allocation?: components["schemas"]["StrategyEtfAllocationInput"] | null;
         };
         /** StrategyCreateRequest */
         StrategyCreateRequest: {
@@ -2121,6 +2148,31 @@ export interface components {
             /** Available Factors */
             available_factors: components["schemas"]["AvailableFactor"][];
             universe_filter_schema: components["schemas"]["UniverseFilterSchema"];
+        };
+        /** StrategyEtfAllocationInput */
+        StrategyEtfAllocationInput: {
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "inverse_vol_rp" | "equal_weight";
+            /** Symbols */
+            symbols: string[];
+            /**
+             * Vol Window Days
+             * @default 60
+             */
+            vol_window_days: number;
+            /**
+             * Max Weight
+             * @default 0.5
+             */
+            max_weight: number;
+            /**
+             * Rebalance Deadband
+             * @default 0.05
+             */
+            rebalance_deadband: number;
         };
         /** StrategyExposureOverlayInput */
         StrategyExposureOverlayInput: {

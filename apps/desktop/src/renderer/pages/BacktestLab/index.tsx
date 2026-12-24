@@ -53,6 +53,7 @@ const BOOLEAN_SETTINGS: Array<{ key: BooleanSetting; label: string }> = [
 const PAGE_SIZE = 10;
 const MF_FOCUS_V3 = 'a_share_mf_focus_v3';
 const ST_FOCUS_V2 = 'a_share_st_focus_v2';
+const ETF_RP_V1 = 'cross_asset_etf_rp_v1';
 const DIAGNOSTIC_LABELS: Record<string, string> = {
   FACTOR_UNAVAILABLE: '因子失效',
   FACTOR_WARMUP: '预热不足',
@@ -465,6 +466,7 @@ export function BacktestLabPage({
   const strategyItems = strategies.data?.items ?? [];
   const isMfFocus = strategyId === MF_FOCUS_V3;
   const isStFocus = strategyId === ST_FOCUS_V2;
+  const isEtfRp = strategyId === ETF_RP_V1;
   const coverage = useQuery({
     queryKey: ['data-coverage'],
     queryFn: () => requireApiData(window.tideseeker.api.getDataCoverage()),
@@ -473,7 +475,7 @@ export function BacktestLabPage({
     retry: false,
   });
   const noReports = coverage.data?.financial_pit?.covered_sessions === 0;
-  const defaultInterval = isMfFocus ? 20 : 5;
+  const defaultInterval = isMfFocus || isEtfRp ? 20 : 5;
   const archivedStrategies = useQuery({
     queryKey: ['strategies', 'archived'],
     queryFn: () => requireApiData(window.tideseeker.api.listStrategies({ archived: true })),
@@ -791,6 +793,9 @@ export function BacktestLabPage({
               </p>}
               {isStFocus && <p className="text-xs leading-5 text-muted">
                 {`短线宏观自适应聚焦（牛市 ≤3 支全 A / 防御期 ≤2 支主板，单行业 ≤1 支，叠加 22% 波动率槽位控仓）。默认调仓间隔为 ${numbers.rebalance_period_days || '5'} 个交易日，可在下方修改。`}
+              </p>}
+              {isEtfRp && <p className="text-xs leading-5 text-muted">
+                {`跨资产 ETF 低相关风险平价腿（黄金 518880 / 标普500 513500 / 5年国债 511010 / 红利 510880，60日反波动率加权、单只上限 50%、5% 偏离死区、免印花税）。默认调仓间隔为 ${numbers.rebalance_period_days || '20'} 个交易日，需先同步 ETF 日线（sync-etfs）。`}
               </p>}
               <div className="grid grid-cols-2 gap-3">
                 <label className="field-label">开始日期<input className="field-input" type="date" value={start} min={system.data?.market_date_bounds?.start ?? undefined} max={system.data?.market_date_bounds?.end ?? undefined} onChange={(event) => setStart(event.target.value)} /></label>

@@ -32,12 +32,11 @@ from quant_engine.api.response_schemas import (
 from quant_engine.api.schemas import ArchiveRequest, BacktestRequest
 from quant_engine.api.strategy_service import load_strategy, validate_strategy_id
 from quant_engine.backtest.portfolio import (
-    PortfolioSettings,
-    default_regime_rebalance,
+    default_portfolio_settings,
     entry_regime_attribution,
-    rebalance_interval,
 )
 from quant_engine.backtest.run import run_backtest
+from quant_engine.data.base import CROSS_ASSET_ETFS
 from quant_engine.data.store import ParquetStore
 from quant_engine.db.repositories import WorkspaceRepository
 
@@ -378,6 +377,9 @@ def _trades(
             row["ts_code"]: row["name"]
             for row in stocks.iter_rows(named=True)
         }
+        for code in codes:
+            if not names.get(code) and code in CROSS_ASSET_ETFS:
+                names[code] = CROSS_ASSET_ETFS[code][0]
     items = [{**item, "name": names.get(item["ts_code"])} for item in page.to_dicts()]
     return {"items": items, "total": total, "limit": limit, "offset": offset}
 
@@ -408,7 +410,15 @@ async def start_backtest(
         and payload.end < payload.start
     ):
         raise ApiError(400, "INVALID_ARGUMENT", "end must be on or after start")
-    bounds = await to_thread(context.store.market_date_bounds)
+    loaded = await to_thread(
+        load_strategy, payload.strategy_id, context.config.root, context.repository
+    )
+    if loaded.config.is_etf_allocation():
+        bounds = await to_thread(context.store.etf_date_bounds)
+        if bounds is None:
+            bounds = await to_thread(context.store.market_date_bounds)
+    else:
+        bounds = await to_thread(context.store.market_date_bounds)
     if bounds is None:
         raise ApiError(400, "INVALID_ARGUMENT", "No workspace market data is available")
     start, end = payload.start or bounds[0], payload.end or bounds[1]
@@ -418,20 +428,9 @@ async def start_backtest(
         payload.settings.model_dump(exclude_none=True) if payload.settings else {}
     )
     try:
-        settings_values.setdefault(
-            "rebalance_period_days", rebalance_interval(payload.strategy_id)
-        )
-        settings_values.setdefault(
-            "rebalance_on_regime_change",
-            default_regime_rebalance(payload.strategy_id),
-        )
-        settings = PortfolioSettings(**settings_values)
+        settings = default_portfolio_settings(loaded.config, settings_values)
     except (TypeError, ValueError) as error:
         raise ApiError(400, "INVALID_ARGUMENT", "Invalid portfolio settings") from error
-
-    loaded = await to_thread(
-        load_strategy, payload.strategy_id, context.config.root, context.repository
-    )
 
     def operation(
         cancel_event: Event,

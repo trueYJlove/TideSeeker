@@ -1,0 +1,25 @@
+id: cross_asset_etf_rp_v1
+version: "1"
+universe_filters: []
+etf_allocation:
+  mode: inverse_vol_rp
+  symbols:
+    - 518880.SH
+    - 513500.SH
+    - 511010.SH
+    - 510880.SH
+  vol_window_days: 60
+  max_weight: 0.50
+  rebalance_deadband: 0.05
+routes:
+  BULL_LARGE: all_weather_rp
+  BULL_SMALL: all_weather_rp
+  OSC_LARGE: all_weather_rp
+  OSC_SMALL: all_weather_rp
+  BEAR_RISK_OFF: all_weather_rp
+sub_strategies:
+  all_weather_rp:
+    top_k: 4
+    max_position_weight: 0.50
+    factors:
+      - {id: vol_20d, direction: asc, weight: 1.0}

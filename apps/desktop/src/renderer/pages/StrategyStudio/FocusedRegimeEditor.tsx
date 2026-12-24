@@ -425,6 +425,53 @@ export function FocusedRegimeEditor({
         </section>
       )}
 
+      {config.etf_allocation && (
+        <section
+          className="panel-surface space-y-2.5 p-4"
+          aria-labelledby="etf-allocation-title"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-ink" id="etf-allocation-title">
+                跨资产 ETF 配置（{config.etf_allocation.mode === 'equal_weight' ? '等权再平衡' : '反波动率风险平价'}）
+              </h3>
+              <p className="mt-0.5 text-xs text-muted">
+                独立于 A 股日线与宏观状态机；可在「YAML 配置」中克隆自定义标的与参数。
+              </p>
+            </div>
+            <span className="rounded bg-surface px-2 py-0.5 font-mono text-[11px] font-medium text-secondary">
+              单只上限 {Math.round((config.etf_allocation.max_weight ?? 0.5) * 100)}%
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
+            <div className="rounded-lg border border-line bg-surface/40 px-3 py-2">
+              <div className="text-muted">配置标的</div>
+              <div className="mt-1 font-mono font-semibold text-ink">
+                {config.etf_allocation.symbols.join(' · ')}
+              </div>
+            </div>
+            <div className="rounded-lg border border-line bg-surface/40 px-3 py-2">
+              <div className="text-muted">波动率窗口</div>
+              <div className="mt-1 font-mono font-semibold text-ink">
+                {config.etf_allocation.vol_window_days ?? 60} 个交易日
+              </div>
+            </div>
+            <div className="rounded-lg border border-line bg-surface/40 px-3 py-2">
+              <div className="text-muted">单只权重上限</div>
+              <div className="mt-1 font-mono font-semibold text-ink">
+                {Math.round((config.etf_allocation.max_weight ?? 0.5) * 100)}%
+              </div>
+            </div>
+            <div className="rounded-lg border border-line bg-surface/40 px-3 py-2">
+              <div className="text-muted">偏离再平衡死区</div>
+              <div className="mt-1 font-mono font-semibold text-ink">
+                {Math.round((config.etf_allocation.rebalance_deadband ?? 0.05) * 100)}%
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
       <section
         className="panel-surface overflow-hidden"
         aria-labelledby="focused-substrategy-title"

@@ -95,6 +95,24 @@ _TABLES = {
         ),
         ("index_code", "trade_date"),
     ),
+    "etf_bars": _Table(
+        "market/etf_bars/part.parquet",
+        pl.Schema(
+            {
+                "ts_code": pl.String,
+                "trade_date": pl.Date,
+                "open": pl.Float64,
+                "high": pl.Float64,
+                "low": pl.Float64,
+                "close": pl.Float64,
+                "pre_close": pl.Float64,
+                "adj_factor": pl.Float64,
+                "volume": pl.Float64,
+                "amount": pl.Float64,
+            }
+        ),
+        ("ts_code", "trade_date"),
+    ),
     "stock_basic": _Table(
         "reference/stock_basic.parquet",
         pl.Schema(
@@ -451,6 +469,16 @@ class SnapshotReader:
             _check_parquet(path, table)
         return _daily_bar_date_bounds(paths)
 
+    def etf_date_bounds(self) -> tuple[date, date] | None:
+        """Find available trading dates in the isolated etf_bars table."""
+        table = _TABLES["etf_bars"]
+        paths = self._store._files("etf_bars", table)
+        if not paths:
+            return None
+        for path in paths:
+            _check_parquet(path, table)
+        return _daily_bar_date_bounds(paths)
+
     def __call__(self, name: str, *, start: date | None = None) -> pl.DataFrame:
         lower = start or self._start if "trade_date" in _TABLES[name].schema else None
         return (
@@ -678,6 +706,11 @@ class ParquetStore:
         """Find available trading dates without materializing the quote columns."""
         with self.read_snapshot() as read:
             return read.market_date_bounds()
+
+    def etf_date_bounds(self) -> tuple[date, date] | None:
+        """Return the earliest and latest published etf_bars session."""
+        with self.read_snapshot() as read:
+            return read.etf_date_bounds()
 
     @contextmanager
     def read_snapshot(self, *, start: date | None = None) -> Iterator[SnapshotReader]:
