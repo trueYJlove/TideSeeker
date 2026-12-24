@@ -494,6 +494,7 @@ function ContributionDock({ candidate, snapshot, onClose, onUpdateCandidate, onO
       backgroundColor: palette.tooltipBg,
       borderColor: palette.tooltipBorder,
       textStyle: { color: palette.tooltipText, fontSize: 12 },
+      extraCssText: `box-shadow: ${palette.tooltipShadow};`,
       formatter: (input: unknown) => {
         const params = Array.isArray(input) ? input as Array<{ axisValue?: unknown; dataIndex?: unknown; value?: unknown; data?: unknown }> : [];
         const first = params[0];
@@ -890,7 +891,7 @@ function CandidateRow({
       <td className="px-3 py-2">
         <div className="flex items-center gap-0.5">
           <button
-            className="icon-button !min-h-7 !min-w-7 opacity-70 transition-opacity hover:bg-surface-raised group-hover:opacity-100 group-focus-within:opacity-100"
+            className="icon-button !min-h-7 !min-w-7 text-secondary opacity-90 transition-opacity hover:bg-surface-raised hover:text-ink hover:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
             type="button"
             title="个股归因"
             onClick={(event) => { stopRowClick(event); onOpenStock?.(stockContext); }}
@@ -899,7 +900,7 @@ function CandidateRow({
             <span className="sr-only">个股归因</span>
           </button>
           <button
-            className="icon-button !min-h-7 !min-w-7 opacity-70 transition-opacity hover:bg-surface-raised group-hover:opacity-100 group-focus-within:opacity-100"
+            className="icon-button !min-h-7 !min-w-7 text-secondary opacity-90 transition-opacity hover:bg-surface-raised hover:text-ink hover:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
             type="button"
             title="记一笔交易"
             onClick={(event) => { stopRowClick(event); onCreateJournalDraft?.({ tsCode: candidate.ts_code, snapshotId: snapshot.id, signalDate: snapshot.trade_date }); }}
@@ -917,7 +918,7 @@ function CandidateRow({
                 setSaveError(null);
                 onToggleMark();
               }}
-              className={`icon-button !min-h-7 !min-w-7 transition-opacity ${markOpen || candidate.user_action ? 'bg-tide-soft text-tide-ink opacity-100' : 'opacity-70 hover:bg-surface-raised group-hover:opacity-100 group-focus-within:opacity-100'}`}
+              className={`icon-button !min-h-7 !min-w-7 transition-opacity ${markOpen || candidate.user_action ? 'bg-tide-soft text-tide-ink opacity-100' : 'text-secondary opacity-90 hover:bg-surface-raised hover:text-ink hover:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100'}`}
             >
               <Tag size={14} aria-hidden="true" />
               <span className="sr-only">行内标记</span>
@@ -1293,8 +1294,8 @@ export function TodayDashboardPage({
             {submitting ? '正在生成…' : '生成候选清单'}
           </button>
         </form>
-        <div className="mt-3 flex flex-wrap items-end justify-between gap-2.5 border-t border-line pt-3 min-[1400px]:mt-2.5 min-[1400px]:border-l min-[1400px]:border-t-0 min-[1400px]:pl-5 min-[1400px]:pt-0">
-          <label className="flex min-w-[220px] flex-1 flex-col gap-1.5 text-xs font-medium text-secondary">
+        <div className="mt-3 flex flex-wrap items-end gap-2.5 border-t border-line pt-3 min-[1400px]:mt-2.5 min-[1400px]:border-l min-[1400px]:border-t-0 min-[1400px]:pl-5 min-[1400px]:pt-0">
+          <label className="flex min-w-[180px] flex-1 flex-col gap-1.5 text-xs font-medium text-secondary">
             历史快照
             <select aria-label="历史快照" disabled={submitting || snapshotsQuery.isLoading} className="field-input !min-h-9" value={selectedSnapshotId === null ? '' : String(selectedSnapshotId)} onChange={(event) => selectSnapshot(event.target.value)}>
               <option value="">选择历史快照…</option>

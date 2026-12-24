@@ -181,7 +181,7 @@ export function App() {
         <TopStatusBar onOpenDataCenter={openDataCenter} />
         <div ref={mainScrollRef} className="app-main-scroll flex min-h-0 flex-1 flex-col overflow-y-auto">
           <JobProgressBar />
-          <main className="mx-auto w-full max-w-[153rem] flex-1 px-6 py-5" id="main-content">
+          <main className="mx-auto w-full max-w-[153rem] flex-1 px-4 py-4 lg:px-6 lg:py-5" id="main-content">
             {activePage === 'backtest' && (
               <BacktestLabPage
                 historyView={historyView}

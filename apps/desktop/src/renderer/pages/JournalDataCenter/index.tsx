@@ -376,16 +376,16 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
               </div>
             ) : (
               <div className={`workspace-table overflow-auto transition-opacity duration-150 ${tradesQuery.isPlaceholderData ? 'opacity-80' : 'opacity-100'}`}>
-                <table className="min-w-[920px] w-full text-left text-xs">
+                <table className="min-w-[820px] w-full text-left text-xs">
                   <thead className="sticky top-0 z-[1] bg-surface text-xs font-medium text-muted"><tr>{(['证券', '入场日 / 价格', '平仓日 / 价格', '税前毛收益', '相对 Top-K', '排名 / 入场状态', '备注', '操作'] as const).map((label, index) => <th className={`px-3 py-3 ${index >= 1 && index <= 4 ? 'text-right' : ''}`} key={label}>{label}</th>)}</tr></thead>
                   <tbody>{trades.map((trade) => (
                     <tr className="border-t border-line/70 hover:bg-surface" key={trade.id}>
                       <td className="whitespace-nowrap px-3 py-3">
                         <div className="flex items-center gap-2">
                           <button className="font-mono font-semibold text-tide-ink underline-offset-2 hover:underline" type="button" onClick={() => onOpenStock({ tsCode: trade.ts_code, ...(trade.snapshot_id !== null ? { snapshotId: trade.snapshot_id } : {}), tradeDate: trade.entry_date, source: 'journal', returnTo: 'journal' })}>{trade.ts_code}</button>
-                          <span className={`text-xs font-semibold ${trade.exit_date ? 'text-muted' : 'text-tide-ink'}`}>{trade.exit_date ? '已平仓' : '持仓中'}</span>
+                          <span className={`rounded px-1.5 py-0.5 text-xs font-medium ${trade.exit_date ? 'bg-surface-raised text-muted' : 'bg-status-ok-soft text-status-ok'}`}>{trade.exit_date ? '已平仓' : '持仓中'}</span>
                         </div>
-                        <div className="mt-1 text-xs tabular-nums text-muted">{trade.entry_shares} 股</div>
+                        <div className="mt-1 text-xs tabular-nums text-muted">{formatNullableNumber(trade.entry_shares, 0)} 股</div>
                       </td>
                       <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums">{trade.entry_date}<div className="mt-1 text-muted">¥{formatFixedNumber(trade.entry_price, 2)}</div></td>
                       <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums">{trade.exit_date ?? '—'}<div className="mt-1 text-muted">{trade.exit_price === null ? '—' : `¥${formatFixedNumber(trade.exit_price, 2)}`}</div></td>
@@ -468,14 +468,16 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
             ) : null}
           </section>
 
-          <section className="grid grid-cols-1 gap-5 xl:grid-cols-[min(36%,36rem)_minmax(0,1fr)]">
-            <div className="panel-surface p-5" aria-labelledby="sync-form-title">
-              <div className="mb-4 flex items-center gap-2"><ArrowDownToLine size={16} strokeWidth={1.6} className="text-muted" aria-hidden="true" /><div><h2 className="text-base font-semibold text-ink" id="sync-form-title">增量同步</h2><p className="mt-0.5 text-xs text-muted">任务在本机后台执行，可在顶部查看进度。</p></div></div>
-              <SyncForm dateBounds={systemQuery.data?.market_date_bounds} tushareConfigured={systemQuery.data?.tushare_configured} ready={ready} syncBlocked={syncBlocked} />
-            </div>
+          <div className="datacenter-split">
+            <section className="datacenter-split-grid">
+              <div className="panel-surface p-5" aria-labelledby="sync-form-title">
+                <div className="mb-4 flex items-center gap-2"><ArrowDownToLine size={16} strokeWidth={1.6} className="text-muted" aria-hidden="true" /><div><h2 className="text-base font-semibold text-ink" id="sync-form-title">增量同步</h2><p className="mt-0.5 text-xs text-muted">任务在本机后台执行，可在顶部查看进度。</p></div></div>
+                <SyncForm dateBounds={systemQuery.data?.market_date_bounds} tushareConfigured={systemQuery.data?.tushare_configured} ready={ready} syncBlocked={syncBlocked} />
+              </div>
 
-            <SyncHistory tushareConfigured={systemQuery.data?.tushare_configured} />
-          </section>
+              <SyncHistory tushareConfigured={systemQuery.data?.tushare_configured} />
+            </section>
+          </div>
         </section>
       )}
 
@@ -500,7 +502,7 @@ function TradeDialog({ form, setForm, editingTrade, signalDate, saving, error, o
     <FormDialog titleId="trade-dialog-title" onDismiss={onClose} busy={saving} wide dismissOnBackdrop>
         <div className="flex items-start justify-between gap-4"><div><h2 className="text-lg font-semibold text-ink" id="trade-dialog-title">{editingTrade ? '编辑 / 平仓' : '记录新交易'}</h2></div><button className="button-secondary button-sm" type="button" onClick={onClose} disabled={saving}>取消</button></div>
         {signalDate && !editingTrade && <div className="mt-4 rounded-lg bg-tide-soft/70 px-3 py-2 text-xs text-ink" role="status">来源信号日（只读）：<strong>{signalDate}</strong>。实际入场日可按成交情况调整。</div>}
-        {editingTrade && <div className="mt-4 rounded-lg bg-surface px-3 py-2 text-xs text-muted">{editingTrade.ts_code} · 入场 {editingTrade.entry_date} · {editingTrade.entry_shares} 股。已保存的入场信息为只读，可编辑平仓信息与备注。</div>}
+        {editingTrade && <div className="mt-4 rounded-lg bg-surface px-3 py-2 text-xs text-muted">{editingTrade.ts_code} · 入场 {editingTrade.entry_date} · {formatNullableNumber(editingTrade.entry_shares, 0)} 股。已保存的入场信息为只读，可编辑平仓信息与备注。</div>}
         <form className="mt-5 space-y-4" onSubmit={onSubmit}>
           <fieldset disabled={saving} className="grid gap-4 sm:grid-cols-3">
             <StockPicker mode="entry" value={form.tsCode} onChange={changeCode} onSelect={changeCode} disabled={Boolean(editingTrade) || saving} />

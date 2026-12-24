@@ -33,6 +33,7 @@ export function FactorContributionChart({ items }: { items: Contribution[] }) {
       backgroundColor: palette.tooltipBg,
       borderColor: palette.tooltipBorder,
       textStyle: { color: palette.tooltipText, fontSize: 12 },
+      extraCssText: `box-shadow: ${palette.tooltipShadow};`,
       formatter: (input: unknown) => {
         const params = Array.isArray(input)
           ? input as Array<{ axisValue?: unknown; dataIndex?: unknown }>

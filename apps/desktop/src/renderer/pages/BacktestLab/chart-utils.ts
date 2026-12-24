@@ -74,6 +74,7 @@ export function buildNavChartOption(items: NavPoint[], theme: ResolvedTheme = 'l
       backgroundColor: palette.tooltipBg,
       borderColor: palette.tooltipBorder,
       textStyle: { color: palette.tooltipText, fontSize: 12 },
+      extraCssText: `box-shadow: ${palette.tooltipShadow};`,
       formatter: (input: unknown) => {
         const params = Array.isArray(input) ? input as Array<{ axisValue?: unknown; seriesName?: unknown; data?: unknown }> : [];
         const index = dates.indexOf(String(params[0]?.axisValue ?? ''));

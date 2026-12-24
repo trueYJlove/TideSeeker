@@ -484,6 +484,25 @@ def _execute_buy(
     return cash_change
 
 
+def _estimate_etf_slippage_cost(trades: pl.DataFrame, book: _EtfBook) -> float:
+    if trades.is_empty():
+        return 0.0
+    cost = 0.0
+    for code, trade_day, opening, fill, shares in trades.select(
+        "ts_code", "trade_date", "raw_open", "fill_price", "adj_shares"
+    ).iter_rows():
+        if opening is None or not isinstance(trade_day, date):
+            continue
+        quote = book.get(str(code), trade_day)
+        if quote is None:
+            continue
+        af = quote[2]
+        if af <= 0:
+            continue
+        cost += abs(float(fill) - float(opening) * af) * float(shares)
+    return cost
+
+
 def simulate_etf_portfolio(
     etf_bars: pl.DataFrame,
     sessions: Sequence[date],
@@ -507,6 +526,20 @@ def simulate_etf_portfolio(
         "total_score": pl.Float64,
     }
     if not eval_days:
+        empty_audit: PortfolioAudit = {
+            "initial_cash": settings.initial_cash,
+            "final_equity": settings.initial_cash,
+            "total_return": 0.0,
+            "total_commission": 0.0,
+            "total_stamp_duty": 0.0,
+            "estimated_slippage_cost": 0.0,
+            "total_turnover": 0.0,
+            "trade_count": 0,
+            "active_signal_days": 0,
+            "empty_signal_days": 0,
+            "factor_coverage_summary": {},
+            "entry_regime_attribution": {},
+        }
         return (
             pl.DataFrame(schema=rank_schema),
             ValidationResult(
@@ -514,7 +547,7 @@ def simulate_etf_portfolio(
                 PortfolioResult(
                     pl.DataFrame(schema=_NAV_SCHEMA),
                     pl.DataFrame(schema=_TRADE_SCHEMA),
-                    {},
+                    empty_audit,
                 ),
             ),
         )
@@ -545,6 +578,8 @@ def simulate_etf_portfolio(
     nav_rows: list[tuple[object, ...]] = []
     rank_rows: list[tuple[object, ...]] = []
     last_signal_day: date | None = None
+    active_signal_days = 0
+    empty_signal_days = 0
 
     for idx, day in enumerate(eval_days):
         if pending_target is not None:
@@ -612,6 +647,10 @@ def simulate_etf_portfolio(
 
         if idx % settings.rebalance_period_days == 0:
             rows = _weights_from_book(book, alloc, day)
+            if rows:
+                active_signal_days += 1
+            else:
+                empty_signal_days += 1
             rank_rows.extend(
                 (
                     str(r["ts_code"]),
@@ -640,10 +679,40 @@ def simulate_etf_portfolio(
         if rank_rows
         else pl.DataFrame(schema=rank_schema)
     )
+    final_equity = (
+        float(daily_nav["equity"][-1])
+        if not daily_nav.is_empty()
+        else settings.initial_cash
+    )
+    total_commission = (
+        float(trade_frame["commission"].sum()) if not trade_frame.is_empty() else 0.0
+    )
+    total_stamp_duty = (
+        float(trade_frame["stamp_duty"].sum()) if not trade_frame.is_empty() else 0.0
+    )
+    mean_equity = daily_nav["equity"].mean() if not daily_nav.is_empty() else None
+    average_equity = (
+        float(mean_equity)
+        if isinstance(mean_equity, (int, float))
+        else settings.initial_cash
+    )
+    total_turnover = (
+        float(trade_frame["gross_value"].sum()) / average_equity
+        if average_equity > 0 and not trade_frame.is_empty()
+        else 0.0
+    )
     audit: PortfolioAudit = {
         **counters,
         "trade_count": len(trades),
-        "empty_signal_days": 0,
+        "initial_cash": settings.initial_cash,
+        "final_equity": final_equity,
+        "total_return": final_equity / settings.initial_cash - 1.0,
+        "total_commission": total_commission,
+        "total_stamp_duty": total_stamp_duty,
+        "estimated_slippage_cost": _estimate_etf_slippage_cost(trade_frame, book),
+        "total_turnover": total_turnover,
+        "active_signal_days": active_signal_days,
+        "empty_signal_days": empty_signal_days,
         "factor_coverage_summary": {},
         "entry_regime_attribution": entry_regime_attribution(daily_nav, trade_frame),
     }

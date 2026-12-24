@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { themeStore } from '../../src/renderer/lib/theme';
+import { getChartPalette } from '../../src/renderer/lib/chart-theme';
 
 describe('themeStore', () => {
   const setTheme = vi.fn(async () => ({ status: 'ok' }));
@@ -61,5 +62,17 @@ describe('themeStore', () => {
       window.cancelAnimationFrame = origCancelRaf;
       document.documentElement.classList.remove('theme-switching');
     }
+  });
+
+  it('elevates dark chart tooltip surface above card panel background', () => {
+    themeStore.setPreference('dark');
+    const darkPalette = getChartPalette('dark');
+    expect(darkPalette.tooltipBg).toBe('#1f2e3d');
+    expect(darkPalette.tooltipShadow).toContain('rgba(0, 0, 0');
+
+    themeStore.setPreference('light');
+    const lightPalette = getChartPalette('light');
+    expect(lightPalette.tooltipBg).toBe('#ffffff');
+    expect(lightPalette.tooltipShadow).toContain('rgba(13, 27, 36');
   });
 });

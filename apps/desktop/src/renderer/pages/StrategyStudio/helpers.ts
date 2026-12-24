@@ -14,7 +14,7 @@ export type ValidationIssue = components['schemas']['StrategyValidationError'];
 export type UniverseFilter = components['schemas']['UniverseFilter'];
 export type FilterSchema = components['schemas']['UniverseFilterSchema'];
 export type FilterOperator = UniverseFilter['op'];
-export type WorkspaceTab = 'regimes' | 'filters' | 'yaml';
+export type WorkspaceTab = 'regimes' | 'risk' | 'filters' | 'yaml';
 
 export const EMPTY_STRATEGY_ITEMS: StrategyMetadata[] = [];
 

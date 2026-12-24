@@ -44,6 +44,7 @@ export interface ChartPalette {
   tooltipBg: string;
   tooltipBorder: string;
   tooltipText: string;
+  tooltipShadow: string;
   regimeColors: Record<RegimeName, string>;
 }
 
@@ -65,6 +66,7 @@ const LIGHT_PALETTE: ChartPalette = {
   tooltipBg: '#ffffff',
   tooltipBorder: '#d6dfe7',
   tooltipText: '#0d1b24',
+  tooltipShadow: '0 8px 24px rgba(13, 27, 36, 0.12)',
   regimeColors: REGIME_COLORS,
 };
 
@@ -83,9 +85,10 @@ const DARK_PALETTE: ChartPalette = {
   zeroLine: '#9ab0c2',
   suspendedArea: 'rgba(154, 176, 194, 0.18)',
   suspendedLabel: '#b0c2d2',
-  tooltipBg: '#111a23',
-  tooltipBorder: 'rgba(214, 234, 248, 0.14)',
+  tooltipBg: '#1f2e3d',
+  tooltipBorder: 'rgba(214, 234, 248, 0.22)',
   tooltipText: '#eaf2f8',
+  tooltipShadow: '0 10px 28px rgba(0, 0, 0, 0.48)',
   regimeColors: REGIME_COLORS_DARK,
 };
 
@@ -128,6 +131,8 @@ export function getChartPalette(theme: ResolvedTheme = 'light'): ChartPalette {
   }
 
   const line = style.getPropertyValue('--ts-line').trim() || fallback.axisLine;
+  const lineStrong = style.getPropertyValue('--ts-line-strong').trim();
+  const surfaceRaised = readRgbTriplet(style, '--ts-surface-raised');
   const bullLarge = readRgbTriplet(style, '--ts-regime-bull-large');
   const bullSmall = readRgbTriplet(style, '--ts-regime-bull-small');
   const oscLarge = readRgbTriplet(style, '--ts-regime-osc-large');
@@ -149,8 +154,8 @@ export function getChartPalette(theme: ResolvedTheme = 'light'): ChartPalette {
     zeroLine: isDark ? rgbToHex(muted) : fallback.zeroLine,
     suspendedArea: rgbToRgba(muted, isDark ? 0.18 : 0.13),
     suspendedLabel: isDark ? rgbToHex(secondary) : rgbToHex(muted),
-    tooltipBg: rgbToHex(panel),
-    tooltipBorder: line,
+    tooltipBg: isDark ? (surfaceRaised ? rgbToHex(surfaceRaised) : fallback.tooltipBg) : rgbToHex(panel),
+    tooltipBorder: isDark ? (lineStrong || fallback.tooltipBorder) : line,
     tooltipText: rgbToHex(ink),
     regimeColors: {
       BULL_LARGE: bullLarge ? rgbToRgba(bullLarge, isDark ? 0.13 : 0.08) : fallback.regimeColors.BULL_LARGE,

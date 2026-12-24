@@ -217,7 +217,7 @@ describe('StockDetail', () => {
     let series = (option as { series: Array<{ type: string; data?: unknown[]; markArea?: { data?: unknown[] }; markLine?: { data?: unknown[] } }> }).series;
     let candle = series.find((item) => item.type === 'candlestick');
     const volume = series.find((item) => item.type === 'bar');
-    expect(candle?.data?.[0]).toBeNull();
+    expect(candle?.data?.[0]).toEqual([null, null, null, null]);
     expect((volume?.data?.[0] as { value?: number }).value).toBe(0);
     expect(JSON.stringify(candle?.markArea?.data)).toContain('停牌');
     expect(candle?.markLine).toBeUndefined();

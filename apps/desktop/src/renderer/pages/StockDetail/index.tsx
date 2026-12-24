@@ -92,7 +92,7 @@ function useStockChart(bars: StockBar[], adjust: AdjustMode, attribution: StockA
         { left: 64, right: 28, top: '73%', bottom: 30 },
       ],
       axisPointer: { link: [{ xAxisIndex: [0, 1] }] },
-      tooltip: { trigger: 'axis', axisPointer: { type: 'cross' }, backgroundColor: palette.tooltipBg, borderColor: palette.tooltipBorder, textStyle: { color: palette.tooltipText, fontSize: 12 }, formatter },
+      tooltip: { trigger: 'axis', axisPointer: { type: 'cross' }, backgroundColor: palette.tooltipBg, borderColor: palette.tooltipBorder, textStyle: { color: palette.tooltipText, fontSize: 12 }, extraCssText: `box-shadow: ${palette.tooltipShadow};`, formatter },
       xAxis: [
         { type: 'category', data: dates, boundaryGap: true, axisLabel: { show: false }, axisLine: { lineStyle: { color: palette.axisLine } } },
         { type: 'category', gridIndex: 1, data: dates, boundaryGap: true, axisLabel: { color: palette.axisLabel, hideOverlap: true }, axisLine: { lineStyle: { color: palette.axisLine } } },
@@ -109,9 +109,9 @@ function useStockChart(bars: StockBar[], adjust: AdjustMode, attribution: StockA
         {
           name: '日线', type: 'candlestick', xAxisIndex: 0, yAxisIndex: 0,
           data: bars.map((bar) => {
-            if (bar.is_suspended) return null;
+            if (bar.is_suspended) return [null, null, null, null];
             const values = [bar.open, bar.close, bar.low, bar.high].map(finite);
-            return values.every((value) => value !== null) ? values : null;
+            return values.every((value) => value !== null) ? values : [null, null, null, null];
           }) as never,
           itemStyle: {
             color: 'transparent',
@@ -249,18 +249,22 @@ export function StockDetailPage({ context, onContextChange, onReturn, onCreateJo
 
   return (
     <div>
-      <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
-        <div><h1 className="page-title">个股归因详情</h1><p className="mt-2 text-sm leading-6 text-muted">查看本地日线、市场状态、风险审计与可追溯的策略因子贡献。</p></div>
-        {context?.returnTo && <button className="button-secondary" type="button" onClick={onReturn}><ArrowLeft size={15} aria-hidden="true" />返回来源页</button>}
-      </div>
-
-      <section className="panel-surface mb-5 p-4">
-        <div className="flex flex-wrap items-end gap-3">
-          <StockPicker mode="detail" value={codeInput} onChange={setCodeInput} onSelect={selectStock} disabled={!ready} />
-          <button className="button-secondary" type="button" onClick={() => { if (canCreateFromContext) onCreateJournalDraft({ tsCode: selectedCode, ...(context?.snapshotId !== undefined ? { snapshotId: context.snapshotId } : {}), ...(markDate ? { signalDate: markDate } : {}) }); }} disabled={!ready || !canCreateFromContext}><Plus size={15} aria-hidden="true" />记一笔交易</button>
+      <div className="mb-3 flex flex-wrap items-end justify-between gap-x-5 gap-y-3">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            <h1 className="page-title">个股归因详情</h1>
+            {context?.returnTo && <button className="inline-flex items-center gap-1 text-xs font-medium text-tide-ink hover:underline" type="button" onClick={onReturn}><ArrowLeft size={13} aria-hidden="true" />返回来源页</button>}
+          </div>
+          <p className="mt-1 text-xs text-muted">
+            查看本地日线、市场状态、风险审计与策略因子贡献
+            {context && selectedCode ? ` · 来源：${sourceLabel}${markDate ? ` · 信号日 ${markDate}` : ''}` : ''}
+          </p>
         </div>
-        {context && selectedCode && <p className="mt-2 text-xs text-muted">来源：{sourceLabel}{markDate ? ` · 信号日 ${markDate}` : ''}</p>}
-      </section>
+        <div className="flex w-full max-w-xl flex-wrap items-end gap-2.5 sm:flex-nowrap lg:w-auto lg:min-w-[420px]">
+          <StockPicker mode="detail" value={codeInput} onChange={setCodeInput} onSelect={selectStock} disabled={!ready} />
+          <button className="button-secondary shrink-0" type="button" onClick={() => { if (canCreateFromContext) onCreateJournalDraft({ tsCode: selectedCode, ...(context?.snapshotId !== undefined ? { snapshotId: context.snapshotId } : {}), ...(markDate ? { signalDate: markDate } : {}) }); }} disabled={!ready || !canCreateFromContext}><Plus size={15} aria-hidden="true" />记一笔交易</button>
+        </div>
+      </div>
 
       {displayError && (
         <div className="mb-5">
@@ -323,7 +327,7 @@ export function StockDetailPage({ context, onContextChange, onReturn, onCreateJo
             {adjust === 'none' && <p className="mt-1.5 text-xs text-muted">不复权模式会叠加本地成交记录价格与最新涨跌停参考线。</p>}
           </section>
 
-          <section className="grid gap-5 lg:grid-cols-[minmax(0,1.15fr)_minmax(320px,.85fr)]">
+          <section className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1.15fr)_minmax(320px,.85fr)]">
             <div className="space-y-5">
               <section className="panel-surface p-5" aria-labelledby="attribution-title">
                 <div className="mb-4 flex flex-wrap items-baseline justify-between gap-3">
@@ -378,7 +382,7 @@ export function StockDetailPage({ context, onContextChange, onReturn, onCreateJo
 
               <section className="panel-surface p-5" aria-labelledby="related-trades-title">
                 <div className="flex items-center justify-between gap-3"><div className="flex items-center gap-2"><Activity size={16} strokeWidth={1.6} className="text-muted" aria-hidden="true" /><h2 className="text-base font-semibold text-ink" id="related-trades-title">个人交易记录</h2></div><button className="text-xs font-semibold text-tide-ink hover:underline" type="button" onClick={() => onCreateJournalDraft({ tsCode: selectedCode, ...(context?.snapshotId !== undefined ? { snapshotId: context.snapshotId } : {}), ...(markDate ? { signalDate: markDate } : {}) })} disabled={!ready}>记一笔</button></div>
-                {attribution?.related_trades.length ? <ul className="mt-3 divide-y divide-line">{attribution.related_trades.map((trade) => <li className="flex items-center justify-between gap-3 py-2.5 text-xs tabular-nums" key={trade.id}><span>{trade.entry_date} · {trade.exit_date ? '已平仓' : '持仓中'} · {trade.entry_shares} 股</span><span className={`font-semibold ${changeTone(trade.realized_return_pct)}`}>{formatFixedPercent(trade.realized_return_pct)}</span></li>)}</ul> : <p className="mt-3 rounded-lg bg-surface px-3 py-3 text-xs text-muted" role="status">暂无该证券的人工交易记录。</p>}
+                {attribution?.related_trades.length ? <ul className="mt-3 divide-y divide-line">{attribution.related_trades.map((trade) => <li className="flex items-center justify-between gap-3 py-2.5 text-xs tabular-nums" key={trade.id}><span>{trade.entry_date} · {trade.exit_date ? '已平仓' : '持仓中'} · {formatNullableNumber(trade.entry_shares, 0)} 股</span><span className={`font-semibold ${changeTone(trade.realized_return_pct)}`}>{formatFixedPercent(trade.realized_return_pct)}</span></li>)}</ul> : <p className="mt-3 rounded-lg bg-surface px-3 py-3 text-xs text-muted" role="status">暂无该证券的人工交易记录。</p>}
               </section>
             </div>
           </section>

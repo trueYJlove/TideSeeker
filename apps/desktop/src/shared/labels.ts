@@ -57,6 +57,27 @@ const SYNC_STATUS_LABELS: Record<string, string> = {
   CANCELLED: '已取消',
 };
 
+const FACTOR_CATEGORY_LABELS: Record<string, string> = {
+  volume: '量价',
+  fundamental: '基本面',
+  momentum: '动量',
+  volatility: '波动',
+  quality: '质量',
+  trend: '趋势',
+  sentiment: '情绪',
+  liquidity: '流动性',
+  value: '估值',
+  growth: '成长',
+  risk: '风控',
+  price: '价格',
+  technical: '技术',
+};
+
+const EXPOSURE_MODE_LABELS: Record<string, string> = {
+  vol_prop: '波动率比例控仓',
+  vol_slot: '波动率槽位控仓',
+};
+
 const FACTOR_LABELS: Record<string, string> = {
   rps_20d: '20 日相对强度',
   trend_r2_slope_60d: '趋势斜率',
@@ -122,6 +143,33 @@ export function syncRunStatusLabel(status: string): string {
 
 export function factorLabel(factorId: string): string {
   return FACTOR_LABELS[factorId] ?? factorId;
+}
+
+export function factorCategoryLabel(category: string | null | undefined): string {
+  if (!category) return '未分类';
+  const normalized = category.trim().toLowerCase();
+  return FACTOR_CATEGORY_LABELS[normalized] ?? category;
+}
+
+export function exposureModeLabel(mode: string | null | undefined): string {
+  if (!mode) return '—';
+  const normalized = mode.trim().toLowerCase();
+  return EXPOSURE_MODE_LABELS[normalized] ?? mode;
+}
+
+export function formatFactorOptionLabel(factor: {
+  display_name: string;
+  category: string;
+  lookback_days: number;
+}): string {
+  const category = factorCategoryLabel(factor.category);
+  const days = factor.lookback_days;
+  const hasLookback = days > 0
+    && !factor.display_name.includes(`${days} 日`)
+    && !factor.display_name.includes(`${days}日`);
+  return hasLookback
+    ? `${factor.display_name} · ${category} · ${days} 日`
+    : `${factor.display_name} · ${category}`;
 }
 
 export function formatDiagnosticWarningMessage(warning: { code: string; message: string }): string {

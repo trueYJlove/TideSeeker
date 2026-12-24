@@ -964,4 +964,31 @@ describe('BacktestLab delayed responses', () => {
     fireEvent.click(screen.getByRole('button', { name: '组合成本与约束' }));
     expect(screen.getByPlaceholderText('默认 5 日')).toBeTruthy();
   });
+
+  it('formats small quantile excess returns with 2 decimals, hides zero markLine label, and rounds negative bar bottoms', async () => {
+    const api = defaultApi();
+    api.getBacktestQuantiles.mockResolvedValue({
+      data: {
+        total: 2,
+        items: [
+          { ...quantile('ALL', 'ALL'), quantile: 1, mean_excess_return: 0.0012 },
+          { ...quantile('ALL', 'ALL'), quantile: 5, mean_excess_return: -0.0024 },
+        ],
+      },
+    });
+    renderPage(api);
+    await screen.findByRole('img', { name: '分位组超额收益柱状图' });
+    const latestOption = chartMocks.quantileChart.setOption.mock.calls.at(-1)?.[0] as {
+      yAxis?: { axisLabel?: { formatter?: (value: number) => string } };
+      series?: Array<{
+        data?: Array<{ itemStyle?: { borderRadius?: number[] } }>;
+        markLine?: { label?: { show?: boolean } };
+      }>;
+    };
+    expect(latestOption.yAxis?.axisLabel?.formatter?.(0.0005)).toBe('0.05%');
+    expect(latestOption.yAxis?.axisLabel?.formatter?.(0)).toBe('0%');
+    expect(latestOption.series?.[0]?.markLine?.label?.show).toBe(false);
+    expect(latestOption.series?.[0]?.data?.[0]?.itemStyle?.borderRadius).toEqual([4, 4, 0, 0]);
+    expect(latestOption.series?.[0]?.data?.[1]?.itemStyle?.borderRadius).toEqual([0, 0, 4, 4]);
+  });
 });

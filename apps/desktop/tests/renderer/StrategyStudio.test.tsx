@@ -249,7 +249,10 @@ describe('StrategyStudio', () => {
     expect(screen.queryByRole('button', { name: '保存变更' })).toBeNull();
     expect(screen.queryByRole('button', { name: '停用策略' })).toBeNull();
     expect(screen.queryByRole('button', { name: '更多操作' })).toBeNull();
-    expect(screen.getByLabelText('五态路由 BEAR_RISK_OFF')).toHaveProperty('disabled', true);
+    expect(screen.queryByLabelText('五态路由 BEAR_RISK_OFF')).toBeNull();
+    expect(screen.queryByLabelText('top_k bull_large')).toBeNull();
+    expect(screen.queryByRole('button', { name: '添加因子' })).toBeNull();
+    expect(screen.getByRole('button', { name: /风险防御.*bear_risk_off/ })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '复制为自定义策略' }));
     const dialog = await screen.findByRole('dialog');
@@ -271,16 +274,21 @@ describe('StrategyStudio', () => {
   it('maps all five regimes, focuses one sub-strategy at a time, requires direction when null, and shows weight sum', async () => {
     renderPage();
     expect(await screen.findByRole('heading', { name: 'a_share_mf_focus_v3' })).toBeTruthy();
-    expect(screen.getByLabelText('五态路由 BEAR_RISK_OFF')).toHaveProperty('value', 'bear_risk_off');
+    expect(screen.getByRole('button', { name: /风险防御.*bear_risk_off/ })).toBeTruthy();
+    expect(screen.getByText('未指定')).toBeTruthy();
+    expect(screen.getByText(/权重和 0\.6000/)).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'osc_large' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /大盘震荡/ }));
+    expect(await screen.findByRole('heading', { name: 'osc_large' })).toBeTruthy();
+    expect(screen.getByText(/目标入选/).textContent).toBe('目标入选 4 只');
+
+    fireEvent.click(screen.getByRole('button', { name: /custom_alpha/ }));
+    await screen.findByRole('heading', { name: 'custom_alpha' });
     const direction = screen.getByLabelText('方向 bull_large 1');
     expect(direction).toHaveProperty('required', true);
     expect(direction).toHaveProperty('value', '');
-    expect(screen.getByText(/权重和 0\.6000/)).toBeTruthy();
     expect(screen.queryByLabelText('top_k osc_large')).toBeNull();
-
-    fireEvent.click(screen.getByRole('button', { name: /大盘震荡/ }));
-    expect(await screen.findByLabelText('top_k osc_large')).toBeTruthy();
-    expect(screen.queryByLabelText('top_k bull_large')).toBeNull();
   });
 
   it('locks a zero top_k branch to cash-only and clears its factors', async () => {
@@ -339,7 +347,7 @@ describe('StrategyStudio', () => {
 
     fireEvent.change(screen.getByRole('textbox', { name: '策略 YAML 源码' }), { target: { value: 'valid_yaml: true' } });
     fireEvent.click(screen.getByRole('tab', { name: '五态与因子' }));
-    expect(await screen.findByLabelText('五态路由 BEAR_RISK_OFF')).toBeTruthy();
+    expect(await screen.findByRole('button', { name: /风险防御.*bear_risk_off/ })).toBeTruthy();
     expect(api.validateStrategy).toHaveBeenCalledWith({ yaml_content: 'invalid_yaml: [' });
     expect(api.validateStrategy).toHaveBeenCalledWith({ yaml_content: 'valid_yaml: true' });
   });
@@ -513,12 +521,19 @@ describe('StrategyStudio', () => {
       },
     });
     renderPage(api);
+    await screen.findByRole('heading', { name: 'custom_sent_sample' });
+    // Read-only view summarizes branch constraints cleanly without disabled inputs.
+    expect(screen.getByText(/分支约束：/)).toBeTruthy();
+    expect(screen.getByText(/单票 ≤ 33%/)).toBeTruthy();
+    expect(screen.getByText(/最长持仓 5 日/)).toBeTruthy();
+    expect(screen.getByText(/硬止损 8%/)).toBeTruthy();
+    expect(screen.getByText(/共用于：大盘趋势、小盘趋势/)).toBeTruthy();
+    expect(screen.queryByLabelText('单票上限 bull_momentum')).toBeNull();
+
+    fireEvent.click(screen.getByRole('tab', { name: '调度与风控' }));
     const strip = await screen.findByRole('region', { name: '短线情绪路由映射' });
     expect(within(strip).getByText('牛市积极')).toBeTruthy();
     expect(within(strip).getAllByText('空仓防御').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByLabelText('单票上限 bull_momentum')).toHaveProperty('value', '0.3334');
-    expect(screen.getByLabelText('最长持仓日 bull_momentum')).toHaveProperty('value', '5');
-    expect(screen.getByLabelText('硬止损 bull_momentum')).toHaveProperty('value', '0.08');
   });
 
   it('clears max_industry_positions when switching a branch to cash-only and exposes macro and overlay controls', async () => {
@@ -577,9 +592,16 @@ describe('StrategyStudio', () => {
     });
     renderPage(api);
 
+    await screen.findByRole('heading', { name: 'custom_flagship' });
+    // Expand branch constraints inline on custom strategy.
+    expect(screen.queryByLabelText('同行业上限 bull_all_a')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '调整约束' }));
+    expect(screen.getByLabelText('同行业上限 bull_all_a')).toHaveProperty('value', '2');
+
+    // Switch to 调度与风控 tab to edit macro routes and exposure overlay.
+    fireEvent.click(screen.getByRole('tab', { name: '调度与风控' }));
     const macroSection = await screen.findByRole('region', { name: '宏观周期路由映射' });
     expect(within(macroSection).getByLabelText('宏观路由 MACRO_BULL')).toHaveProperty('value', 'bull_all_a');
-    expect(screen.getByLabelText('同行业上限 bull_all_a')).toHaveProperty('value', '2');
     expect(screen.getByLabelText('目标波动率')).toHaveProperty('value', '0.22');
 
     // Update overlay target_vol and macro route, and verify clone isolation.
@@ -590,7 +612,8 @@ describe('StrategyStudio', () => {
     expect(flagshipConfig.exposure_overlay?.target_vol).toBe(0.22);
     expect(flagshipConfig.macro_routes?.MACRO_DEFENSIVE).toBe('defensive_main');
 
-    // Switching top_k to 0 must clear max_industry_positions to null.
+    // Switch back to 五态与因子 and set top_k to 0 to clear max_industry_positions.
+    fireEvent.click(screen.getByRole('tab', { name: '五态与因子' }));
     fireEvent.change(screen.getByLabelText('top_k bull_all_a'), { target: { value: '0' } });
     fireEvent.click(screen.getByRole('button', { name: '校验配置' }));
     await waitFor(() => expect(api.validateStrategy).toHaveBeenCalled());

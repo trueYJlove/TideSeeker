@@ -275,6 +275,19 @@ def test_etf_backtest_and_api_end_to_end(
     audit = json.loads((run.artifact_dir / "audit_summary.json").read_text("utf-8"))
     assert audit["strategy"] == "cross_asset_etf_rp_v1"
     assert audit["trade_count"] > 0
+    assert audit["initial_cash"] == pytest.approx(150_000.0)
+    assert audit["final_equity"] == pytest.approx(
+        float(run.validation.portfolio.daily_nav["equity"][-1])
+    )
+    assert audit["total_return"] == pytest.approx(
+        audit["final_equity"] / 150_000.0 - 1.0
+    )
+    assert audit["total_commission"] > 0
+    assert audit["total_stamp_duty"] == pytest.approx(0.0)
+    assert audit["estimated_slippage_cost"] > 0
+    assert audit["total_turnover"] > 0
+    assert audit["active_signal_days"] > 0
+    assert isinstance(audit["empty_signal_days"], int)
 
     # Verify API endpoints: strategies, screening, snapshot detail with ETF names.
     _, _ = simulate_etf_portfolio(

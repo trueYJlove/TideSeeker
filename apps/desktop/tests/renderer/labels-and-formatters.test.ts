@@ -10,8 +10,11 @@ import {
 import {
   blockedReasonLabel,
   boardLabel,
+  exposureModeLabel,
+  factorCategoryLabel,
   factorLabel,
   formatDiagnosticWarningMessage,
+  formatFactorOptionLabel,
   regimeLabel,
   shortTermStateLabel,
   syncRunStatusLabel,
@@ -69,6 +72,13 @@ describe('formatters and localized labels', () => {
     expect(factorLabel('trend_r2_slope_60d')).toBe('趋势斜率');
     expect(factorLabel('rps_20d')).toBe('20 日相对强度');
     expect(factorLabel('custom_alpha_x')).toBe('custom_alpha_x');
+    expect(factorCategoryLabel('volume')).toBe('量价');
+    expect(factorCategoryLabel('fundamental')).toBe('基本面');
+    expect(factorCategoryLabel('趋势')).toBe('趋势');
+    expect(exposureModeLabel('vol_prop')).toBe('波动率比例控仓');
+    expect(exposureModeLabel('vol_slot')).toBe('波动率槽位控仓');
+    expect(formatFactorOptionLabel({ display_name: '20 日隐含流通市值', category: 'volume', lookback_days: 20 })).toBe('20 日隐含流通市值 · 量价');
+    expect(formatFactorOptionLabel({ display_name: '趋势斜率', category: 'trend', lookback_days: 60 })).toBe('趋势斜率 · 趋势 · 60 日');
     expect(
       formatDiagnosticWarningMessage({
         code: 'LOW_FACTOR_COVERAGE',

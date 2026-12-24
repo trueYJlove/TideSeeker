@@ -254,28 +254,61 @@ function QuantilePanel({ runId, onArtifactMissing }: { runId: string; onArtifact
     .filter((item) => !selectedSegment || item.segment === selectedSegment)
     .sort((left, right) => left.quantile - right.quantile), [items, needsSegment, selectedSegment]);
   const summary = ordered.find((item) => item.rank_ic !== null && item.rank_ic !== undefined) ?? ordered[0];
-  const chartOption = useMemo<EChartsOption | null>(() => ordered.length === 0 ? null : ({
-    animation: false,
-    grid: { left: 58, right: 20, top: 20, bottom: 34 },
-    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, backgroundColor: palette.tooltipBg, borderColor: palette.tooltipBorder, textStyle: { color: palette.tooltipText, fontSize: 12 }, formatter: (input: unknown) => {
-      const params = Array.isArray(input) ? input as Array<{ axisValue?: unknown; value?: unknown; data?: unknown }> : [];
-      const first = params[0];
-      const candidate = first?.value ?? (typeof first?.data === 'object' && first.data !== null && 'value' in first.data ? (first.data as { value?: unknown }).value : first?.data);
-      const raw = typeof candidate === 'number' && Number.isFinite(candidate) ? candidate : null;
-      return `${escapeHtml(first?.axisValue ?? '')}<br/>超额收益：${formatPercent(raw)}`;
-    } },
-    xAxis: { type: 'category', data: ordered.map((row) => `Q${row.quantile}`), axisLine: { lineStyle: { color: palette.axisLine } }, axisLabel: { color: palette.axisLabel } },
-    yAxis: { type: 'value', axisLabel: { color: palette.axisLabel, formatter: (value: number) => `${formatNullableNumber(value * 100, 1)}%` }, splitLine: { lineStyle: { color: palette.splitLine } } },
-    series: [{
-      id: 'quantile-excess',
-      name: '超额收益', type: 'bar', barMaxWidth: 42, zlevel: QUANTILE_PLOT_LAYER,
-      data: ordered.map((row) => ({
-        value: typeof row.mean_excess_return === 'number' && Number.isFinite(row.mean_excess_return) ? row.mean_excess_return : null,
-        itemStyle: { color: (row.mean_excess_return ?? 0) >= 0 ? palette.rise : palette.fall, borderRadius: [4, 4, 0, 0] },
-      })),
-      markLine: { zlevel: 0, silent: true, symbol: 'none', lineStyle: { color: palette.zeroLine, type: 'dashed' }, data: [{ yAxis: 0 }] },
-    }],
-  }), [ordered, palette]);
+  const chartOption = useMemo<EChartsOption | null>(() => {
+    if (ordered.length === 0) return null;
+    const maxAbsExcess = Math.max(0, ...ordered.map((row) => Math.abs(row.mean_excess_return ?? 0)));
+    const axisDigits = maxAbsExcess > 0 && maxAbsExcess < 0.01 ? 2 : 1;
+    return {
+      animation: false,
+      grid: { left: 58, right: 20, top: 20, bottom: 34 },
+      tooltip: {
+        trigger: 'axis',
+        axisPointer: { type: 'shadow' },
+        backgroundColor: palette.tooltipBg,
+        borderColor: palette.tooltipBorder,
+        textStyle: { color: palette.tooltipText, fontSize: 12 },
+        extraCssText: `box-shadow: ${palette.tooltipShadow};`,
+        formatter: (input: unknown) => {
+          const params = Array.isArray(input) ? input as Array<{ axisValue?: unknown; value?: unknown; data?: unknown }> : [];
+          const first = params[0];
+          const candidate = first?.value ?? (typeof first?.data === 'object' && first.data !== null && 'value' in first.data ? (first.data as { value?: unknown }).value : first?.data);
+          const raw = typeof candidate === 'number' && Number.isFinite(candidate) ? candidate : null;
+          return `${escapeHtml(first?.axisValue ?? '')}<br/>超额收益：${formatPercent(raw)}`;
+        },
+      },
+      xAxis: { type: 'category', data: ordered.map((row) => `Q${row.quantile}`), axisLine: { lineStyle: { color: palette.axisLine } }, axisLabel: { color: palette.axisLabel } },
+      yAxis: {
+        type: 'value',
+        axisLabel: {
+          color: palette.axisLabel,
+          formatter: (value: number) => (value === 0 ? '0%' : `${formatFixedNumber(value * 100, axisDigits)}%`),
+        },
+        splitLine: { lineStyle: { color: palette.splitLine } },
+      },
+      series: [{
+        id: 'quantile-excess',
+        name: '超额收益', type: 'bar', barMaxWidth: 42, zlevel: QUANTILE_PLOT_LAYER,
+        data: ordered.map((row) => {
+          const val = typeof row.mean_excess_return === 'number' && Number.isFinite(row.mean_excess_return) ? row.mean_excess_return : null;
+          return {
+            value: val,
+            itemStyle: {
+              color: (val ?? 0) >= 0 ? palette.rise : palette.fall,
+              borderRadius: (val ?? 0) >= 0 ? [4, 4, 0, 0] : [0, 0, 4, 4],
+            },
+          };
+        }),
+        markLine: {
+          zlevel: 0,
+          silent: true,
+          symbol: 'none',
+          label: { show: false },
+          lineStyle: { color: palette.zeroLine, type: 'dashed' },
+          data: [{ yAxis: 0 }],
+        },
+      }],
+    };
+  }, [ordered, palette]);
   const drawing = useMemo(() => JSON.stringify(ordered.map((row) => [
     row.quantile, row.mean_excess_return,
   ])), [ordered]);
@@ -315,7 +348,7 @@ function QuantilePanel({ runId, onArtifactMissing }: { runId: string; onArtifact
           </div>
           <div className="mt-3 overflow-x-auto border-t border-line">
             <table className="w-full text-left text-xs tabular-nums">
-              <thead className="bg-surface text-xs font-medium text-muted"><tr><th className="px-5 py-2.5">分位组</th><th className="px-4 py-2.5 text-right">样本数</th><th className="px-4 py-2.5 text-right">平均收益</th><th className="px-4 py-2.5 text-right">超额收益</th><th className="px-4 py-2.5 text-right">胜率</th><th className="px-5 py-2.5 text-right">盈亏比</th></tr></thead>
+              <thead className="bg-surface text-xs font-medium text-muted"><tr><th className="whitespace-nowrap px-4 py-2.5">分位组</th><th className="whitespace-nowrap px-3 py-2.5 text-right">样本数</th><th className="whitespace-nowrap px-3 py-2.5 text-right">平均收益</th><th className="whitespace-nowrap px-3 py-2.5 text-right">超额收益</th><th className="whitespace-nowrap px-3 py-2.5 text-right">胜率</th><th className="whitespace-nowrap px-4 py-2.5 text-right">盈亏比</th></tr></thead>
               <tbody>{ordered.map((row) => <QuantileTableRow key={`${row.universe}-${row.scope}-${row.segment}-${row.horizon}-${row.quantile}`} row={row} />)}</tbody>
             </table>
           </div>
@@ -326,7 +359,7 @@ function QuantilePanel({ runId, onArtifactMissing }: { runId: string; onArtifact
 }
 
 function QuantileTableRow({ row }: { row: QuantileRow }) {
-  return <tr className="border-t border-line/70"><td className="px-5 py-2.5 font-semibold">Q{row.quantile}</td><td className="px-4 py-2.5 text-right">{formatNullableNumber(row.observations, 0)}</td><td className={`px-4 py-2.5 text-right ${changeTone(row.mean_return)}`}>{formatFixedPercent(row.mean_return)}</td><td className={`px-4 py-2.5 text-right ${changeTone(row.mean_excess_return)}`}>{formatFixedPercent(row.mean_excess_return)}</td><td className="px-4 py-2.5 text-right">{formatFixedRatePercent(row.win_rate)}</td><td className="px-5 py-2.5 text-right">{formatFixedNumber(row.profit_loss_ratio, 2)}</td></tr>;
+  return <tr className="border-t border-line/70"><td className="whitespace-nowrap px-4 py-2.5 font-semibold">Q{row.quantile}</td><td className="whitespace-nowrap px-3 py-2.5 text-right">{formatNullableNumber(row.observations, 0)}</td><td className={`whitespace-nowrap px-3 py-2.5 text-right ${changeTone(row.mean_return)}`}>{formatFixedPercent(row.mean_return)}</td><td className={`whitespace-nowrap px-3 py-2.5 text-right ${changeTone(row.mean_excess_return)}`}>{formatFixedPercent(row.mean_excess_return)}</td><td className="whitespace-nowrap px-3 py-2.5 text-right">{formatFixedRatePercent(row.win_rate)}</td><td className="whitespace-nowrap px-4 py-2.5 text-right">{formatFixedNumber(row.profit_loss_ratio, 2)}</td></tr>;
 }
 
 function TradesPanel({ runId, strategyId, onArtifactMissing, onOpenStock }: {
@@ -808,8 +841,9 @@ export function BacktestLabPage({
         <p className="text-sm text-muted">比较策略与基准，再检查交易成本、分层表现和成交明细。</p>
       </div>
 
-      <div className="grid min-w-0 grid-cols-1 items-start gap-4 lg:grid-cols-[clamp(19rem,17vw,24rem)_minmax(0,1fr)]">
-        <aside className="grid min-w-0 grid-cols-1 items-start gap-3.5 sm:grid-cols-2 lg:grid-cols-1">
+      <div className="backtest-shell">
+        <div className="backtest-shell-grid">
+          <aside className="backtest-aside-grid">
           <section className="panel-surface p-4" aria-labelledby="submit-title">
             <div className="flex items-center gap-2">
               <Play size={15} strokeWidth={1.6} className="text-muted" aria-hidden="true" />
@@ -853,8 +887,8 @@ export function BacktestLabPage({
                 </p>
               )}
               <div className="grid grid-cols-2 gap-2.5">
-                <label className="field-label">开始日期<input className="field-input !min-h-9 tabular-nums" type="date" value={start} min={system.data?.market_date_bounds?.start ?? undefined} max={system.data?.market_date_bounds?.end ?? undefined} onChange={(event) => setStart(event.target.value)} /></label>
-                <label className="field-label">结束日期<input className="field-input !min-h-9 tabular-nums" type="date" value={end} min={system.data?.market_date_bounds?.start ?? undefined} max={system.data?.market_date_bounds?.end ?? undefined} onChange={(event) => setEnd(event.target.value)} /></label>
+                <label className="field-label">开始日期<input className="field-input !min-h-9 !px-2 text-xs tabular-nums" type="date" value={start} min={system.data?.market_date_bounds?.start ?? undefined} max={system.data?.market_date_bounds?.end ?? undefined} onChange={(event) => setStart(event.target.value)} /></label>
+                <label className="field-label">结束日期<input className="field-input !min-h-9 !px-2 text-xs tabular-nums" type="date" value={end} min={system.data?.market_date_bounds?.start ?? undefined} max={system.data?.market_date_bounds?.end ?? undefined} onChange={(event) => setEnd(event.target.value)} /></label>
               </div>
               <button className="flex w-full items-center justify-between rounded-lg border border-control-border px-3 py-2 text-left text-xs font-semibold text-ink transition-colors hover:bg-surface" type="button" aria-expanded={settingsOpen} onClick={() => setSettingsOpen((value) => !value)}><span className="flex items-center gap-2"><Settings2 size={14} className="text-muted" /><span>组合成本与约束</span><span className="font-normal text-muted" aria-hidden="true">· {groups} 组</span></span><ChevronDown size={14} className={`text-muted transition-transform ${settingsOpen ? 'rotate-180' : ''}`} /></button>
               {settingsOpen && <SettingsFields interval={defaultInterval} groups={groups} setGroups={setGroups} numbers={numbers} booleans={booleans} setNumber={(key, value) => setNumbers((current) => ({ ...current, [key]: value }))} setBoolean={(key, value) => setBooleans((current) => ({ ...current, [key]: value }))} />}
@@ -969,7 +1003,7 @@ export function BacktestLabPage({
 
               <section className="space-y-3 [overflow-wrap:anywhere]">
                 <div className="flex flex-wrap items-baseline justify-between gap-4 px-0.5"><div><div className="flex flex-wrap items-baseline gap-2.5"><h2 className="text-base font-semibold tracking-tight text-ink">{runStrategyLabel(detail)}</h2><span className="font-mono text-xs font-medium text-muted tabular-nums">{detail.run_id.slice(0, 12)}</span></div><p className="mt-0.5 text-xs text-muted tabular-nums">{`${formatDateRange({ start: detail.start_date, end: detail.end_date })} · ${displayDateTime(detail.created_at)}`}</p></div><span className="inline-flex items-center gap-1.5 text-xs text-muted"><CircleHelp size={13} />指标来源于本地回测产物</span></div>
-                <div className="kpi-matrix grid-cols-2 sm:grid-cols-3 lg:grid-cols-5">
+                <div className="kpi-matrix grid-cols-[repeat(auto-fit,minmax(126px,1fr))]">
                   <MetricCard prominent label="总收益" value={formatFixedPercent(totalReturn)} tone={changeTone(totalReturn)} />
                   <MetricCard prominent label="年化收益" value={formatFixedPercent(detail.kpis.annualized_return)} tone={changeTone(detail.kpis.annualized_return)} />
                   <MetricCard prominent label="最大回撤" value={formatFixedPercent(detail.kpis.max_drawdown)} tone="text-fall" />
@@ -1021,7 +1055,8 @@ export function BacktestLabPage({
                 <p className="mt-1 text-xs text-muted">净值按执行日展示，背景表示信号日收盘状态。下图为回撤；基准缺失处断线。</p>
               </section>
 
-              <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-[minmax(300px,0.88fr)_minmax(0,1.22fr)]">
+              <div className="backtest-report">
+                <div className="backtest-report-split">
                 <section className="panel-surface overflow-hidden" aria-labelledby="costs-title">
                   <div className="panel-header">
                     <div className="flex items-center gap-2">
@@ -1085,6 +1120,7 @@ export function BacktestLabPage({
                 </section>
 
                 <QuantilePanel runId={detail.run_id} onArtifactMissing={onArtifactMissing} />
+                </div>
               </div>
 
               <TradesPanel
@@ -1096,6 +1132,7 @@ export function BacktestLabPage({
             </>
           ) : <LoadingPanel label={detailQueryResult.isLoading ? '读取回测诊断…' : '等待回测详情…'} />}
         </ReportWorkspace>
+        </div>
       </div>
     </div>
   );

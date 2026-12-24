@@ -10,6 +10,7 @@ import { useJobStore } from '../../lib/job-store';
 import type { NavigationGuard } from '../../lib/navigation';
 import { useConfirmation } from '../../components/ConfirmationDialog';
 import { FocusedRegimeEditor } from './FocusedRegimeEditor';
+import { StrategyRiskPanel } from './StrategyRiskPanel';
 import { UniverseFilterTable } from './UniverseFilterTable';
 import {
   EMPTY_STRATEGY_ITEMS,
@@ -172,6 +173,14 @@ export function StrategyStudioPage({
   const yamlDirty = !isBuiltin && yamlDraft !== savedYaml;
   const hasDraft = configDirty || yamlDirty || (createOpen && newId.trim().length > 0);
   const filterCount = configDraft?.universe_filters?.length ?? 0;
+  const hasRiskOrRouting = Boolean(
+    configDraft && (
+      configDraft.macro_routes
+      || configDraft.sentiment_routes
+      || configDraft.exposure_overlay
+      || configDraft.etf_allocation
+    ),
+  );
 
   const filteredStrategies = useMemo(() => {
     const query = search.trim().toLocaleLowerCase();
@@ -253,6 +262,11 @@ export function StrategyStudioPage({
       setActiveTab('regimes');
       setFocusedRegime('BULL_LARGE');
       setStatusMessage(null);
+    } else if (!currentDetail.parsed_config.macro_routes
+      && !currentDetail.parsed_config.sentiment_routes
+      && !currentDetail.parsed_config.exposure_overlay
+      && !currentDetail.parsed_config.etf_allocation) {
+      setActiveTab((tab) => (tab === 'risk' ? 'regimes' : tab));
     }
   }, [currentDetail]);
 
@@ -540,11 +554,12 @@ export function StrategyStudioPage({
 
       {listError && <ErrorBanner error={listError} />}
 
-      <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[clamp(220px,18vw,20rem)_minmax(0,1fr)]">
-        <aside
-          className="panel-surface min-w-0 overflow-hidden lg:sticky lg:top-4"
-          aria-labelledby="strategy-list-title"
-        >
+      <div className="strategy-shell">
+        <div className="strategy-shell-grid">
+          <aside
+            className="strategy-list-aside panel-surface min-w-0 overflow-hidden"
+            aria-labelledby="strategy-list-title"
+          >
           <div className="p-3.5">
             <div className="flex items-center justify-between gap-2">
               <div>
@@ -635,7 +650,7 @@ export function StrategyStudioPage({
           )}
         </aside>
 
-        <section className="min-w-0 space-y-3" aria-labelledby="strategy-workspace-title">
+        <section className="strategy-workspace min-w-0 space-y-3" aria-labelledby="strategy-workspace-title">
           {!selectedId ? (
             <div className="panel-surface px-6 py-16 text-center">
               <h2 className="text-sm font-semibold text-ink">选择一条策略开始编辑</h2>
@@ -792,6 +807,18 @@ export function StrategyStudioPage({
                     >
                       五态与因子
                     </button>
+                    {hasRiskOrRouting && (
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={activeTab === 'risk'}
+                        className={'tab-item ' + (activeTab === 'risk' ? 'tab-item-active' : '')}
+                        onClick={() => void switchTab('risk')}
+                        disabled={!ready || Boolean(busy)}
+                      >
+                        调度与风控
+                      </button>
+                    )}
                     <button
                       type="button"
                       role="tab"
@@ -852,8 +879,17 @@ export function StrategyStudioPage({
                   focusedRegime={focusedRegime}
                   readOnly={isBuiltin || Boolean(metadata.archived_at) || busy === 'archiving'}
                   busy={Boolean(busy)}
+                  hasRiskOrRouting={hasRiskOrRouting}
                   onSelectRegime={setFocusedRegime}
                   onOpenFilters={() => void switchTab('filters')}
+                  onOpenRisk={() => void switchTab('risk')}
+                  onConfigChange={updateConfig}
+                />
+              ) : activeTab === 'risk' && configDraft && hasRiskOrRouting ? (
+                <StrategyRiskPanel
+                  config={configDraft}
+                  readOnly={isBuiltin || Boolean(metadata.archived_at) || busy === 'archiving'}
+                  busy={Boolean(busy)}
                   onConfigChange={updateConfig}
                 />
               ) : activeTab === 'filters' && configDraft ? (
@@ -905,6 +941,7 @@ export function StrategyStudioPage({
             </div>
           )}
         </section>
+        </div>
       </div>
 
       {confirmation}
