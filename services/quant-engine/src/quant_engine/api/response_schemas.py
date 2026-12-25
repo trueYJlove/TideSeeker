@@ -176,9 +176,19 @@ class ShortTermSentimentRecord(ResponseModel):
     suggested_total_exposure: float
 
 
+class MacroRegimeRecord(ResponseModel):
+    trade_date: date
+    raw_macro_regime: str | None
+    macro_regime: Literal["MACRO_BULL", "MACRO_DEFENSIVE"] | None
+    brd20: float | None
+    brd60: float | None
+    amt_ratio: float | None
+
+
 class RegimeEnvelopeResponse(ResponseModel):
     regime: RegimeRecord | None
     short_term_sentiment: ShortTermSentimentRecord | None = None
+    macro_regime: MacroRegimeRecord | None = None
 
 
 class FlatScreeningCandidate(ResponseModel):
@@ -203,11 +213,31 @@ class HoldingAdvisory(ResponseModel):
     current_rank: int | None = None
     current_score: float | None = None
     sell_rank_buffer: int | None = None
+    current_market_value: float | None = None
+    current_weight: float | None = None
+    target_weight: float | None = None
+    sell_ratio: float | None = None
+    suggested_sell_shares: int | None = None
+    remaining_shares: int | None = None
     action: Literal["SELL", "TRIM", "WATCH", "HOLD"]
     reason_code: str
     reason_text: str
     risk_warnings: list[str] = Field(default_factory=list)
     strategy_linked: bool = True
+
+
+class ExecutionPlanSummary(ResponseModel):
+    account_capital: float | None = None
+    open_holdings_count: int = 0
+    sell_holdings_count: int = 0
+    trim_holdings_count: int = 0
+    retained_holdings_count: int = 0
+    available_buy_slots: int = 0
+    planned_buy_count: int = 0
+    current_exposure: float | None = None
+    post_sell_exposure: float | None = None
+    target_exposure: float | None = None
+    per_buy_target_weight: float | None = None
 
 
 class ScreeningRunResponse(ResponseModel):
@@ -228,6 +258,9 @@ class ScreeningRunResponse(ResponseModel):
     sell_rank_buffer: int | None = None
     rebalance_period_days: int | None = None
     exposure_mode: str | None = None
+    routing_mode: Literal["macro", "sentiment", "regime", "etf"] | None = None
+    macro_regime: Literal["MACRO_BULL", "MACRO_DEFENSIVE"] | None = None
+    execution_summary: ExecutionPlanSummary | None = None
     holding_advisories: list[HoldingAdvisory] = Field(default_factory=list)
 
 
@@ -269,6 +302,13 @@ class ScreeningSnapshotCandidate(ResponseModel):
     industry_l1: str | None
     close: float | None
     pct_chg: float | None
+    suggested_action: Literal[
+        "BUY", "BACKUP", "HELD", "SKIP_INDUSTRY", "SKIP_FULL"
+    ] | None = None
+    suggested_weight: float | None = None
+    suggested_shares: int | None = None
+    suggested_amount: float | None = None
+    action_reason: str | None = None
 
 
 class ScreeningSnapshotResponse(ScreeningSnapshotSummary):
@@ -280,6 +320,9 @@ class ScreeningSnapshotResponse(ScreeningSnapshotSummary):
     sell_rank_buffer: int | None = None
     rebalance_period_days: int | None = None
     exposure_mode: str | None = None
+    routing_mode: Literal["macro", "sentiment", "regime", "etf"] | None = None
+    macro_regime: Literal["MACRO_BULL", "MACRO_DEFENSIVE"] | None = None
+    execution_summary: ExecutionPlanSummary | None = None
     holding_advisories: list[HoldingAdvisory] = Field(default_factory=list)
 
 
@@ -528,6 +571,8 @@ class JournalTradeItem(StrictResponseModel):
     is_adj_corrected: bool
     realized_return_source: Literal["UNKNOWN", "PENDING", "RAW", "ADJUSTED"] = "UNKNOWN"
     benchmark_source: Literal["UNKNOWN", "AUTO", "MANUAL"] = "UNKNOWN"
+    strategy_id: str | None = None
+    name: str | None = None
 
 
 class JournalSummary(StrictResponseModel):
@@ -549,6 +594,121 @@ class JournalTradesResponse(StrictResponseModel):
 
 class JournalTradeResponse(StrictResponseModel):
     trade: JournalTradeItem
+
+
+class JournalTradePartialCloseResponse(StrictResponseModel):
+    closed_trade: JournalTradeItem
+    remaining_trade: JournalTradeItem | None = None
+
+
+class JournalTradeBatchCreateResponse(StrictResponseModel):
+    trades: list[JournalTradeItem]
+    created_count: int
+
+
+class JournalPerformanceKpis(StrictResponseModel):
+    initial_capital: float
+    current_equity: float
+    current_cash: float
+    current_market_value: float
+    current_exposure: float
+    total_return: float
+    annualized_return: float | None = None
+    max_drawdown: float
+    max_drawdown_date: date | None = None
+    sharpe_ratio: float | None = None
+    total_pnl: float
+    realized_pnl: float
+    unrealized_pnl: float
+    total_estimated_fees: float
+    benchmark_return: float | None = None
+    excess_return: float | None = None
+    total_trades: int
+    open_trades: int
+    closed_trades: int
+    win_rate: float | None = None
+    profit_loss_ratio: float | None = None
+    avg_holding_days: float | None = None
+    avg_excess_vs_topk: float | None = None
+
+
+class JournalNavPoint(StrictResponseModel):
+    trade_date: date
+    equity: float
+    cash: float
+    market_value: float
+    nav: float
+    cumulative_return: float
+    drawdown: float
+    exposure: float
+    positions: int
+    benchmark_nav: float | None = None
+    signal_regime: str | None = None
+
+
+class JournalMonthlyReturn(StrictResponseModel):
+    month: str
+    portfolio_return: float
+    benchmark_return: float | None = None
+    excess_return: float | None = None
+    pnl: float
+    trade_count: int
+
+
+class JournalOpenPosition(StrictResponseModel):
+    trade_id: int
+    ts_code: str
+    name: str | None = None
+    industry_l1: str | None = None
+    strategy_id: str | None = None
+    entry_date: date
+    entry_price: float
+    entry_shares: int
+    current_close: float
+    market_value: float
+    cost_basis: float
+    weight: float | None = None
+    unrealized_pnl: float
+    unrealized_return_pct: float | None = None
+    holding_trading_days: int
+
+
+class JournalSymbolAttribution(StrictResponseModel):
+    ts_code: str
+    name: str | None = None
+    trade_count: int
+    closed_count: int
+    open_count: int
+    realized_pnl: float
+    unrealized_pnl: float
+    total_pnl: float
+    win_rate: float | None = None
+
+
+class JournalRegimeAttribution(StrictResponseModel):
+    regime: str
+    trade_count: int
+    closed_count: int
+    win_rate: float | None = None
+    avg_return_pct: float | None = None
+    total_pnl: float
+
+
+class JournalPerformanceResponse(StrictResponseModel):
+    has_trades: bool
+    strategy_id: str | None = None
+    benchmark: Literal["000300.SH", "000985.CSI"]
+    include_fees: bool
+    start_date: date | None = None
+    end_date: date | None = None
+    capital_source: Literal["NONE", "USER", "INFERRED_PEAK_COST"]
+    warnings: list[DiagnosticWarning] = Field(default_factory=list)
+    kpis: JournalPerformanceKpis
+    nav_series: list[JournalNavPoint] = Field(default_factory=list)
+    monthly_returns: list[JournalMonthlyReturn] = Field(default_factory=list)
+    open_positions: list[JournalOpenPosition] = Field(default_factory=list)
+    symbol_attribution: list[JournalSymbolAttribution] = Field(default_factory=list)
+    regime_attribution: list[JournalRegimeAttribution] = Field(default_factory=list)
 
 
 class JournalTradeDeleteResponse(StrictResponseModel):

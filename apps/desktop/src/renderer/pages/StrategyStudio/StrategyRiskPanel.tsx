@@ -84,7 +84,7 @@ export function StrategyRiskPanel({
                     <div className="mt-2">
                       <select
                         aria-label={'宏观路由 ' + item.key}
-                        className="field-input !min-h-8 !rounded-md !px-2 font-mono text-xs"
+                        className="field-input !min-h-8 !pl-2.5 font-mono text-xs"
                         value={subKey}
                         onChange={(event) => updateMacroRoute(item.key, event.target.value)}
                         disabled={busy || subStrategies.length === 0}

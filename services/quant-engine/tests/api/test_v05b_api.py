@@ -904,3 +904,164 @@ def test_cash_only_is_decided_by_the_selected_branch_not_the_regime(
             assert response.status_code == 200, response.text
             assert len(response.json()["candidates"]) == count
             assert response.json()["status"] == expected
+
+
+def test_journal_partial_close_splits_open_trade_atomically(
+    workspace: Path, daily_bars: pl.DataFrame
+) -> None:
+    config = initialize_workspace()
+    store = ParquetStore(config.data_dir)
+    store.write("daily_bars", daily_bars, year=2025)
+    token = "synthetic-partial-close"
+    with TestClient(
+        create_app(8766, token, config),
+        base_url="http://127.0.0.1:8766",
+        headers={"X-Session-Token": token},
+    ) as client:
+        created = client.post(
+            "/api/v1/journal/trades",
+            json={
+                "ts_code": "000001.SZ",
+                "entry_date": "2025-06-03",
+                "entry_price": 10.0,
+                "entry_shares": 1000,
+                "note": "initial buy",
+            },
+        )
+        assert created.status_code == 201, created.text
+        trade_id = created.json()["trade"]["id"]
+
+        bad_date = client.post(
+            f"/api/v1/journal/trades/{trade_id}/partial-close",
+            json={"exit_date": "2025-06-02", "exit_price": 11.0, "exit_shares": 400},
+        )
+        assert bad_date.status_code == 400
+
+        too_many = client.post(
+            f"/api/v1/journal/trades/{trade_id}/partial-close",
+            json={"exit_date": "2025-06-04", "exit_price": 11.0, "exit_shares": 1200},
+        )
+        assert too_many.status_code == 400
+
+        # Split 1000 -> 400 closed + 600 open.
+        split = client.post(
+            f"/api/v1/journal/trades/{trade_id}/partial-close",
+            json={
+                "exit_date": "2025-06-04",
+                "exit_price": 11.0,
+                "exit_shares": 400,
+                "note": "trim 40%",
+            },
+        )
+        assert split.status_code == 200, split.text
+        body = split.json()
+        closed = body["closed_trade"]
+        remaining = body["remaining_trade"]
+        assert remaining is not None
+        assert remaining["id"] == trade_id
+        assert remaining["entry_shares"] == 600
+        assert remaining["exit_date"] is None
+        assert closed["id"] != trade_id
+        assert closed["entry_shares"] == 400
+        assert closed["exit_shares"] == 400
+        assert closed["exit_date"] == "2025-06-04"
+        assert closed["note"] == "trim 40%"
+        assert closed["realized_return_pct"] is not None
+
+        # Close remaining 600 in full.
+        full = client.post(
+            f"/api/v1/journal/trades/{trade_id}/partial-close",
+            json={"exit_date": "2025-06-05", "exit_price": 12.0, "exit_shares": 600},
+        )
+        assert full.status_code == 200, full.text
+        assert full.json()["remaining_trade"] is None
+        assert full.json()["closed_trade"]["id"] == trade_id
+        assert full.json()["closed_trade"]["exit_shares"] == 600
+
+        # Re-closing an already-closed trade yields 409 CONFLICT.
+        already_closed = client.post(
+            f"/api/v1/journal/trades/{trade_id}/partial-close",
+            json={"exit_date": "2025-06-05", "exit_price": 12.0, "exit_shares": 100},
+        )
+        assert already_closed.status_code == 409
+
+
+def test_journal_batch_create_and_performance_endpoint(
+    workspace: Path, daily_bars: pl.DataFrame, stock_basic: pl.DataFrame
+) -> None:
+    config = initialize_workspace()
+    initialize_database(config.database_path)
+    store = ParquetStore(config.data_dir)
+    store.write("daily_bars", daily_bars, year=2025)
+    store.write("stock_basic", stock_basic)
+    with transaction(config.database_path, immediate=True) as db:
+        db.execute(
+            """INSERT INTO strategies
+            (id, version, yaml_content, content_hash, is_builtin, is_active)
+            VALUES ('batch_strat', '1', '{}', 'hbatch', 0, 1)"""
+        )
+        snap = db.execute(
+            """INSERT INTO daily_screening_snapshots
+            (trade_date, strategy_id, auto_regime, effective_regime,
+             is_manual_override, active_sub_strategy, universe_size)
+            VALUES ('2025-06-03', 'batch_strat', 'BULL_LARGE', 'BULL_LARGE', 0, 'm', 1)
+            RETURNING id"""
+        ).fetchone()[0]
+        db.execute(
+            """INSERT INTO screening_candidates
+            (snapshot_id, ts_code, rank_no, total_score,
+             factor_breakdown_json, risk_tags_json)
+            VALUES (?, '000001.SZ', 1, 90.0, '{}', '[]')""",
+            (snap,),
+        )
+    token = "synthetic-batch-perf"
+    with TestClient(
+        create_app(8766, token, config),
+        base_url="http://127.0.0.1:8766",
+        headers={"X-Session-Token": token},
+    ) as client:
+        batch = client.post(
+            "/api/v1/journal/trades/batch",
+            json={
+                "items": [
+                    {
+                        "ts_code": "000001.SZ",
+                        "entry_date": "2025-06-03",
+                        "entry_price": 10.0,
+                        "entry_shares": 1000,
+                        "snapshot_id": snap,
+                    },
+                    {
+                        "ts_code": "000002.SZ",
+                        "entry_date": "2025-06-03",
+                        "entry_price": 20.0,
+                        "entry_shares": 500,
+                    },
+                ],
+                "mark_candidates_bought": True,
+            },
+        )
+        assert batch.status_code == 201, batch.text
+        assert batch.json()["created_count"] == 2
+
+        # Linked candidate should automatically be marked BOUGHT.
+        snap_detail = client.get(f"/api/v1/screening/snapshots/{snap}").json()
+        assert snap_detail["candidates"][0]["user_action"] == "BOUGHT"
+
+        # Filtering trades by strategy_id returns only the linked trade.
+        filtered = client.get(
+            "/api/v1/journal/trades?strategy_id=batch_strat"
+        ).json()
+        assert filtered["total"] == 1
+        assert filtered["items"][0]["strategy_id"] == "batch_strat"
+
+        # Performance endpoint returns rolling curve and KPIs.
+        perf = client.get(
+            "/api/v1/journal/performance?strategy_id=batch_strat&initial_capital=50000"
+        )
+        assert perf.status_code == 200, perf.text
+        pbody = perf.json()
+        assert pbody["has_trades"] is True
+        assert pbody["capital_source"] == "USER"
+        assert pbody["kpis"]["initial_capital"] == 50_000.0
+        assert len(pbody["nav_series"]) >= 1

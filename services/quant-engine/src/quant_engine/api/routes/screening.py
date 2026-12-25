@@ -3,6 +3,7 @@
 from asyncio import to_thread
 from datetime import date
 from pathlib import Path
+from typing import Literal
 
 import polars as pl
 from fastapi import APIRouter, Query, Request
@@ -18,14 +19,32 @@ from quant_engine.api.response_schemas import (
 )
 from quant_engine.api.schemas import ScreeningCandidatePatchRequest, ScreeningRunRequest
 from quant_engine.api.strategy_service import load_strategy, validate_strategy_id
+from quant_engine.backtest.labels import LIMIT_EPSILON
 from quant_engine.backtest.portfolio import rebalance_interval
 from quant_engine.data.base import CROSS_ASSET_ETFS
 from quant_engine.data.store import ParquetStore
 from quant_engine.db.repositories import ArchivedStrategyError, WorkspaceRepository
-from quant_engine.strategy.holdings import evaluate_open_holdings
+from quant_engine.regime.macro import MacroRegime, snapshot_macro_regime
+from quant_engine.strategy.holdings import (
+    annotate_candidate_plan,
+    evaluate_open_holdings,
+)
 from quant_engine.strategy.router import StrategyRouter
+from quant_engine.strategy.schema import StrategyConfig
 
 router = APIRouter(prefix="/api/v1/screening", tags=["screening"])
+
+
+def _routing_mode(
+    strategy: StrategyConfig,
+) -> Literal["macro", "sentiment", "regime", "etf"]:
+    if strategy.is_etf_allocation():
+        return "etf"
+    if strategy.uses_macro_routes():
+        return "macro"
+    if strategy.uses_sentiment_routes():
+        return "sentiment"
+    return "regime"
 
 
 def _screen(
@@ -64,17 +83,83 @@ def _screen(
         result = StrategyRouter(strategy, registry).screen_snapshot(
             read, day, manual_override=request.manual_override
         )
+        macro_state: str | None = None
+        if strategy.uses_macro_routes():
+            macro_frame = snapshot_macro_regime(read, end=day).filter(
+                pl.col("trade_date") == day
+            )
+            macro_state = (
+                str(macro_frame.item(0, "macro_regime"))
+                if not macro_frame.is_empty()
+                else MacroRegime.MACRO_DEFENSIVE.value
+            )
         open_trades = (
             repository.list_open_trades_for_strategy(strategy.id, day)
             if result.route is not None
             else []
         )
         holding_advisories = (
-            evaluate_open_holdings(read, strategy, result, day, open_trades)
+            evaluate_open_holdings(
+                read,
+                strategy,
+                result,
+                day,
+                open_trades,
+                account_capital=request.account_capital,
+            )
             if result.route is not None and open_trades
             else []
         )
-    decision = result.route
+        decision = result.route
+        etf_target_weights: dict[str, float] = {}
+        if (
+            strategy.is_etf_allocation()
+            and not result.ranking.is_empty()
+            and "target_weight" in result.ranking.columns
+        ):
+            for r in result.ranking.select("ts_code", "target_weight").iter_rows(
+                named=True
+            ):
+                tw = r.get("target_weight")
+                if isinstance(tw, (int, float)) and not isinstance(tw, bool):
+                    etf_target_weights[str(r["ts_code"])] = float(tw)
+        flat_rows = (
+            result.candidates.select("ts_code", "rank_no", "total_score").to_dicts()
+            if not result.candidates.is_empty()
+            else []
+        )
+        if flat_rows:
+            cand_codes = [str(r["ts_code"]) for r in flat_rows]
+            ind_rows = (
+                read.scan("stock_basic")
+                .filter(pl.col("ts_code").is_in(cand_codes))
+                .select("ts_code", "industry_l1")
+                .collect()
+            )
+            ind_map = {
+                str(r["ts_code"]): r["industry_l1"]
+                for r in ind_rows.iter_rows(named=True)
+            }
+            for r in flat_rows:
+                code = str(r["ts_code"])
+                ind = ind_map.get(code)
+                if ind is None and code in CROSS_ASSET_ETFS:
+                    ind = CROSS_ASSET_ETFS[code][1]
+                r["industry_l1"] = ind
+        if decision is not None:
+            _, execution_summary = annotate_candidate_plan(
+                strategy,
+                flat_rows,
+                holding_advisories,
+                target_positions=decision.sub_strategy.top_k,
+                target_exposure=decision.target_exposure,
+                max_position_weight=decision.sub_strategy.max_position_weight,
+                max_industry_positions=decision.sub_strategy.max_industry_positions,
+                account_capital=request.account_capital,
+                etf_target_weights=etf_target_weights or None,
+            )
+        else:
+            execution_summary = None
     if decision is None:
         status = "no_regime"
         snapshot_id = None
@@ -135,6 +220,9 @@ def _screen(
             if strategy.exposure_overlay is not None
             else None
         ),
+        "routing_mode": _routing_mode(strategy),
+        "macro_regime": macro_state,
+        "execution_summary": execution_summary,
         "holding_advisories": holding_advisories,
     }
 
@@ -190,11 +278,13 @@ async def list_screening_snapshots(
     )
 
 
-def _snapshot_detail(
+def _snapshot_detail(  # noqa: C901
     snapshot_id: int,
     repository: WorkspaceRepository,
     store: ParquetStore,
     config_root: Path,
+    *,
+    account_capital: float | None = None,
 ) -> dict[str, object] | None:
     snapshot = repository.get_screening_snapshot(snapshot_id)
     if snapshot is None:
@@ -208,14 +298,36 @@ def _snapshot_detail(
     references: dict[str, dict[str, object]] = {}
     prices: dict[str, dict[str, object]] = {}
     holding_advisories: list[dict[str, object]] = []
+    etf_target_weights: dict[str, float] = {}
+    max_industry_positions: int | None = None
+    macro_state: str | None = None
     loaded = None
-    if open_trades:
-        try:
-            loaded = load_strategy(strategy_id, config_root, repository)
-        except ApiError:
-            loaded = None
-    if codes or open_trades:
+    try:
+        loaded = load_strategy(strategy_id, config_root, repository)
+    except ApiError:
+        loaded = None
+    routing_mode = _routing_mode(loaded.config) if loaded is not None else None
+    if (
+        codes
+        or open_trades
+        or (
+            loaded is not None
+            and (
+                loaded.config.is_etf_allocation()
+                or loaded.config.uses_macro_routes()
+            )
+        )
+    ):
         with store.read_snapshot() as read:
+            if loaded is not None and loaded.config.uses_macro_routes():
+                macro_frame = snapshot_macro_regime(read, end=day).filter(
+                    pl.col("trade_date") == day
+                )
+                macro_state = (
+                    str(macro_frame.item(0, "macro_regime"))
+                    if not macro_frame.is_empty()
+                    else MacroRegime.MACRO_DEFENSIVE.value
+                )
             if codes:
                 stock_basic = (
                     read.scan("stock_basic")
@@ -226,7 +338,7 @@ def _snapshot_detail(
                 bars = (
                     read.scan("daily_bars", start=day, end=day)
                     .filter(pl.col("ts_code").is_in(codes))
-                    .select("ts_code", "close", "pre_close")
+                    .select("ts_code", "close", "pre_close", "up_limit")
                     .collect()
                 )
                 references = {
@@ -237,9 +349,9 @@ def _snapshot_detail(
                 }
                 prices = {
                     str(row["ts_code"]): row
-                    for row in bars.select("ts_code", "close", "pre_close").iter_rows(
-                        named=True
-                    )
+                    for row in bars.select(
+                        "ts_code", "close", "pre_close", "up_limit"
+                    ).iter_rows(named=True)
                 }
                 missing_codes = [code for code in codes if code not in references]
                 if missing_codes:
@@ -262,8 +374,10 @@ def _snapshot_detail(
                     for row in etf_rows.select(
                         "ts_code", "close", "pre_close"
                     ).iter_rows(named=True):
-                        prices[str(row["ts_code"])] = row
-            if open_trades and loaded is not None:
+                        prices[str(row["ts_code"])] = {**row, "up_limit": None}
+            if loaded is not None and (
+                open_trades or loaded.config.is_etf_allocation()
+            ):
                 manual_override = (
                     str(snapshot["effective_regime"])
                     if snapshot.get("is_manual_override")
@@ -272,11 +386,31 @@ def _snapshot_detail(
                 screen = StrategyRouter(loaded.config, loaded.registry).screen_snapshot(
                     read, day, manual_override=manual_override
                 )
-                holding_advisories = evaluate_open_holdings(
-                    read, loaded.config, screen, day, open_trades
-                )
+                if open_trades:
+                    holding_advisories = evaluate_open_holdings(
+                        read,
+                        loaded.config,
+                        screen,
+                        day,
+                        open_trades,
+                        account_capital=account_capital,
+                    )
+                if (
+                    loaded.config.is_etf_allocation()
+                    and not screen.ranking.is_empty()
+                    and "target_weight" in screen.ranking.columns
+                ):
+                    for r in screen.ranking.select(
+                        "ts_code", "target_weight"
+                    ).iter_rows(named=True):
+                        tw = r.get("target_weight")
+                        if isinstance(tw, (int, float)) and not isinstance(tw, bool):
+                            etf_target_weights[str(r["ts_code"])] = float(tw)
                 decision = screen.route
                 if decision is not None:
+                    max_industry_positions = (
+                        decision.sub_strategy.max_industry_positions
+                    )
                     if snapshot.get("target_positions") is None:
                         snapshot["target_positions"] = decision.sub_strategy.top_k
                     if snapshot.get("target_exposure") is None:
@@ -301,6 +435,38 @@ def _snapshot_detail(
                             if loaded.config.exposure_overlay is not None
                             else None
                         )
+    if loaded is not None and max_industry_positions is None:
+        branch_name = snapshot.get("active_sub_strategy")
+        if (
+            isinstance(branch_name, str)
+            and branch_name in loaded.config.sub_strategies
+        ):
+            sub_cfg = loaded.config.sub_strategies[branch_name]
+            max_industry_positions = sub_cfg.max_industry_positions
+            if snapshot.get("target_positions") is None:
+                snapshot["target_positions"] = sub_cfg.top_k
+            if snapshot.get("max_position_weight") is None:
+                snapshot["max_position_weight"] = sub_cfg.max_position_weight
+            if snapshot.get("sell_rank_buffer") is None:
+                snapshot["sell_rank_buffer"] = sub_cfg.sell_rank_buffer
+        if snapshot.get("rebalance_period_days") is None:
+            snapshot["rebalance_period_days"] = rebalance_interval(loaded.config.id)
+        if snapshot.get("exposure_mode") is None:
+            snapshot["exposure_mode"] = (
+                loaded.config.exposure_overlay.mode
+                if loaded.config.exposure_overlay is not None
+                else None
+            )
+    limit_up_codes: set[str] = set()
+    for code, quote in prices.items():
+        close, up_limit = quote.get("close"), quote.get("up_limit")
+        if (
+            isinstance(close, (int, float))
+            and isinstance(up_limit, (int, float))
+            and up_limit > 0
+            and float(close) >= float(up_limit) - LIMIT_EPSILON
+        ):
+            limit_up_codes.add(code)
     enriched: list[dict[str, object]] = []
     for candidate in candidates:
         code = str(candidate["ts_code"])
@@ -322,9 +488,31 @@ def _snapshot_detail(
                 "pct_chg": pct_change,
             }
         )
+    raw_tp = snapshot.get("target_positions")
+    raw_te = snapshot.get("target_exposure")
+    raw_mw = snapshot.get("max_position_weight")
+    annotated_candidates, execution_summary = annotate_candidate_plan(
+        loaded.config if loaded is not None else None,
+        enriched,
+        holding_advisories,
+        target_positions=int(raw_tp) if isinstance(raw_tp, int) else None,
+        target_exposure=(
+            float(raw_te) if isinstance(raw_te, (int, float)) else None
+        ),
+        max_position_weight=(
+            float(raw_mw) if isinstance(raw_mw, (int, float)) else None
+        ),
+        max_industry_positions=max_industry_positions,
+        account_capital=account_capital,
+        etf_target_weights=etf_target_weights or None,
+        limit_up_codes=limit_up_codes,
+    )
     return {
         **snapshot,
-        "candidates": enriched,
+        "candidates": annotated_candidates,
+        "routing_mode": routing_mode,
+        "macro_regime": macro_state,
+        "execution_summary": execution_summary,
         "holding_advisories": holding_advisories,
     }
 
@@ -339,6 +527,7 @@ def _snapshot_detail(
 async def get_screening_snapshot(
     request: Request,
     snapshot_id: int = PathParam(ge=1),
+    account_capital: float | None = Query(default=None, gt=0, le=1e12),
 ) -> dict[str, object]:
     context = request.app.state.context
     snapshot = await to_thread(
@@ -347,6 +536,7 @@ async def get_screening_snapshot(
         context.repository,
         context.store,
         context.config.root,
+        account_capital=account_capital,
     )
     if snapshot is None:
         raise ApiError(

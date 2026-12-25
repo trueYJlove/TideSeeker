@@ -398,6 +398,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/journal/performance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Journal Performance */
+        get: operations["getJournalPerformance"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/journal/trades/batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Batch Create Journal Trades */
+        post: operations["batchCreateJournalTrades"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/journal/trades/{trade_id}": {
         parameters: {
             query?: never;
@@ -414,6 +448,23 @@ export interface paths {
         head?: never;
         /** Update Journal Trade */
         patch: operations["updateJournalTrade"];
+        trace?: never;
+    };
+    "/api/v1/journal/trades/{trade_id}/partial-close": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Partial Close Journal Trade */
+        post: operations["partialCloseJournalTrade"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/stocks/directory": {
@@ -1155,6 +1206,51 @@ export interface components {
              */
             rebalance_deadband: number;
         };
+        /** ExecutionPlanSummary */
+        ExecutionPlanSummary: {
+            /** Account Capital */
+            account_capital?: number | null;
+            /**
+             * Open Holdings Count
+             * @default 0
+             */
+            open_holdings_count: number;
+            /**
+             * Sell Holdings Count
+             * @default 0
+             */
+            sell_holdings_count: number;
+            /**
+             * Trim Holdings Count
+             * @default 0
+             */
+            trim_holdings_count: number;
+            /**
+             * Retained Holdings Count
+             * @default 0
+             */
+            retained_holdings_count: number;
+            /**
+             * Available Buy Slots
+             * @default 0
+             */
+            available_buy_slots: number;
+            /**
+             * Planned Buy Count
+             * @default 0
+             */
+            planned_buy_count: number;
+            /** Current Exposure */
+            current_exposure?: number | null;
+            /** Post Sell Exposure */
+            post_sell_exposure?: number | null;
+            /** Target Exposure */
+            target_exposure?: number | null;
+            /** Per Buy Target Weight */
+            per_buy_target_weight?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** ExposureOverlay */
         ExposureOverlay: {
             /**
@@ -1290,6 +1386,18 @@ export interface components {
             current_score?: number | null;
             /** Sell Rank Buffer */
             sell_rank_buffer?: number | null;
+            /** Current Market Value */
+            current_market_value?: number | null;
+            /** Current Weight */
+            current_weight?: number | null;
+            /** Target Weight */
+            target_weight?: number | null;
+            /** Sell Ratio */
+            sell_ratio?: number | null;
+            /** Suggested Sell Shares */
+            suggested_sell_shares?: number | null;
+            /** Remaining Shares */
+            remaining_shares?: number | null;
             /**
              * Action
              * @enum {string}
@@ -1367,6 +1475,185 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** JournalMonthlyReturn */
+        JournalMonthlyReturn: {
+            /** Month */
+            month: string;
+            /** Portfolio Return */
+            portfolio_return: number;
+            /** Benchmark Return */
+            benchmark_return?: number | null;
+            /** Excess Return */
+            excess_return?: number | null;
+            /** Pnl */
+            pnl: number;
+            /** Trade Count */
+            trade_count: number;
+        };
+        /** JournalNavPoint */
+        JournalNavPoint: {
+            /**
+             * Trade Date
+             * Format: date
+             */
+            trade_date: string;
+            /** Equity */
+            equity: number;
+            /** Cash */
+            cash: number;
+            /** Market Value */
+            market_value: number;
+            /** Nav */
+            nav: number;
+            /** Cumulative Return */
+            cumulative_return: number;
+            /** Drawdown */
+            drawdown: number;
+            /** Exposure */
+            exposure: number;
+            /** Positions */
+            positions: number;
+            /** Benchmark Nav */
+            benchmark_nav?: number | null;
+            /** Signal Regime */
+            signal_regime?: string | null;
+        };
+        /** JournalOpenPosition */
+        JournalOpenPosition: {
+            /** Trade Id */
+            trade_id: number;
+            /** Ts Code */
+            ts_code: string;
+            /** Name */
+            name?: string | null;
+            /** Industry L1 */
+            industry_l1?: string | null;
+            /** Strategy Id */
+            strategy_id?: string | null;
+            /**
+             * Entry Date
+             * Format: date
+             */
+            entry_date: string;
+            /** Entry Price */
+            entry_price: number;
+            /** Entry Shares */
+            entry_shares: number;
+            /** Current Close */
+            current_close: number;
+            /** Market Value */
+            market_value: number;
+            /** Cost Basis */
+            cost_basis: number;
+            /** Weight */
+            weight?: number | null;
+            /** Unrealized Pnl */
+            unrealized_pnl: number;
+            /** Unrealized Return Pct */
+            unrealized_return_pct?: number | null;
+            /** Holding Trading Days */
+            holding_trading_days: number;
+        };
+        /** JournalPerformanceKpis */
+        JournalPerformanceKpis: {
+            /** Initial Capital */
+            initial_capital: number;
+            /** Current Equity */
+            current_equity: number;
+            /** Current Cash */
+            current_cash: number;
+            /** Current Market Value */
+            current_market_value: number;
+            /** Current Exposure */
+            current_exposure: number;
+            /** Total Return */
+            total_return: number;
+            /** Annualized Return */
+            annualized_return?: number | null;
+            /** Max Drawdown */
+            max_drawdown: number;
+            /** Max Drawdown Date */
+            max_drawdown_date?: string | null;
+            /** Sharpe Ratio */
+            sharpe_ratio?: number | null;
+            /** Total Pnl */
+            total_pnl: number;
+            /** Realized Pnl */
+            realized_pnl: number;
+            /** Unrealized Pnl */
+            unrealized_pnl: number;
+            /** Total Estimated Fees */
+            total_estimated_fees: number;
+            /** Benchmark Return */
+            benchmark_return?: number | null;
+            /** Excess Return */
+            excess_return?: number | null;
+            /** Total Trades */
+            total_trades: number;
+            /** Open Trades */
+            open_trades: number;
+            /** Closed Trades */
+            closed_trades: number;
+            /** Win Rate */
+            win_rate?: number | null;
+            /** Profit Loss Ratio */
+            profit_loss_ratio?: number | null;
+            /** Avg Holding Days */
+            avg_holding_days?: number | null;
+            /** Avg Excess Vs Topk */
+            avg_excess_vs_topk?: number | null;
+        };
+        /** JournalPerformanceResponse */
+        JournalPerformanceResponse: {
+            /** Has Trades */
+            has_trades: boolean;
+            /** Strategy Id */
+            strategy_id?: string | null;
+            /**
+             * Benchmark
+             * @enum {string}
+             */
+            benchmark: "000300.SH" | "000985.CSI";
+            /** Include Fees */
+            include_fees: boolean;
+            /** Start Date */
+            start_date?: string | null;
+            /** End Date */
+            end_date?: string | null;
+            /**
+             * Capital Source
+             * @enum {string}
+             */
+            capital_source: "NONE" | "USER" | "INFERRED_PEAK_COST";
+            /** Warnings */
+            warnings?: components["schemas"]["DiagnosticWarning"][];
+            kpis: components["schemas"]["JournalPerformanceKpis"];
+            /** Nav Series */
+            nav_series?: components["schemas"]["JournalNavPoint"][];
+            /** Monthly Returns */
+            monthly_returns?: components["schemas"]["JournalMonthlyReturn"][];
+            /** Open Positions */
+            open_positions?: components["schemas"]["JournalOpenPosition"][];
+            /** Symbol Attribution */
+            symbol_attribution?: components["schemas"]["JournalSymbolAttribution"][];
+            /** Regime Attribution */
+            regime_attribution?: components["schemas"]["JournalRegimeAttribution"][];
+        };
+        /** JournalRegimeAttribution */
+        JournalRegimeAttribution: {
+            /** Regime */
+            regime: string;
+            /** Trade Count */
+            trade_count: number;
+            /** Closed Count */
+            closed_count: number;
+            /** Win Rate */
+            win_rate?: number | null;
+            /** Avg Return Pct */
+            avg_return_pct?: number | null;
+            /** Total Pnl */
+            total_pnl: number;
+        };
         /** JournalSummary */
         JournalSummary: {
             /** Total Trades */
@@ -1381,6 +1668,44 @@ export interface components {
             avg_realized_return_pct: number | null;
             /** Avg Excess Return Pct */
             avg_excess_return_pct: number | null;
+        };
+        /** JournalSymbolAttribution */
+        JournalSymbolAttribution: {
+            /** Ts Code */
+            ts_code: string;
+            /** Name */
+            name?: string | null;
+            /** Trade Count */
+            trade_count: number;
+            /** Closed Count */
+            closed_count: number;
+            /** Open Count */
+            open_count: number;
+            /** Realized Pnl */
+            realized_pnl: number;
+            /** Unrealized Pnl */
+            unrealized_pnl: number;
+            /** Total Pnl */
+            total_pnl: number;
+            /** Win Rate */
+            win_rate?: number | null;
+        };
+        /** JournalTradeBatchCreateRequest */
+        JournalTradeBatchCreateRequest: {
+            /** Items */
+            items: components["schemas"]["JournalTradeCreateRequest"][];
+            /**
+             * Mark Candidates Bought
+             * @default true
+             */
+            mark_candidates_bought: boolean;
+        };
+        /** JournalTradeBatchCreateResponse */
+        JournalTradeBatchCreateResponse: {
+            /** Trades */
+            trades: components["schemas"]["JournalTradeItem"][];
+            /** Created Count */
+            created_count: number;
         };
         /** JournalTradeCreateRequest */
         JournalTradeCreateRequest: {
@@ -1466,6 +1791,29 @@ export interface components {
              * @enum {string}
              */
             benchmark_source: "UNKNOWN" | "AUTO" | "MANUAL";
+            /** Strategy Id */
+            strategy_id?: string | null;
+            /** Name */
+            name?: string | null;
+        };
+        /** JournalTradePartialCloseRequest */
+        JournalTradePartialCloseRequest: {
+            /**
+             * Exit Date
+             * Format: date
+             */
+            exit_date: string;
+            /** Exit Price */
+            exit_price: number;
+            /** Exit Shares */
+            exit_shares: number;
+            /** Note */
+            note?: string | null;
+        };
+        /** JournalTradePartialCloseResponse */
+        JournalTradePartialCloseResponse: {
+            closed_trade: components["schemas"]["JournalTradeItem"];
+            remaining_trade?: components["schemas"]["JournalTradeItem"] | null;
         };
         /** JournalTradePatchRequest */
         JournalTradePatchRequest: {
@@ -1495,6 +1843,26 @@ export interface components {
             /** Offset */
             offset: number;
             summary: components["schemas"]["JournalSummary"];
+        };
+        /** MacroRegimeRecord */
+        MacroRegimeRecord: {
+            /**
+             * Trade Date
+             * Format: date
+             */
+            trade_date: string;
+            /** Raw Macro Regime */
+            raw_macro_regime: string | null;
+            /** Macro Regime */
+            macro_regime: ("MACRO_BULL" | "MACRO_DEFENSIVE") | null;
+            /** Brd20 */
+            brd20: number | null;
+            /** Brd60 */
+            brd60: number | null;
+            /** Amt Ratio */
+            amt_ratio: number | null;
+        } & {
+            [key: string]: unknown;
         };
         /** MarketCleanup */
         MarketCleanup: {
@@ -1609,6 +1977,7 @@ export interface components {
         RegimeEnvelopeResponse: {
             regime: components["schemas"]["RegimeRecord"] | null;
             short_term_sentiment?: components["schemas"]["ShortTermSentimentRecord"] | null;
+            macro_regime?: components["schemas"]["MacroRegimeRecord"] | null;
         } & {
             [key: string]: unknown;
         };
@@ -1686,6 +2055,8 @@ export interface components {
             trade_date?: string | null;
             /** Manual Override */
             manual_override?: ("BULL_LARGE" | "BULL_SMALL" | "OSC_LARGE" | "OSC_SMALL" | "BEAR_RISK_OFF") | null;
+            /** Account Capital */
+            account_capital?: number | null;
         };
         /** ScreeningRunResponse */
         ScreeningRunResponse: {
@@ -1729,6 +2100,11 @@ export interface components {
             rebalance_period_days?: number | null;
             /** Exposure Mode */
             exposure_mode?: string | null;
+            /** Routing Mode */
+            routing_mode?: ("macro" | "sentiment" | "regime" | "etf") | null;
+            /** Macro Regime */
+            macro_regime?: ("MACRO_BULL" | "MACRO_DEFENSIVE") | null;
+            execution_summary?: components["schemas"]["ExecutionPlanSummary"] | null;
             /** Holding Advisories */
             holding_advisories?: components["schemas"]["HoldingAdvisory"][];
         } & {
@@ -1760,6 +2136,16 @@ export interface components {
             close: number | null;
             /** Pct Chg */
             pct_chg: number | null;
+            /** Suggested Action */
+            suggested_action?: ("BUY" | "BACKUP" | "HELD" | "SKIP_INDUSTRY" | "SKIP_FULL") | null;
+            /** Suggested Weight */
+            suggested_weight?: number | null;
+            /** Suggested Shares */
+            suggested_shares?: number | null;
+            /** Suggested Amount */
+            suggested_amount?: number | null;
+            /** Action Reason */
+            action_reason?: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -1800,6 +2186,11 @@ export interface components {
             rebalance_period_days?: number | null;
             /** Exposure Mode */
             exposure_mode?: string | null;
+            /** Routing Mode */
+            routing_mode?: ("macro" | "sentiment" | "regime" | "etf") | null;
+            /** Macro Regime */
+            macro_regime?: ("MACRO_BULL" | "MACRO_DEFENSIVE") | null;
+            execution_summary?: components["schemas"]["ExecutionPlanSummary"] | null;
             /** Holding Advisories */
             holding_advisories?: components["schemas"]["HoldingAdvisory"][];
         } & {
@@ -4565,7 +4956,9 @@ export interface operations {
     };
     getScreeningSnapshot: {
         parameters: {
-            query?: never;
+            query?: {
+                account_capital?: number | null;
+            };
             header?: never;
             path: {
                 snapshot_id: number;
@@ -4742,6 +5135,7 @@ export interface operations {
         parameters: {
             query?: {
                 ts_code?: string | null;
+                strategy_id?: string | null;
                 status?: string;
                 regime?: string | null;
                 limit?: number;
@@ -4847,6 +5241,181 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["JournalTradeResponse"];
+                };
+            };
+            /** @description Invalid argument */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden request */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getJournalPerformance: {
+        parameters: {
+            query?: {
+                strategy_id?: string | null;
+                initial_capital?: number | null;
+                benchmark?: "000300.SH" | "000985.CSI";
+                include_fees?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JournalPerformanceResponse"];
+                };
+            };
+            /** @description Invalid argument */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden request */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    batchCreateJournalTrades: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JournalTradeBatchCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JournalTradeBatchCreateResponse"];
                 };
             };
             /** @description Invalid argument */
@@ -5021,6 +5590,95 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["JournalTradeResponse"];
+                };
+            };
+            /** @description Invalid argument */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden request */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    partialCloseJournalTrade: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                trade_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JournalTradePartialCloseRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JournalTradePartialCloseResponse"];
                 };
             };
             /** @description Invalid argument */

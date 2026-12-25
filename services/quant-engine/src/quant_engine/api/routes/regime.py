@@ -11,6 +11,7 @@ from quant_engine.api.response_schemas import (
     RegimeEnvelopeResponse,
 )
 from quant_engine.data.store import ParquetStore
+from quant_engine.regime.macro import snapshot_macro_regime
 from quant_engine.regime.sentiment import (
     snapshot_short_term_sentiment,
     suggested_position_guidance,
@@ -23,7 +24,11 @@ def _latest(store: ParquetStore) -> dict[str, object]:
     with store.read_snapshot() as read:
         regimes = read("market_regime_daily")
         if regimes.is_empty():
-            return {"regime": None, "short_term_sentiment": None}
+            return {
+                "regime": None,
+                "short_term_sentiment": None,
+                "macro_regime": None,
+            }
         latest_regime = regimes.row(-1, named=True)
         latest_date = latest_regime["trade_date"]
         sentiment_frame = snapshot_short_term_sentiment(read, end=latest_date).filter(
@@ -42,7 +47,17 @@ def _latest(store: ParquetStore) -> dict[str, object]:
                 "suggested_single_weight": single_w,
                 "suggested_total_exposure": total_exp,
             }
-    return {"regime": latest_regime, "short_term_sentiment": sentiment}
+        macro_frame = snapshot_macro_regime(read, end=latest_date).filter(
+            pl.col("trade_date") == latest_date
+        )
+        macro: dict[str, object] | None = (
+            macro_frame.row(-1, named=True) if not macro_frame.is_empty() else None
+        )
+    return {
+        "regime": latest_regime,
+        "short_term_sentiment": sentiment,
+        "macro_regime": macro,
+    }
 
 
 @router.get(

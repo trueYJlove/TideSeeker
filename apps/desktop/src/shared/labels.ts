@@ -35,6 +35,18 @@ const SHORT_TERM_STATE_LABELS: Record<string, string> = {
   ST_CASH_DEFENSE: '空仓防御',
 };
 
+const MACRO_REGIME_LABELS: Record<string, string> = {
+  MACRO_BULL: '宏观多头',
+  MACRO_DEFENSIVE: '宏观防御',
+};
+
+const SUB_STRATEGY_LABELS: Record<string, string> = {
+  bull_all_a: '全A多头分支',
+  defensive_main: '主板防御分支',
+  all_weather_rp: '全天候风险平价',
+  cash_only: '空仓防御分支',
+};
+
 const TRADE_REASON_LABELS: Record<string, string> = {
   REBALANCE: '调仓',
   PENDING: '延迟卖出',
@@ -131,6 +143,16 @@ export function regimeLabel(regime: string | null | undefined): string {
 export function shortTermStateLabel(state: string | null | undefined): string {
   if (!state) return '暂无短线状态';
   return SHORT_TERM_STATE_LABELS[state] ?? state;
+}
+
+export function macroRegimeLabel(value: string | null | undefined): string {
+  if (!value) return '—';
+  return MACRO_REGIME_LABELS[value] ?? value;
+}
+
+export function subStrategyLabel(branch: string | null | undefined): string {
+  if (!branch) return '—';
+  return SUB_STRATEGY_LABELS[branch] ?? branch;
 }
 
 export function tradeReasonLabel(reason: string): string {

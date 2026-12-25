@@ -53,7 +53,10 @@ export interface ApiMethods {
   getLatestRegime(): Promise<ApiResult<RegimeResponse>>;
   runScreening(body: JsonRequest<Operation<'/api/v1/screening/run', 'post'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/screening/run', 'post'>>>>;
   listScreeningSnapshots(query?: QueryParams<Operation<'/api/v1/screening/snapshots', 'get'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/screening/snapshots', 'get'>>>>;
-  getScreeningSnapshot(snapshotId: PathParams<Operation<'/api/v1/screening/snapshots/{snapshot_id}', 'get'>>['snapshot_id']): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/screening/snapshots/{snapshot_id}', 'get'>>>>;
+  getScreeningSnapshot(
+    snapshotId: PathParams<Operation<'/api/v1/screening/snapshots/{snapshot_id}', 'get'>>['snapshot_id'],
+    query?: QueryParams<Operation<'/api/v1/screening/snapshots/{snapshot_id}', 'get'>>,
+  ): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/screening/snapshots/{snapshot_id}', 'get'>>>>;
   deleteBacktest(runId: string, query: QueryParams<DeleteBacktest>): Promise<ApiResult<SuccessResponse<DeleteBacktest>>>;
   deleteStrategy(strategyId: string, query: QueryParams<DeleteStrategy>): Promise<ApiResult<SuccessResponse<DeleteStrategy>>>;
   deleteDataSyncRun(runId: string, query: QueryParams<DeleteDataSyncRun>): Promise<ApiResult<SuccessResponse<DeleteDataSyncRun>>>;
@@ -82,8 +85,14 @@ export interface ApiMethods {
   listDataSyncRuns(query?: QueryParams<Operation<'/api/v1/data/sync-runs', 'get'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/data/sync-runs', 'get'>>>>;
   getDataSyncRun(runId: PathParams<Operation<'/api/v1/data/sync-runs/{run_id}', 'get'>>['run_id'], query?: QueryParams<Operation<'/api/v1/data/sync-runs/{run_id}', 'get'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/data/sync-runs/{run_id}', 'get'>>>>;
   listJournalTrades(query?: QueryParams<Operation<'/api/v1/journal/trades', 'get'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/journal/trades', 'get'>>>>;
+  getJournalPerformance(query?: QueryParams<Operation<'/api/v1/journal/performance', 'get'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/journal/performance', 'get'>>>>;
   createJournalTrade(body: JsonRequest<Operation<'/api/v1/journal/trades', 'post'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/journal/trades', 'post'>>>>;
+  batchCreateJournalTrades(body: JsonRequest<Operation<'/api/v1/journal/trades/batch', 'post'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/journal/trades/batch', 'post'>>>>;
   updateJournalTrade(tradeId: PathParams<Operation<'/api/v1/journal/trades/{trade_id}', 'patch'>>['trade_id'], body: JsonRequest<Operation<'/api/v1/journal/trades/{trade_id}', 'patch'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/journal/trades/{trade_id}', 'patch'>>>>;
+  partialCloseJournalTrade(
+    tradeId: PathParams<Operation<'/api/v1/journal/trades/{trade_id}/partial-close', 'post'>>['trade_id'],
+    body: JsonRequest<Operation<'/api/v1/journal/trades/{trade_id}/partial-close', 'post'>>,
+  ): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/journal/trades/{trade_id}/partial-close', 'post'>>>>;
   deleteJournalTrade(tradeId: PathParams<Operation<'/api/v1/journal/trades/{trade_id}', 'delete'>>['trade_id']): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/journal/trades/{trade_id}', 'delete'>>>>;
   updateScreeningCandidate(snapshotId: PathParams<Operation<'/api/v1/screening/snapshots/{snapshot_id}/candidates/{ts_code}', 'patch'>>['snapshot_id'], tsCode: PathParams<Operation<'/api/v1/screening/snapshots/{snapshot_id}/candidates/{ts_code}', 'patch'>>['ts_code'], body: JsonRequest<Operation<'/api/v1/screening/snapshots/{snapshot_id}/candidates/{ts_code}', 'patch'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/screening/snapshots/{snapshot_id}/candidates/{ts_code}', 'patch'>>>>;
   listStockDirectory(): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/stocks/directory', 'get'>>>>;

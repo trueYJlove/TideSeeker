@@ -4,6 +4,7 @@ import { BarChart, CandlestickChart, LineChart } from 'echarts/charts';
 import {
   AxisPointerComponent,
   GridComponent,
+  LegendComponent,
   MarkAreaComponent,
   MarkLineComponent,
   TooltipComponent,
@@ -17,6 +18,7 @@ echarts.use([
   BarChart,
   CandlestickChart,
   GridComponent,
+  LegendComponent,
   TooltipComponent,
   AxisPointerComponent,
   MarkLineComponent,

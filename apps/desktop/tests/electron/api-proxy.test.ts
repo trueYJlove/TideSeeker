@@ -135,4 +135,42 @@ describe('Local API main-process proxy', () => {
     );
     expect(fetcher).not.toHaveBeenCalled();
   });
+
+  it('forwards account_capital on snapshot queries and validates partialCloseJournalTrade', async () => {
+    const { proxy, requests } = setup();
+    await proxy.getScreeningSnapshot(42);
+    await proxy.getScreeningSnapshot(42, { account_capital: 200000 });
+    await proxy.partialCloseJournalTrade(9, { exit_date: '2025-06-30', exit_price: 12.5, exit_shares: 400 });
+
+    const invalidCap = await proxy.getScreeningSnapshot(42, { account_capital: -100 });
+    const invalidTrade = await proxy.partialCloseJournalTrade(0, { exit_date: '2025-06-30', exit_price: 12.5, exit_shares: 400 });
+    expect('error' in invalidCap ? invalidCap.error.code : '').toBe('INVALID_ARGUMENT');
+    expect('error' in invalidTrade ? invalidTrade.error.code : '').toBe('INVALID_ARGUMENT');
+    expect(requests.map(({ url, init }) => [init?.method, new URL(url).pathname + new URL(url).search])).toEqual([
+      ['GET', '/api/v1/screening/snapshots/42'],
+      ['GET', '/api/v1/screening/snapshots/42?account_capital=200000'],
+      ['POST', '/api/v1/journal/trades/9/partial-close'],
+    ]);
+  });
+
+  it('forwards getJournalPerformance and batchCreateJournalTrades with validation', async () => {
+    const { proxy, requests } = setup();
+    await proxy.getJournalPerformance({ strategy_id: 'custom_v1', initial_capital: 100000, benchmark: '000985.CSI', include_fees: false });
+    await proxy.listJournalTrades({ strategy_id: 'custom_v1', status: 'OPEN' });
+    await proxy.batchCreateJournalTrades({ items: [{ ts_code: '000001.SZ', entry_date: '2025-06-03', entry_price: 10, entry_shares: 1000 }], mark_candidates_bought: true });
+
+    const badStrategy = await proxy.getJournalPerformance({ strategy_id: '../bad' });
+    const badCapital = await proxy.getJournalPerformance({ initial_capital: 0 });
+    const badBenchmark = await proxy.getJournalPerformance({ benchmark: 'BAD' as '000300.SH' });
+    const badFees = await proxy.getJournalPerformance({ include_fees: 'yes' as unknown as boolean });
+    expect('error' in badStrategy ? badStrategy.error.code : '').toBe('INVALID_ARGUMENT');
+    expect('error' in badCapital ? badCapital.error.code : '').toBe('INVALID_ARGUMENT');
+    expect('error' in badBenchmark ? badBenchmark.error.code : '').toBe('INVALID_ARGUMENT');
+    expect('error' in badFees ? badFees.error.code : '').toBe('INVALID_ARGUMENT');
+    expect(requests.map(({ url, init }) => [init?.method, new URL(url).pathname + new URL(url).search])).toEqual([
+      ['GET', '/api/v1/journal/performance?strategy_id=custom_v1&initial_capital=100000&benchmark=000985.CSI&include_fees=false'],
+      ['GET', '/api/v1/journal/trades?strategy_id=custom_v1&status=OPEN'],
+      ['POST', '/api/v1/journal/trades/batch'],
+    ]);
+  });
 });

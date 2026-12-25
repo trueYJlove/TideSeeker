@@ -380,3 +380,289 @@ def test_holding_advisory_vol_prop_trim_and_cash_only(tmp_path: Path) -> None:
         )
     assert cash_adv[0]["action"] == "SELL"
     assert cash_adv[0]["reason_code"] == "CASH_ONLY"
+
+
+def test_holding_advisory_vol_prop_with_capital_and_deep_loss(tmp_path: Path) -> None:
+    dates = [date(2025, 4, 1) + timedelta(days=i) for i in range(5)]
+    day = dates[2]
+    # 600001.SH: entry 10.0, close 10.0, 1000 shares => mv = 10,000
+    # 600002.SH: entry 20.0, close 16.0 (-20% deep loss), 500 shares => mv = 8,000
+    bars = []
+    for d in dates:
+        bars.append(_make_bar("600001.SH", d, 10.0))
+        bars.append(_make_bar("600002.SH", d, 20.0 if d == dates[0] else 16.0))
+    store = _write_synthetic_workspace(
+        tmp_path,
+        dates,
+        bars,
+        [_make_stock("600001.SH", "甲"), _make_stock("600002.SH", "乙")],
+    )
+    open_trades = [
+        {
+            "id": 31,
+            "ts_code": "600001.SH",
+            "entry_date": dates[0].isoformat(),
+            "entry_price": 10.0,
+            "entry_shares": 1000,
+            "linked_strategy_id": "a_share_mf_focus_v3",
+        },
+        {
+            "id": 32,
+            "ts_code": "600002.SH",
+            "entry_date": dates[0].isoformat(),
+            "entry_price": 20.0,
+            "entry_shares": 500,
+            "linked_strategy_id": "a_share_mf_focus_v3",
+        },
+    ]
+    strategy_vol = _make_strategy(
+        "a_share_mf_focus_v3",
+        top_k=5,
+        sell_rank_buffer=25,
+        exposure_overlay=ExposureOverlay(
+            mode="vol_prop", target_vol=0.22, deadband=0.15
+        ),
+    )
+    screen = _make_screen(
+        strategy_vol,
+        day,
+        [("600001.SH", 2, 95.0), ("600002.SH", 3, 90.0)],
+        target_exposure=0.50,
+        market_vol_20d=0.40,
+    )
+
+    # Capital 20,000 => cur_exp = 18,000/20,000 = 0.90 > 0.50 + 0.15 => TRIM
+    # trim_ratio = (0.90 - 0.50) / 0.90 = 0.4444...
+    # 600001: 1000 * 0.4444 => 400 sell, 600 remain
+    # 600002: 500 * 0.4444 => 200 sell, 300 remain
+    with store.read_snapshot() as read:
+        adv_trim = evaluate_open_holdings(
+            read, strategy_vol, screen, day, open_trades, account_capital=20_000.0
+        )
+    by_code_trim = {row["ts_code"]: row for row in adv_trim}
+    assert by_code_trim["600001.SH"]["action"] == "TRIM"
+    assert by_code_trim["600001.SH"]["suggested_sell_shares"] == 400
+    assert by_code_trim["600001.SH"]["remaining_shares"] == 600
+    assert by_code_trim["600002.SH"]["action"] == "TRIM"
+    assert by_code_trim["600002.SH"]["suggested_sell_shares"] == 200
+    assert by_code_trim["600002.SH"]["remaining_shares"] == 300
+
+    # Capital 30,000 => cur_exp = 18,000/30,000 = 0.60 <= 0.50 + 0.15 => HOLD (no TRIM)
+    # 600002.SH has -20% unrealized return and no stop_loss_pct => DEEP_LOSS warning
+    with store.read_snapshot() as read:
+        adv_hold = evaluate_open_holdings(
+            read, strategy_vol, screen, day, open_trades, account_capital=30_000.0
+        )
+    by_code_hold = {row["ts_code"]: row for row in adv_hold}
+    assert by_code_hold["600001.SH"]["action"] == "HOLD"
+    assert by_code_hold["600001.SH"]["suggested_sell_shares"] == 0
+    assert by_code_hold["600002.SH"]["action"] == "HOLD"
+    assert "DEEP_LOSS" in by_code_hold["600002.SH"]["risk_warnings"]  # type: ignore[operator]
+    assert "未设单票止损" in str(by_code_hold["600002.SH"]["reason_text"])
+
+
+def test_annotate_candidate_plan_slots_industry_and_etf() -> None:
+    from quant_engine.strategy.holdings import annotate_candidate_plan
+
+    strategy = _make_strategy("a_share_mf_focus_v3", top_k=3, sell_rank_buffer=20)
+    candidates = [
+        {
+            "ts_code": "600001.SH",
+            "rank_no": 1,
+            "industry_l1": "银行",
+            "close": 10.0,
+            "risk_tags": [],
+        },
+        {
+            "ts_code": "600002.SH",
+            "rank_no": 2,
+            "industry_l1": "科技",
+            "close": 20.0,
+            "risk_tags": [],
+        },
+        {
+            "ts_code": "600003.SH",
+            "rank_no": 3,
+            "industry_l1": "科技",
+            "close": 15.0,
+            "risk_tags": [],
+        },
+        {
+            "ts_code": "600004.SH",
+            "rank_no": 4,
+            "industry_l1": "医药",
+            "close": 50.0,
+            "risk_tags": [],
+        },
+        {
+            "ts_code": "600005.SH",
+            "rank_no": 5,
+            "industry_l1": "消费",
+            "close": 500.0,
+            "risk_tags": [],
+        },
+    ]
+    advisories = [
+        {
+            "trade_id": 1,
+            "ts_code": "600001.SH",
+            "industry_l1": "银行",
+            "action": "HOLD",
+            "current_close": 10.0,
+            "entry_shares": 3000,
+            "remaining_shares": 3000,
+            "current_market_value": 30_000.0,
+        },
+        {
+            "trade_id": 2,
+            "ts_code": "600099.SH",
+            "industry_l1": "能源",
+            "action": "SELL",
+            "current_close": 10.0,
+            "entry_shares": 1000,
+            "remaining_shares": 0,
+            "current_market_value": 10_000.0,
+        },
+    ]
+
+    annotated, summary = annotate_candidate_plan(
+        strategy,
+        candidates,
+        advisories,
+        target_positions=3,
+        target_exposure=0.90,
+        max_position_weight=0.30,
+        max_industry_positions=1,
+        account_capital=100_000.0,
+        limit_up_codes={"600002.SH"},
+    )
+    by_code = {row["ts_code"]: row for row in annotated}
+    assert summary["open_holdings_count"] == 2
+    assert summary["sell_holdings_count"] == 1
+    assert summary["retained_holdings_count"] == 1
+    assert summary["available_buy_slots"] == 2
+    assert summary["planned_buy_count"] == 2
+    assert by_code["600001.SH"]["suggested_action"] == "HELD"
+    assert by_code["600002.SH"]["suggested_action"] == "BUY"
+    assert by_code["600002.SH"]["suggested_shares"] == 1500
+    assert "CLOSE_LIMIT_UP" in by_code["600002.SH"]["risk_tags"]  # type: ignore[operator]
+    assert by_code["600003.SH"]["suggested_action"] == "SKIP_INDUSTRY"
+    assert by_code["600004.SH"]["suggested_action"] == "BUY"
+    assert by_code["600004.SH"]["suggested_shares"] == 600
+    assert by_code["600005.SH"]["suggested_action"] == "BACKUP"
+    assert by_code["600005.SH"]["suggested_shares"] == 0
+
+    # When retained holdings fill all slots, others are SKIP_FULL.
+    full_advisories = [
+        {
+            "trade_id": i,
+            "ts_code": f"60010{i}.SH",
+            "industry_l1": f"行业{i}",
+            "action": "HOLD",
+            "current_close": 10.0,
+            "entry_shares": 1000,
+            "remaining_shares": 1000,
+            "current_market_value": 10_000.0,
+        }
+        for i in range(3)
+    ]
+    full_annotated, full_summary = annotate_candidate_plan(
+        strategy,
+        candidates[:2],
+        full_advisories,
+        target_positions=3,
+        target_exposure=0.90,
+        max_position_weight=0.30,
+        max_industry_positions=1,
+        account_capital=100_000.0,
+    )
+    assert full_summary["available_buy_slots"] == 0
+    assert all(r["suggested_action"] == "SKIP_FULL" for r in full_annotated)
+
+
+def test_100_share_trim_promotes_to_sell_and_frees_slot(tmp_path: Path) -> None:
+    from quant_engine.strategy.holdings import annotate_candidate_plan
+
+    strategy = _make_strategy(
+        "a_share_mf_focus_v3",
+        top_k=1,
+        sell_rank_buffer=20,
+        exposure_overlay=ExposureOverlay(
+            mode="vol_prop", target_vol=0.20, deadband=0.10
+        ),
+    )
+    dates = [date(2025, 6, 27), date(2025, 6, 30)]
+    day = dates[-1]
+    store = _write_synthetic_workspace(
+        tmp_path,
+        dates,
+        [
+            _make_bar("600001.SH", dates[0], 10.0, adj_factor=1.0),
+            _make_bar("600001.SH", day, 10.0, adj_factor=2.0),
+        ],
+        [
+            {
+                "ts_code": "600001.SH",
+                "name": "样本股",
+                "exchange": "SH",
+                "board": "MAIN",
+                "industry_l1": "银行",
+                "list_date": date(2020, 1, 1),
+                "delist_date": None,
+                "is_delisted": False,
+            }
+        ],
+    )
+    screen = _make_screen(
+        strategy,
+        day,
+        [("600001.SH", 1, 90.0)],
+        target_exposure=0.30,
+        market_vol_20d=0.40,
+    )
+    open_trades = [
+        {
+            "id": 1,
+            "ts_code": "600001.SH",
+            "entry_date": dates[0].isoformat(),
+            "entry_price": 10.0,
+            "entry_shares": 100,
+            "linked_strategy_id": "a_share_mf_focus_v3",
+        }
+    ]
+    # Split-adjusted mv = 100 * 10 * (2/1) = 2000; capital 2000 => cur_exp = 100%
+    # vs target 30% => trim_ratio = 70% on 100 shares => sells all 100 => SELL
+    with store.read_snapshot() as read:
+        advisories = evaluate_open_holdings(
+            read, strategy, screen, day, open_trades, account_capital=2_000.0
+        )
+    assert advisories[0]["current_market_value"] == pytest.approx(2000.0)
+    assert advisories[0]["action"] == "SELL"
+    assert advisories[0]["remaining_shares"] == 0
+    assert advisories[0]["suggested_sell_shares"] == 100
+
+    # Defensive slot check: even a TRIM with remaining_shares=0 frees the slot
+    _, summary = annotate_candidate_plan(
+        strategy,
+        [{"ts_code": "600002.SH", "rank_no": 1, "industry_l1": "银行", "close": 10.0}],
+        [
+            {
+                "trade_id": 1,
+                "ts_code": "600001.SH",
+                "industry_l1": "银行",
+                "action": "TRIM",
+                "current_close": 10.0,
+                "entry_shares": 100,
+                "remaining_shares": 0,
+                "current_market_value": 2000.0,
+            }
+        ],
+        target_positions=1,
+        target_exposure=0.50,
+        max_position_weight=0.50,
+        max_industry_positions=1,
+        account_capital=4_000.0,
+    )
+    assert summary["sell_holdings_count"] == 1
+    assert summary["retained_holdings_count"] == 0
+    assert summary["available_buy_slots"] == 1

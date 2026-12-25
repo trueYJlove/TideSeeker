@@ -240,9 +240,30 @@ export function createApiProxy(
     getLatestRegime: () => apiRequest(engine, fetcher, 'GET', '/api/v1/regime/latest'),
     runScreening: (body) => apiRequest(engine, fetcher, 'POST', '/api/v1/screening/run', body, 60_000),
     listScreeningSnapshots: (query) => apiRequest(engine, fetcher, 'GET', `/api/v1/screening/snapshots${queryString(query)}`),
-    getScreeningSnapshot: (snapshotId) => isPositiveInteger(snapshotId)
-      ? apiRequest(engine, fetcher, 'GET', `/api/v1/screening/snapshots/${encodeURIComponent(snapshotId)}`)
-      : Promise.resolve(invalidArgument()),
+    getScreeningSnapshot: (snapshotId, query) => {
+      if (!isPositiveInteger(snapshotId)) return Promise.resolve(invalidArgument());
+      if (query !== undefined && (typeof query !== 'object' || query === null || Array.isArray(query))) {
+        return Promise.resolve(invalidArgument());
+      }
+      const params: Record<string, number> = {};
+      if (query?.account_capital !== undefined && query.account_capital !== null) {
+        if (
+          typeof query.account_capital !== 'number'
+          || !Number.isFinite(query.account_capital)
+          || query.account_capital <= 0
+          || query.account_capital > 1e12
+        ) {
+          return Promise.resolve(invalidArgument());
+        }
+        params.account_capital = query.account_capital;
+      }
+      return apiRequest(
+        engine,
+        fetcher,
+        'GET',
+        `/api/v1/screening/snapshots/${encodeURIComponent(snapshotId)}${queryString(params)}`,
+      );
+    },
     listStrategies: (query) => apiRequest(engine, fetcher, 'GET', `/api/v1/strategies${queryString(query)}`),
     deleteBacktest: (id, query) => isRunId(id) && isRecordRevision(query?.expected_revision)
       ? apiRequest(engine, fetcher, 'DELETE', `/api/v1/backtests/${encodeURIComponent(id)}${queryString({
@@ -287,10 +308,63 @@ export function createApiProxy(
     getDataSyncRun: (runId, query) => isRunId(runId)
       ? apiRequest(engine, fetcher, 'GET', `/api/v1/data/sync-runs/${encodeURIComponent(runId)}${queryString(query)}`, undefined, 60_000)
       : Promise.resolve(invalidArgument()),
-    listJournalTrades: (query) => apiRequest(engine, fetcher, 'GET', `/api/v1/journal/trades${queryString(query)}`),
+    listJournalTrades: (query) => {
+      if (query !== undefined && (typeof query !== 'object' || query === null || Array.isArray(query))) {
+        return Promise.resolve(invalidArgument());
+      }
+      const params: Record<string, string | number | boolean> = {};
+      if (query?.strategy_id !== undefined && query.strategy_id !== null && query.strategy_id !== '') {
+        if (!isStrategyId(query.strategy_id)) return Promise.resolve(invalidArgument());
+        params.strategy_id = query.strategy_id;
+      }
+      if (query?.ts_code !== undefined && query.ts_code !== null) params.ts_code = query.ts_code;
+      if (query?.status !== undefined && query.status !== null) params.status = query.status;
+      if (query?.regime !== undefined && query.regime !== null) params.regime = query.regime;
+      if (query?.limit !== undefined && query.limit !== null) params.limit = query.limit;
+      if (query?.offset !== undefined && query.offset !== null) params.offset = query.offset;
+      return apiRequest(engine, fetcher, 'GET', `/api/v1/journal/trades${queryString(params)}`);
+    },
+    getJournalPerformance: (query) => {
+      if (query !== undefined && (typeof query !== 'object' || query === null || Array.isArray(query))) {
+        return Promise.resolve(invalidArgument());
+      }
+      const params: Record<string, string | number | boolean> = {};
+      if (query?.strategy_id !== undefined && query.strategy_id !== null && query.strategy_id !== '') {
+        if (!isStrategyId(query.strategy_id)) return Promise.resolve(invalidArgument());
+        params.strategy_id = query.strategy_id;
+      }
+      if (query?.initial_capital !== undefined && query.initial_capital !== null) {
+        if (
+          typeof query.initial_capital !== 'number'
+          || !Number.isFinite(query.initial_capital)
+          || query.initial_capital <= 0
+          || query.initial_capital > 1e12
+        ) {
+          return Promise.resolve(invalidArgument());
+        }
+        params.initial_capital = query.initial_capital;
+      }
+      if (query?.benchmark !== undefined && query.benchmark !== null) {
+        if (query.benchmark !== '000300.SH' && query.benchmark !== '000985.CSI') {
+          return Promise.resolve(invalidArgument());
+        }
+        params.benchmark = query.benchmark;
+      }
+      if (query?.include_fees !== undefined && query.include_fees !== null) {
+        if (typeof query.include_fees !== 'boolean') {
+          return Promise.resolve(invalidArgument());
+        }
+        params.include_fees = query.include_fees;
+      }
+      return apiRequest(engine, fetcher, 'GET', `/api/v1/journal/performance${queryString(params)}`, undefined, 60_000);
+    },
     createJournalTrade: (body) => apiRequest(engine, fetcher, 'POST', '/api/v1/journal/trades', body),
+    batchCreateJournalTrades: (body) => apiRequest(engine, fetcher, 'POST', '/api/v1/journal/trades/batch', body, 60_000),
     updateJournalTrade: (tradeId, body) => isPositiveInteger(tradeId)
       ? apiRequest(engine, fetcher, 'PATCH', `/api/v1/journal/trades/${tradeId}`, body)
+      : Promise.resolve(invalidArgument()),
+    partialCloseJournalTrade: (tradeId, body) => isPositiveInteger(tradeId)
+      ? apiRequest(engine, fetcher, 'POST', `/api/v1/journal/trades/${tradeId}/partial-close`, body)
       : Promise.resolve(invalidArgument()),
     deleteJournalTrade: (tradeId) => isPositiveInteger(tradeId)
       ? apiRequest(engine, fetcher, 'DELETE', `/api/v1/journal/trades/${tradeId}`)

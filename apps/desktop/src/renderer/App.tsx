@@ -49,7 +49,7 @@ export function App() {
   const [selectedSnapshotId, setSelectedSnapshotId] = useState<number | null>(null);
   const [historyView, setHistoryView] = useState(DEFAULT_HISTORY_VIEW);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
-  const [backtestPreset, setBacktestPreset] = useState<{ strategyId: string } | null>(null);
+  const [backtestPreset, setBacktestPreset] = useState<{ strategyId: string; startDate?: string; endDate?: string; initialCash?: number } | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readInitialSidebarCollapsed);
   const navigationGuardRef = useRef<NavigationGuard | null>(null);
   const mainScrollRef = useRef<HTMLDivElement | null>(null);
@@ -89,6 +89,7 @@ export function App() {
   });
   const openDataCenter = () => navigate('journal', () => setJournalTab('data'));
   const openBacktestWithStrategy = (strategyId: string) => navigate('backtest', () => setBacktestPreset({ strategyId }));
+  const openBacktestWithPreset = (preset: { strategyId: string; startDate?: string; endDate?: string; initialCash?: number }) => navigate('backtest', () => setBacktestPreset(preset));
   const consumeBacktestPreset = useCallback(() => setBacktestPreset(null), []);
 
   const { preference, resolved, setPreference } = useTheme();
@@ -226,6 +227,7 @@ export function App() {
                 draft={journalDraft}
                 onConsumeDraft={() => setJournalDraft(null)}
                 onOpenStock={openStock}
+                onCompareBacktest={openBacktestWithPreset}
               />
             )}
           </main>

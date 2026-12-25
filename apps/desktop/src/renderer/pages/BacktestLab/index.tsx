@@ -497,7 +497,7 @@ export function BacktestLabPage({
   selectedRunId?: string | null;
   onSelectedRunIdChange?: (runId: string | null) => void;
   onOpenStock?: (context: StockContext) => void;
-  backtestPreset?: { strategyId: string } | null;
+  backtestPreset?: { strategyId: string; startDate?: string; endDate?: string; initialCash?: number } | null;
   onConsumeBacktestPreset?: () => void;
 } = {}) {
   const { engine, jobs } = useJobStore();
@@ -560,13 +560,23 @@ export function BacktestLabPage({
   });
   const historyStrategies = [...strategyItems, ...(archivedStrategies.data?.items ?? []).filter((item) => item.archived_at)];
   const canRun = strategyItems.some((item) => item.id === strategyId && item.is_active);
-  const presetStrategyId = backtestPreset?.strategyId ?? null;
 
   useEffect(() => {
-    if (!presetStrategyId) return;
-    setStrategyId(presetStrategyId);
+    if (!backtestPreset) return;
+    setStrategyId(backtestPreset.strategyId);
+    if (backtestPreset.startDate) {
+      didPrefillDates.current = true;
+      setStart(backtestPreset.startDate);
+    }
+    if (backtestPreset.endDate) {
+      didPrefillDates.current = true;
+      setEnd(backtestPreset.endDate);
+    }
+    if (typeof backtestPreset.initialCash === 'number' && Number.isFinite(backtestPreset.initialCash) && backtestPreset.initialCash > 0) {
+      setNumbers((prev) => ({ ...prev, initial_cash: String(Math.round(backtestPreset.initialCash!)) }));
+    }
     onConsumeBacktestPreset?.();
-  }, [onConsumeBacktestPreset, presetStrategyId]);
+  }, [backtestPreset, onConsumeBacktestPreset]);
 
   useEffect(() => {
     if (didPrefillDates.current || !system.data?.market_date_bounds) return;

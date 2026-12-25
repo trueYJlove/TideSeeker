@@ -15,6 +15,8 @@ export interface JournalDraft {
   tsCode: string;
   snapshotId?: number;
   signalDate?: string;
+  entryPrice?: number | null;
+  entryShares?: number | null;
 }
 
 export type JournalTab = 'trades' | 'data';

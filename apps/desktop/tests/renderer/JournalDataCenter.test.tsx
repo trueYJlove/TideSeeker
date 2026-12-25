@@ -9,6 +9,11 @@ import { jobStore } from '../../src/renderer/lib/job-store';
 
 const jobState = vi.hoisted(() => ({ status: 'READY' as 'READY' | 'STARTING' }));
 
+vi.mock('../../src/renderer/lib/useECharts', async () => {
+  const React = await import('react');
+  return { useECharts: () => React.useRef<HTMLDivElement>(null) };
+});
+
 vi.mock('../../src/renderer/lib/job-store', () => ({
   jobStore: { trackJob: vi.fn(), reportSyncConflict: vi.fn() },
   useJobStore: () => ({ engine: { status: jobState.status, message: null }, syncBlocked: false, jobs: [] }),
@@ -70,11 +75,41 @@ function defaultApi(initialTrades: Trade[] = []) {
       trades = trades.map((item) => item.id === id ? updated : item);
       return { data: { trade: updated } };
     }),
+    partialCloseJournalTrade: vi.fn(async (id: number, request: components['schemas']['JournalTradePartialCloseRequest']) => {
+      const current = trades.find((item) => item.id === id) ?? openTrade;
+      const remaining: Trade = { ...current, entry_shares: current.entry_shares - request.exit_shares };
+      const closed: Trade = {
+        ...current,
+        id: 99,
+        entry_shares: request.exit_shares,
+        exit_date: request.exit_date,
+        exit_price: request.exit_price,
+        exit_shares: request.exit_shares,
+        note: request.note ?? current.note,
+      };
+      trades = trades.map((item) => item.id === id ? remaining : item).concat(closed);
+      return { data: { closed_trade: closed, remaining_trade: remaining } };
+    }),
     deleteJournalTrade: vi.fn(async (id: number) => { trades = trades.filter((item) => item.id !== id); return { data: { deleted: true, id } }; }),
     listDataSyncRuns: vi.fn<ApiMethods['listDataSyncRuns']>(async () => ({ data: { items: [], total: 0, limit: 20, offset: 0 } })),
     deleteDataSyncRun: vi.fn<ApiMethods['deleteDataSyncRun']>(),
     getDataSyncRun: vi.fn<ApiMethods['getDataSyncRun']>(), startDataSync: vi.fn(), getSystemHealth: vi.fn(), getJob: vi.fn(), cancelJob: vi.fn(),
-    getLatestRegime: vi.fn(), listStrategies: vi.fn(), runScreening: vi.fn(), listScreeningSnapshots: vi.fn(), getScreeningSnapshot: vi.fn(),
+    getLatestRegime: vi.fn(),
+    listStrategies: vi.fn(async () => ({ data: { items: [], total: 0 } })),
+    getJournalPerformance: vi.fn(async () => ({ data: {
+      has_trades: false, strategy_id: null, benchmark: '000300.SH', include_fees: true,
+      start_date: null, end_date: null, capital_source: 'NONE', warnings: [],
+      kpis: {
+        initial_capital: 0, current_equity: 0, current_cash: 0, current_market_value: 0,
+        current_exposure: 0, total_return: 0, annualized_return: null, max_drawdown: 0,
+        max_drawdown_date: null, sharpe_ratio: null, total_pnl: 0, realized_pnl: 0,
+        unrealized_pnl: 0, total_estimated_fees: 0, benchmark_return: null, excess_return: null,
+        total_trades: 0, open_trades: 0, closed_trades: 0, win_rate: null,
+        profit_loss_ratio: null, avg_holding_days: null, avg_excess_vs_topk: null,
+      },
+      nav_series: [], monthly_returns: [], open_positions: [], symbol_attribution: [], regime_attribution: [],
+    } })),
+    runScreening: vi.fn(), listScreeningSnapshots: vi.fn(), getScreeningSnapshot: vi.fn(),
     listBacktests: vi.fn(), getBacktestDetail: vi.fn(), getBacktestNav: vi.fn(), getBacktestQuantiles: vi.fn(), listBacktestTrades: vi.fn(), startBacktest: vi.fn(),
   };
   return api;
@@ -304,7 +339,7 @@ describe('JournalDataCenter', () => {
     expect(within(section).getByText(/覆盖 100%$/)).toBeTruthy();
   });
 
-  it('creates a trade, rejects a half close, and records a complete close', async () => {
+  it('creates a trade, supports partial close splitting, and records a complete close', async () => {
     const api = defaultApi();
     renderPage(api);
     await screen.findByText('还没有符合条件的交易记录');
@@ -323,13 +358,20 @@ describe('JournalDataCenter', () => {
     fireEvent.change(within(editDialog).getByLabelText('平仓日（可选）'), { target: { value: '2025-07-15' } });
     fireEvent.change(within(editDialog).getByLabelText('平仓价格（可选）'), { target: { value: '13' } });
     fireEvent.change(within(editDialog).getByLabelText('平仓股数（可选）'), { target: { value: '50' } });
+    expect(await within(editDialog).findByText(/将自动拆单/)).toBeTruthy();
     fireEvent.click(within(editDialog).getByRole('button', { name: '保存更改' }));
-    expect(await within(editDialog).findByText(/不支持半平仓/)).toBeTruthy();
+    await waitFor(() => expect(api.partialCloseJournalTrade).toHaveBeenCalledWith(8, { exit_date: '2025-07-15', exit_price: 13, exit_shares: 50, note: null }));
     expect(api.updateJournalTrade).not.toHaveBeenCalled();
 
-    fireEvent.change(within(editDialog).getByLabelText('平仓股数（可选）'), { target: { value: '100' } });
-    fireEvent.click(within(editDialog).getByRole('button', { name: '保存更改' }));
-    await waitFor(() => expect(api.updateJournalTrade).toHaveBeenCalledWith(8, { exit_date: '2025-07-15', exit_price: 13, exit_shares: 100, note: null }));
+    // Close the remaining 50 shares in full.
+    const remainingCloseBtn = await screen.findByRole('button', { name: '平仓 / 编辑' });
+    fireEvent.click(remainingCloseBtn);
+    const editDialog2 = screen.getByRole('dialog');
+    fireEvent.change(within(editDialog2).getByLabelText('平仓日（可选）'), { target: { value: '2025-07-16' } });
+    fireEvent.change(within(editDialog2).getByLabelText('平仓价格（可选）'), { target: { value: '13.5' } });
+    fireEvent.change(within(editDialog2).getByLabelText('平仓股数（可选）'), { target: { value: '50' } });
+    fireEvent.click(within(editDialog2).getByRole('button', { name: '保存更改' }));
+    await waitFor(() => expect(api.updateJournalTrade).toHaveBeenCalledWith(8, { exit_date: '2025-07-16', exit_price: 13.5, exit_shares: 50, note: null }));
   });
 
   it('shows the adjusted-price correction badge and requires confirmation before deletion', async () => {
@@ -536,5 +578,88 @@ describe('JournalDataCenter', () => {
       end: '2026-12-10',
     }));
     expect(jobStore.trackJob).toHaveBeenCalledWith(job);
+  });
+
+  it('renders live performance KPIs, curve tabs, fee toggle, and compare-backtest shortcut', async () => {
+    const api = defaultApi([openTrade]);
+    api.listStrategies.mockResolvedValue({ data: { items: [{ id: 'a_share_mf_focus_v3', version: '3', is_builtin: true, is_active: true, content_hash: 'h' }], total: 1 } } as never);
+    api.getJournalPerformance.mockResolvedValue({ data: {
+      has_trades: true, strategy_id: null, benchmark: '000300.SH', include_fees: true,
+      start_date: '2025-06-02', end_date: '2025-07-01', capital_source: 'USER', warnings: [],
+      kpis: {
+        initial_capital: 100000, current_equity: 108500, current_cash: 88500, current_market_value: 20000,
+        current_exposure: 0.1843, total_return: 0.085, annualized_return: 0.42, max_drawdown: -0.032,
+        max_drawdown_date: '2025-06-12', sharpe_ratio: 1.85, total_pnl: 8500, realized_pnl: 6500,
+        unrealized_pnl: 2000, total_estimated_fees: 45, benchmark_return: 0.03, excess_return: 0.055,
+        total_trades: 3, open_trades: 1, closed_trades: 2, win_rate: 1.0,
+        profit_loss_ratio: null, avg_holding_days: 10, avg_excess_vs_topk: 0.02,
+      },
+      nav_series: [
+        { trade_date: '2025-06-02', equity: 100000, cash: 80000, market_value: 20000, nav: 1.0, cumulative_return: 0, drawdown: 0, exposure: 0.2, positions: 1, benchmark_nav: 1.0, signal_regime: 'BULL_LARGE' },
+        { trade_date: '2025-07-01', equity: 108500, cash: 88500, market_value: 20000, nav: 1.085, cumulative_return: 0.085, drawdown: 0, exposure: 0.1843, positions: 1, benchmark_nav: 1.03, signal_regime: 'OSC_SMALL' },
+      ],
+      monthly_returns: [
+        { month: '2025-06', portfolio_return: 0.06, benchmark_return: 0.02, excess_return: 0.04, pnl: 6000, trade_count: 2 },
+      ],
+      open_positions: [
+        { trade_id: 7, ts_code: '600001.SH', name: '浦发银行', industry_l1: '银行', strategy_id: 'a_share_mf_focus_v3', entry_date: '2025-06-30', entry_price: 10, entry_shares: 2000, current_close: 11, market_value: 22000, cost_basis: 20000, weight: 0.2, unrealized_pnl: 2000, unrealized_return_pct: 0.1, holding_trading_days: 2 },
+      ],
+      symbol_attribution: [
+        { ts_code: '600001.SH', name: '浦发银行', trade_count: 1, closed_count: 0, open_count: 1, realized_pnl: 0, unrealized_pnl: 2000, total_pnl: 2000, win_rate: null },
+      ],
+      regime_attribution: [
+        { regime: 'BULL_LARGE', trade_count: 2, closed_count: 2, win_rate: 1.0, avg_return_pct: 0.05, total_pnl: 6500 },
+      ],
+    } } as never);
+
+    renderPage(api);
+    expect(await screen.findByText('实盘跟单绩效')).toBeTruthy();
+    expect(await screen.findByText('+8.50%')).toBeTruthy();
+
+    // Default sub-tab is 全部台账; switch to 月度收益.
+    fireEvent.click(screen.getByRole('tab', { name: '月度收益 (1)' }));
+    expect(await screen.findByText('2025-06')).toBeTruthy();
+    expect(screen.getByText(/满 2 个月后自动展开/)).toBeTruthy();
+
+    // Toggle gross vs net fee mode.
+    fireEvent.click(screen.getByRole('button', { name: '税前毛收益' }));
+    await waitFor(() => expect(api.getJournalPerformance).toHaveBeenCalledWith(expect.objectContaining({ include_fees: false })));
+
+    // Switch sub-tabs: positions and attribution.
+    fireEvent.click(await screen.findByRole('tab', { name: '当前持仓 (1)' }));
+    expect(await screen.findByText('浦发银行')).toBeTruthy();
+    fireEvent.click(screen.getByRole('tab', { name: '盈亏归因' }));
+    expect(await screen.findByText('个股盈亏贡献')).toBeTruthy();
+    expect(screen.getByRole('cell', { name: '大盘趋势' })).toBeTruthy();
+  });
+
+  it('inherits saved single-strategy capital in all-strategies mode and shows first-day state without empty chart', async () => {
+    window.localStorage.setItem('tideseeker.strategyCapital.a_share_mf_focus_v3', '100000');
+    try {
+      const api = defaultApi([{ ...openTrade, strategy_id: 'a_share_mf_focus_v3' }]);
+      api.listStrategies.mockResolvedValue({ data: { items: [{ id: 'a_share_mf_focus_v3', version: '3', is_builtin: true, is_active: true, content_hash: 'h' }], total: 1 } } as never);
+      api.getJournalPerformance.mockResolvedValue({ data: {
+        has_trades: true, strategy_id: null, benchmark: '000300.SH', include_fees: true,
+        start_date: '2026-12-24', end_date: '2026-12-24', capital_source: 'USER', warnings: [],
+        kpis: {
+          initial_capital: 100000, current_equity: 99975, current_cash: 57375, current_market_value: 42600,
+          current_exposure: 0.4261, total_return: -0.00025, annualized_return: null, max_drawdown: 0,
+          max_drawdown_date: null, sharpe_ratio: null, total_pnl: -25, realized_pnl: 0,
+          unrealized_pnl: -25, total_estimated_fees: 25, benchmark_return: 0, excess_return: -0.00025,
+          total_trades: 1, open_trades: 1, closed_trades: 0, win_rate: null,
+          profit_loss_ratio: null, avg_holding_days: null, avg_excess_vs_topk: null,
+        },
+        nav_series: [
+          { trade_date: '2026-12-24', equity: 99975, cash: 57375, market_value: 42600, nav: 0.99975, cumulative_return: -0.00025, drawdown: 0, exposure: 0.4261, positions: 1, benchmark_nav: 1.0, signal_regime: 'OSC_SMALL' },
+        ],
+        monthly_returns: [], open_positions: [], symbol_attribution: [], regime_attribution: [],
+      } } as never);
+      renderPage(api);
+      await waitFor(() => expect(api.getJournalPerformance).toHaveBeenCalledWith(expect.objectContaining({ initial_capital: 100000 })));
+      expect(await screen.findByText(/已记录首日建仓/)).toBeTruthy();
+      expect(screen.queryByRole('img', { name: '实盘跟单净值与回撤曲线' })).toBeNull();
+    } finally {
+      window.localStorage.clear();
+    }
   });
 });

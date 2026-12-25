@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, AlertTriangle, BarChart3, CalendarDays, CheckCircle2, ChevronDown, CircleHelp, FileClock, Layers3, Play, Plus, Search, ShieldCheck, Tag, X } from 'lucide-react';
+import { Activity, AlertTriangle, BarChart3, CalendarDays, CheckCircle2, ChevronDown, CircleHelp, FileClock, Layers3, Play, Plus, Search, ShieldAlert, ShieldCheck, Tag, X } from 'lucide-react';
 import type { EChartsOption } from 'echarts';
 import type { components } from '../../../shared/api-types';
 import type { ApiError } from '../../../shared/ipc-contract';
 import { changeTone, formatFixedNumber, formatFixedPercent, formatNullableNumber, formatPercent, formatRatePercent } from '../../../shared/formatters';
 import { RegimeBadge, regimeLabel } from '../../components/RegimeBadge';
-import { factorLabel, shortTermStateLabel } from '../../../shared/labels';
+import { factorLabel, macroRegimeLabel, shortTermStateLabel, subStrategyLabel } from '../../../shared/labels';
 import { ErrorBanner } from '../../components/ErrorBanner';
+import { FormDialog } from '../../components/FormDialog';
 import { ApiRequestError, requireApiData } from '../../lib/api-client';
 import { useECharts } from '../../lib/useECharts';
 import { escapeHtml, getChartPalette } from '../../lib/chart-theme';
@@ -19,16 +20,53 @@ import { HistoryPager } from '../../components/HistoryPager';
 const SNAPSHOT_LIMIT = 50;
 
 type RegimeRecord = components['schemas']['RegimeRecord'];
+type MacroRegimeRecord = components['schemas']['MacroRegimeRecord'];
 type ShortTermSentimentRecord = components['schemas']['ShortTermSentimentRecord'];
+type RoutingMode = NonNullable<components['schemas']['ScreeningSnapshotResponse']['routing_mode']>;
+
+const BUILTIN_ROUTING_MODES: Record<string, RoutingMode> = {
+  a_share_mf_focus_v3: 'macro',
+  a_share_st_focus_v2: 'macro',
+  cross_asset_etf_rp_v1: 'etf',
+};
 type Strategy = components['schemas']['StrategyMetadata'];
 type SnapshotSummary = components['schemas']['ScreeningSnapshotSummary'];
 type Snapshot = components['schemas']['ScreeningSnapshotResponse'];
 type Candidate = components['schemas']['ScreeningSnapshotCandidate'];
 type ScreeningRun = components['schemas']['ScreeningRunResponse'];
 type HoldingAdvisory = components['schemas']['HoldingAdvisory'];
+type ExecutionSummary = components['schemas']['ExecutionPlanSummary'];
 type CandidateAction = NonNullable<components['schemas']['ScreeningCandidatePatchRequest']['user_action']>;
 type ManualRegime = NonNullable<components['schemas']['ScreeningRunRequest']['manual_override']>;
 type ScreeningStatus = 'idle' | 'ok' | 'no_regime' | 'cash_only';
+
+const CAPITAL_STORAGE_PREFIX = 'tideseeker.strategyCapital.';
+
+function readStrategyCapital(strategyId: string): number | null {
+  if (typeof window === 'undefined' || !strategyId) return null;
+  try {
+    const raw = window.localStorage.getItem(`${CAPITAL_STORAGE_PREFIX}${strategyId}`);
+    if (!raw) return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 && parsed <= 1e12 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStrategyCapital(strategyId: string, capital: number | null): void {
+  if (typeof window === 'undefined' || !strategyId) return;
+  try {
+    const key = `${CAPITAL_STORAGE_PREFIX}${strategyId}`;
+    if (capital === null) {
+      window.localStorage.removeItem(key);
+    } else {
+      window.localStorage.setItem(key, String(capital));
+    }
+  } catch {
+    // Ignore storage failures.
+  }
+}
 
 interface StrategyGuidance {
   target_exposure: number | null;
@@ -41,16 +79,25 @@ interface StrategyGuidance {
 }
 
 const ADVISORY_META: Record<HoldingAdvisory['action'], { label: string; badgeClass: string }> = {
-  SELL: { label: '建议卖出', badgeClass: 'border-status-danger/30 bg-status-danger-soft text-status-danger' },
-  TRIM: { label: '建议减仓', badgeClass: 'border-warning/30 bg-warning-soft text-warning-ink' },
-  WATCH: { label: '观察', badgeClass: 'border-tide/30 bg-tide-soft text-tide-ink' },
+  SELL: { label: '清仓卖出', badgeClass: 'border-status-danger/30 bg-status-danger-soft text-status-danger' },
+  TRIM: { label: '部分减仓', badgeClass: 'border-warning/30 bg-warning-soft text-warning-ink' },
+  WATCH: { label: '暂观察', badgeClass: 'border-tide/30 bg-tide-soft text-tide-ink' },
   HOLD: { label: '继续持有', badgeClass: 'border-status-ok/30 bg-status-ok-soft text-status-ok' },
+};
+
+const SUGGESTED_ACTION_META: Record<NonNullable<Candidate['suggested_action']>, { label: string; badgeClass: string }> = {
+  BUY: { label: '建议买入', badgeClass: 'border-rise/30 bg-rise-soft text-rise' },
+  BACKUP: { label: '顺延替补', badgeClass: 'border-tide/30 bg-tide-soft text-tide-ink' },
+  HELD: { label: '已持仓', badgeClass: 'border-status-ok/30 bg-status-ok-soft text-status-ok' },
+  SKIP_INDUSTRY: { label: '行业已满', badgeClass: 'border-line bg-surface-raised text-muted' },
+  SKIP_FULL: { label: '槽位已满', badgeClass: 'border-line bg-surface-raised text-muted' },
 };
 
 const RISK_WARNING_LABELS: Record<string, string> = {
   SUSPENDED: '停牌',
   LIMIT_DOWN: '跌停',
   ST: 'ST',
+  DEEP_LOSS: '大额浮亏',
 };
 
 function hasGuidance(guidance: StrategyGuidance | null): guidance is StrategyGuidance {
@@ -64,7 +111,38 @@ function hasGuidance(guidance: StrategyGuidance | null): guidance is StrategyGui
   );
 }
 
-function StrategyGuidanceStrip({ guidance }: { guidance: StrategyGuidance }) {
+function StrategyGuidanceStrip({
+  guidance,
+  summary,
+  accountCapital,
+  routingLabel,
+  onApplyCapital,
+}: {
+  guidance: StrategyGuidance;
+  summary: ExecutionSummary | null;
+  accountCapital: number | null;
+  routingLabel?: string | null;
+  onApplyCapital: (capital: number | null) => void;
+}) {
+  const [capitalDraft, setCapitalDraft] = useState(accountCapital !== null ? String(accountCapital) : '');
+  useEffect(() => {
+    setCapitalDraft(accountCapital !== null ? String(accountCapital) : '');
+  }, [accountCapital]);
+
+  const commitCapital = () => {
+    const trimmed = capitalDraft.trim();
+    if (!trimmed) {
+      if (accountCapital !== null) onApplyCapital(null);
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (Number.isFinite(parsed) && parsed > 0 && parsed <= 1e12) {
+      if (parsed !== accountCapital) onApplyCapital(parsed);
+    } else {
+      setCapitalDraft(accountCapital !== null ? String(accountCapital) : '');
+    }
+  };
+
   const exposurePct = guidance.target_exposure !== null ? `${Math.round(guidance.target_exposure * 100)}%` : '—';
   const maxPos = guidance.target_positions !== null ? `${guidance.target_positions} 只` : '—';
   const singleCap = guidance.max_position_weight !== null ? `${Math.round(guidance.max_position_weight * 100)}%` : '—';
@@ -77,20 +155,92 @@ function StrategyGuidanceStrip({ guidance }: { guidance: StrategyGuidance }) {
 
   return (
     <div
-      className="meta-row border-t border-line bg-surface/40 px-5 py-2.5 tabular-nums"
+      className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-line bg-surface/40 px-5 py-2.5 text-xs tabular-nums text-secondary"
       aria-label="策略仓位指引"
     >
-      <span className="font-semibold text-ink">次日执行指引</span>
-      <span className="h-3.5 w-px bg-line" aria-hidden="true" />
-      <span>建议总仓位 <strong className="ml-0.5 font-semibold text-ink">{exposurePct}</strong></span>
-      <span className="h-3.5 w-px bg-line" aria-hidden="true" />
-      <span>目标持股 <strong className="ml-0.5 font-semibold text-ink">{maxPos}</strong></span>
-      <span className="h-3.5 w-px bg-line" aria-hidden="true" />
-      <span>单票上限 <strong className="ml-0.5 font-semibold text-ink">{singleCap}</strong></span>
-      <span className="h-3.5 w-px bg-line" aria-hidden="true" />
-      <span>20日波动率 <strong className="ml-0.5 font-semibold text-ink">{volText}</strong></span>
-      <span className="h-3.5 w-px bg-line" aria-hidden="true" />
-      <span>调仓 / 缓冲 <strong className="ml-0.5 font-semibold text-ink">{cycleText}</strong></span>
+      <div className="meta-row">
+        <span className="font-semibold text-ink">次日执行指引</span>
+        {routingLabel && (
+          <>
+            <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+            <span className="inline-flex items-center rounded border border-tide/30 bg-tide-soft px-1.5 py-0.5 text-xs font-medium text-tide-ink">
+              {routingLabel}
+            </span>
+          </>
+        )}
+        <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+        <span>建议总仓位 <strong className="ml-0.5 font-semibold text-ink">{exposurePct}</strong></span>
+        <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+        <span>目标持股 <strong className="ml-0.5 font-semibold text-ink">{maxPos}</strong></span>
+        <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+        <span>单票上限 <strong className="ml-0.5 font-semibold text-ink">{singleCap}</strong></span>
+        <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+        <span>20日波动率 <strong className="ml-0.5 font-semibold text-ink">{volText}</strong></span>
+        <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+        <span>调仓 / 缓冲 <strong className="ml-0.5 font-semibold text-ink">{cycleText}</strong></span>
+        {summary && (
+          <>
+            <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+            <span>
+              持仓 <strong className="font-semibold text-ink">{summary.open_holdings_count ?? 0}</strong>
+              {' / '}拟卖 <strong className="font-semibold text-status-danger">{summary.sell_holdings_count ?? 0}</strong>
+              {' / '}可新买 <strong className="font-semibold text-rise">{summary.available_buy_slots ?? 0}</strong> 只
+            </span>
+            {typeof summary.current_exposure === 'number' && Number.isFinite(summary.current_exposure) && (
+              <>
+                <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+                <span>
+                  实际仓位 <strong className="font-semibold text-ink">{(summary.current_exposure * 100).toFixed(1)}%</strong>
+                  {typeof summary.post_sell_exposure === 'number' && Number.isFinite(summary.post_sell_exposure) && summary.post_sell_exposure !== summary.current_exposure
+                    ? ` → ${(summary.post_sell_exposure * 100).toFixed(1)}%`
+                    : ''}
+                </span>
+              </>
+            )}
+          </>
+        )}
+      </div>
+      <div className="flex items-center gap-1.5">
+        <label className="flex items-center gap-1.5 text-xs text-muted">
+          <span>参考总资金（元）</span>
+          <input
+            type="number"
+            min="1000"
+            step="1000"
+            placeholder="选填，算整手股数"
+            aria-label="参考总资金"
+            value={capitalDraft}
+            onChange={(event) => setCapitalDraft(event.target.value)}
+            onBlur={commitCapital}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                commitCapital();
+              }
+            }}
+            className="field-input field-input-compact !min-h-0 !h-7 !w-32 tabular-nums"
+          />
+        </label>
+        <button
+          type="button"
+          className="button-secondary button-sm !h-7 !px-2"
+          onClick={commitCapital}
+        >
+          应用
+        </button>
+        {accountCapital !== null && (
+          <button
+            type="button"
+            className="button-secondary button-sm !h-7 !px-2 text-muted"
+            onClick={() => {
+              setCapitalDraft('');
+              onApplyCapital(null);
+            }}
+          >
+            清空
+          </button>
+        )}
+      </div>
     </div>
   );
 }
@@ -99,14 +249,18 @@ function HoldingAdvisoryPanel({
   advisories,
   strategyId,
   tradeDate,
+  ready = true,
   onOpenStock,
   onOpenJournal,
+  onRequestClose,
 }: {
   advisories: HoldingAdvisory[];
   strategyId: string;
   tradeDate: string;
+  ready?: boolean;
   onOpenStock?: (context: StockContext) => void;
   onOpenJournal?: () => void;
+  onRequestClose?: (advisory: HoldingAdvisory) => void;
 }) {
   const counts = useMemo(() => {
     const result = { SELL: 0, TRIM: 0, WATCH: 0, HOLD: 0 };
@@ -130,9 +284,9 @@ function HoldingAdvisoryPanel({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
-          {counts.SELL > 0 && <span className="rounded-md border border-status-danger/30 bg-status-danger-soft px-2 py-0.5 font-semibold text-status-danger">建议卖出 {counts.SELL}</span>}
-          {counts.TRIM > 0 && <span className="rounded-md border border-warning/30 bg-warning-soft px-2 py-0.5 font-semibold text-warning-ink">建议减仓 {counts.TRIM}</span>}
-          {counts.WATCH > 0 && <span className="rounded-md border border-tide/30 bg-tide-soft px-2 py-0.5 font-semibold text-tide-ink">观察 {counts.WATCH}</span>}
+          {counts.SELL > 0 && <span className="rounded-md border border-status-danger/30 bg-status-danger-soft px-2 py-0.5 font-semibold text-status-danger">清仓卖出 {counts.SELL}</span>}
+          {counts.TRIM > 0 && <span className="rounded-md border border-warning/30 bg-warning-soft px-2 py-0.5 font-semibold text-warning-ink">部分减仓 {counts.TRIM}</span>}
+          {counts.WATCH > 0 && <span className="rounded-md border border-tide/30 bg-tide-soft px-2 py-0.5 font-semibold text-tide-ink">暂观察 {counts.WATCH}</span>}
           {counts.HOLD > 0 && <span className="rounded-md border border-status-ok/30 bg-status-ok-soft px-2 py-0.5 font-semibold text-status-ok">继续持有 {counts.HOLD}</span>}
         </div>
       </div>
@@ -141,6 +295,7 @@ function HoldingAdvisoryPanel({
           <thead className="bg-surface text-xs font-medium text-muted">
             <tr>
               <th className="px-4 py-2">建议</th>
+              <th className="px-3 py-2">数量 / 仓位</th>
               <th className="px-3 py-2">标的</th>
               <th className="px-3 py-2 text-right">持仓进度</th>
               <th className="px-3 py-2 text-right">成本 / 现价</th>
@@ -155,12 +310,50 @@ function HoldingAdvisoryPanel({
               const meta = ADVISORY_META[item.action];
               const retPct = finiteNumber(item.unrealized_return_pct);
               const warnings = item.risk_warnings ?? [];
+              const sellRatio = finiteNumber(item.sell_ratio);
+              const curWeight = finiteNumber(item.current_weight);
+              const suggestedSellShares = typeof item.suggested_sell_shares === 'number' ? item.suggested_sell_shares : null;
+              const remainingShares = typeof item.remaining_shares === 'number' ? item.remaining_shares : null;
+              const closeLabel = item.action === 'SELL' ? '登记清仓' : item.action === 'TRIM' ? '登记减仓' : '平仓 / 减仓';
               return (
                 <tr key={item.trade_id} className="border-t border-line/70 hover:bg-surface/60">
                   <td className="whitespace-nowrap px-4 py-2">
                     <span className={`inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-semibold ${meta.badgeClass}`}>
                       {meta.label}
                     </span>
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2 tabular-nums">
+                    {item.action === 'SELL' ? (
+                      <>
+                        <div className="font-semibold text-status-danger">清仓 100%</div>
+                        <div className="mt-0.5 text-xs text-muted">卖 {formatNullableNumber(item.entry_shares, 0)} 股</div>
+                      </>
+                    ) : item.action === 'TRIM' ? (
+                      suggestedSellShares !== null ? (
+                        <>
+                          <div className="font-semibold text-warning-ink">
+                            减仓 ~{sellRatio !== null ? Math.round(sellRatio * 100) : 0}%
+                          </div>
+                          <div className="mt-0.5 text-xs text-muted">
+                            卖 {formatNullableNumber(suggestedSellShares, 0)} 股 · 留 {formatNullableNumber(remainingShares, 0)} 股
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="font-semibold text-warning-ink">
+                            满仓约减 {sellRatio !== null ? Math.round(sellRatio * 100) : 0}%
+                          </div>
+                          <div className="mt-0.5 text-xs text-muted">填总资金算股数</div>
+                        </>
+                      )
+                    ) : (
+                      <>
+                        <div className="font-medium text-ink">不卖（0 股）</div>
+                        <div className="mt-0.5 text-xs text-muted">
+                          {curWeight !== null ? `当前占比 ${(curWeight * 100).toFixed(1)}%` : `${formatNullableNumber(item.entry_shares, 0)} 股`}
+                        </div>
+                      </>
+                    )}
                   </td>
                   <td className="whitespace-nowrap px-3 py-2">
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -196,6 +389,16 @@ function HoldingAdvisoryPanel({
                   </td>
                   <td className="whitespace-nowrap px-4 py-2">
                     <div className="flex items-center gap-1.5">
+                      {onRequestClose && (
+                        <button
+                          className={item.action === 'SELL' ? 'button-secondary button-sm text-status-danger' : 'button-secondary button-sm'}
+                          type="button"
+                          disabled={!ready}
+                          onClick={() => onRequestClose(item)}
+                        >
+                          {closeLabel}
+                        </button>
+                      )}
                       {onOpenStock && (
                         <button
                           className="button-secondary button-sm"
@@ -213,7 +416,7 @@ function HoldingAdvisoryPanel({
                       )}
                       {onOpenJournal && (
                         <button className="button-secondary button-sm" type="button" onClick={onOpenJournal}>
-                          去台账平仓
+                          台账
                         </button>
                       )}
                     </div>
@@ -275,7 +478,13 @@ function MetricTile({ label, value, note, tone }: { label: string; value: string
   );
 }
 
-function StateObservationCard({ regime }: { regime: RegimeRecord | null }) {
+function StateObservationCard({
+  regime,
+  macroRegime,
+}: {
+  regime: RegimeRecord | null;
+  macroRegime?: MacroRegimeRecord | null;
+}) {
   const [expanded, setExpanded] = useState(false);
   if (!regime) {
     return (
@@ -305,6 +514,17 @@ function StateObservationCard({ regime }: { regime: RegimeRecord | null }) {
         <div className="flex flex-wrap items-center gap-2.5">
           <h2 className="sr-only" id="regime-card-title">当前市场状态观测</h2>
           <RegimeBadge regime={regime.confirmed_regime} size="sm" />
+          {macroRegime?.macro_regime && (
+            <span
+              className={`inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-semibold ${
+                macroRegime.macro_regime === 'MACRO_BULL'
+                  ? 'border-rise/30 bg-rise-soft text-rise'
+                  : 'border-warning/40 bg-warning-soft text-warning-ink'
+              }`}
+            >
+              {macroRegimeLabel(macroRegime.macro_regime)}
+            </span>
+          )}
           <span className="text-xs tabular-nums text-muted">交易日 {regime.trade_date}</span>
         </div>
         <div className="meta-row tabular-nums">
@@ -360,7 +580,13 @@ function StateObservationCard({ regime }: { regime: RegimeRecord | null }) {
   );
 }
 
-function ShortTermSentimentCard({ sentiment }: { sentiment: ShortTermSentimentRecord }) {
+function ShortTermSentimentCard({
+  sentiment,
+  gateActive,
+}: {
+  sentiment: ShortTermSentimentRecord;
+  gateActive: boolean;
+}) {
   const [expanded, setExpanded] = useState(false);
   const lu = formatNullableNumber(sentiment.limit_up_count, 0);
   const ld = formatNullableNumber(sentiment.limit_down_count, 0);
@@ -369,20 +595,32 @@ function ShortTermSentimentCard({ sentiment }: { sentiment: ShortTermSentimentRe
   const maxPos = sentiment.suggested_max_positions;
   const singlePct = Math.round(sentiment.suggested_single_weight * 100);
   const totalPct = Math.round(sentiment.suggested_total_exposure * 100);
+  const isCashDefense = sentiment.short_term_state === 'ST_CASH_DEFENSE';
   const stateTone = sentiment.short_term_state === 'ST_BULL_ACTIVE'
-    ? 'bg-rise-soft text-rise border-rise/30'
-    : sentiment.short_term_state === 'ST_CASH_DEFENSE'
-      ? 'bg-surface text-secondary border-line'
-      : 'bg-tide-soft text-tide-ink border-tide/30';
+    ? 'border-rise/40 bg-rise-soft text-rise'
+    : isCashDefense
+      ? 'border-warning/60 bg-warning-soft px-2.5 font-bold text-warning-ink'
+      : 'border-tide/40 bg-tide-soft text-tide-ink';
 
   return (
-    <section className="panel-surface overflow-hidden" aria-labelledby="short-term-sentiment-title">
+    <section
+      className={`panel-surface overflow-hidden ${isCashDefense ? 'border-l-[3px] border-l-warning' : ''}`}
+      aria-labelledby="short-term-sentiment-title"
+    >
       <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-2.5">
         <div className="flex flex-wrap items-center gap-2">
-          <h2 className="text-sm font-semibold text-ink" id="short-term-sentiment-title">短线情绪门控</h2>
-          <span className={`inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-semibold ${stateTone}`}>
+          <h2 className="text-sm font-semibold text-ink" id="short-term-sentiment-title">
+            {gateActive ? '短线情绪门控' : '短线情绪参考'}
+          </h2>
+          <span className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-semibold ${stateTone}`}>
+            {isCashDefense && <ShieldAlert size={13} aria-hidden="true" />}
             {shortTermStateLabel(sentiment.short_term_state)}
           </span>
+          {!gateActive && (
+            <span className="rounded-md border border-line bg-surface px-2 py-0.5 text-xs text-muted">
+              当前策略未启用 · 仅作温度参考
+            </span>
+          )}
           {sentiment.is_panic_veto && (
             <span className="inline-flex items-center gap-1 rounded-md border border-status-danger/30 bg-status-danger-soft px-2 py-0.5 text-xs font-semibold text-status-danger">
               <AlertTriangle size={12} aria-hidden="true" />
@@ -398,18 +636,22 @@ function ShortTermSentimentCard({ sentiment }: { sentiment: ShortTermSentimentRe
           <span>
             涨跌停 <strong className="font-semibold text-ink">{lu} / {ld}</strong>
           </span>
-          <span className="h-3.5 w-px bg-line" aria-hidden="true" />
-          <span>
-            上限 <strong className="mx-0.5 font-medium text-ink">{maxPos}</strong> 只
-          </span>
-          <span className="h-3.5 w-px bg-line" aria-hidden="true" />
-          <span>
-            单票 ≤ <strong className="mx-0.5 font-medium text-ink">{singlePct}%</strong>
-          </span>
-          <span className="h-3.5 w-px bg-line" aria-hidden="true" />
-          <span>
-            总仓位 ≤ <strong className="mx-0.5 font-medium text-ink">{totalPct}%</strong>
-          </span>
+          {gateActive && (
+            <>
+              <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+              <span>
+                上限 <strong className="mx-0.5 font-medium text-ink">{maxPos}</strong> 只
+              </span>
+              <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+              <span>
+                单票 ≤ <strong className="mx-0.5 font-medium text-ink">{singlePct}%</strong>
+              </span>
+              <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+              <span>
+                总仓位 ≤ <strong className="mx-0.5 font-medium text-ink">{totalPct}%</strong>
+              </span>
+            </>
+          )}
           <button
             type="button"
             aria-expanded={expanded}
@@ -460,7 +702,7 @@ function ContributionDock({ candidate, snapshot, onClose, onUpdateCandidate, onO
   onCreateJournalDraft?: (draft: JournalDraft) => void;
 }) {
   const { resolved } = useTheme();
-  const palette = getChartPalette(resolved);
+  const palette = useMemo(() => getChartPalette(resolved), [resolved]);
   const dialogRef = useRef<HTMLElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const [userAction, setUserAction] = useState<CandidateAction | ''>((candidate.user_action as CandidateAction | null) ?? '');
@@ -748,11 +990,13 @@ function CandidateRow({
   selected,
   markOpen,
   openUpward,
+  ready = true,
   onToggleMark,
   onCloseMark,
   onSelect,
   onOpenStock,
   onCreateJournalDraft,
+  onQuickBuy,
   onUpdateCandidate,
 }: {
   candidate: Candidate;
@@ -761,11 +1005,13 @@ function CandidateRow({
   selected: boolean;
   markOpen: boolean;
   openUpward: boolean;
+  ready?: boolean;
   onToggleMark: () => void;
   onCloseMark: () => void;
   onSelect: (row: HTMLTableRowElement) => void;
   onOpenStock?: (context: StockContext) => void;
   onCreateJournalDraft?: (draft: JournalDraft) => void;
+  onQuickBuy?: (candidate: Candidate) => void;
   onUpdateCandidate: (candidate: Candidate, patch: { user_action: CandidateAction | null; user_note: string | null }) => Promise<void>;
 }) {
   const overview = Object.entries(candidate.factor_breakdown).slice(0, 2);
@@ -819,6 +1065,11 @@ function CandidateRow({
 
   const scoreValue = finiteNumber(candidate.total_score);
   const scoreRatio = scoreValue !== null && maxScore > 0 ? Math.max(8, Math.min(100, (scoreValue / maxScore) * 100)) : 0;
+  const actionMeta = candidate.suggested_action ? SUGGESTED_ACTION_META[candidate.suggested_action] : null;
+  const suggestedWeight = finiteNumber(candidate.suggested_weight);
+  const suggestedShares = typeof candidate.suggested_shares === 'number' ? candidate.suggested_shares : null;
+  const suggestedAmount = finiteNumber(candidate.suggested_amount);
+  const hasLimitUpTag = Array.isArray(candidate.risk_tags) && candidate.risk_tags.includes('CLOSE_LIMIT_UP');
 
   return (
     <tr
@@ -849,6 +1100,37 @@ function CandidateRow({
         <span className={`inline-flex size-6 items-center justify-center rounded-md text-xs font-semibold tabular-nums ${selected ? 'bg-tide text-tide-on' : 'bg-surface text-secondary'}`}>
           {candidate.rank_no}
         </span>
+      </td>
+      <td className="whitespace-nowrap px-3 py-2" title={candidate.action_reason ?? undefined}>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {actionMeta ? (
+            <span className={`inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-semibold ${actionMeta.badgeClass}`}>
+              {actionMeta.label}
+            </span>
+          ) : (
+            <span className="text-muted">—</span>
+          )}
+          {hasLimitUpTag && (
+            <span className="rounded bg-status-danger-soft px-1.5 py-0.5 text-xs font-semibold text-status-danger">
+              收盘涨停
+            </span>
+          )}
+        </div>
+      </td>
+      <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums" title={candidate.action_reason ?? undefined}>
+        {suggestedWeight !== null ? (
+          <div className="font-semibold text-ink">{(suggestedWeight * 100).toFixed(1)}%</div>
+        ) : (
+          <div className="text-muted">—</div>
+        )}
+        {suggestedShares !== null && suggestedShares > 0 ? (
+          <div className="mt-0.5 text-xs text-muted">
+            约 {formatNullableNumber(suggestedShares, 0)} 股
+            {suggestedAmount !== null && suggestedAmount > 0 ? ` · ¥${Math.round(suggestedAmount).toLocaleString()}` : ''}
+          </div>
+        ) : candidate.suggested_action === 'BUY' && suggestedShares === 0 ? (
+          <div className="mt-0.5 text-xs text-warning-ink">资金不足 1 手</div>
+        ) : null}
       </td>
       <td className="whitespace-nowrap px-3 py-3">
         <div className="flex items-center gap-2">
@@ -898,6 +1180,15 @@ function CandidateRow({
           >
             <Activity size={14} aria-hidden="true" />
             <span className="sr-only">个股归因</span>
+          </button>
+          <button
+            className="button-secondary button-sm !h-7 !px-2 mr-1"
+            type="button"
+            title="登记买入"
+            disabled={!ready}
+            onClick={(event) => { stopRowClick(event); onQuickBuy?.(candidate); }}
+          >
+            登记买入
           </button>
           <button
             className="icon-button !min-h-7 !min-w-7 text-secondary opacity-90 transition-opacity hover:bg-surface-raised hover:text-ink hover:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
@@ -1035,8 +1326,52 @@ export function TodayDashboardPage({
   const [submitting, setSubmitting] = useState(false);
   const [selectedCandidateCode, setSelectedCandidateCode] = useState<string | null>(null);
   const [openMarkCode, setOpenMarkCode] = useState<string | null>(null);
+  const [accountCapital, setAccountCapital] = useState<number | null>(() => readStrategyCapital(strategyId));
+  const [quickCloseTarget, setQuickCloseTarget] = useState<HoldingAdvisory | null>(null);
+  const [quickBuyTarget, setQuickBuyTarget] = useState<Candidate | null>(null);
+  const [quickFormDate, setQuickFormDate] = useState('');
+  const [quickFormPrice, setQuickFormPrice] = useState('');
+  const [quickFormShares, setQuickFormShares] = useState('');
+  const [quickFormNote, setQuickFormNote] = useState('');
+  const [quickFormError, setQuickFormError] = useState<string | null>(null);
+  const [quickFormSaving, setQuickFormSaving] = useState(false);
+  const [batchBuyOpen, setBatchBuyOpen] = useState(false);
+  const [batchBuyDate, setBatchBuyDate] = useState('');
+  const [batchBuyRows, setBatchBuyRows] = useState<Array<{ ts_code: string; name: string | null; checked: boolean; price: string; shares: string }>>([]);
+  const [batchBuyError, setBatchBuyError] = useState<string | null>(null);
+  const [batchBuySaving, setBatchBuySaving] = useState(false);
   const candidateTriggerRef = useRef<HTMLTableRowElement | null>(null);
   const didPrefillDate = useRef(false);
+
+  useEffect(() => {
+    setAccountCapital(readStrategyCapital(strategyId));
+  }, [strategyId]);
+
+  const refreshCashOnlySnapshot = useCallback(async (snapshotId: number, capital: number | null) => {
+    try {
+      const fresh = await requireApiData(
+        capital !== null
+          ? window.tideseeker.api.getScreeningSnapshot(snapshotId, { account_capital: capital })
+          : window.tideseeker.api.getScreeningSnapshot(snapshotId),
+      );
+      if (!mounted.current) return;
+      setLastRun((prev) => (prev && prev.snapshot_id === snapshotId ? {
+        ...prev,
+        holding_advisories: fresh.holding_advisories ?? [],
+        execution_summary: fresh.execution_summary ?? null,
+      } : prev));
+    } catch {
+      // Keep the prior cash_only snapshot view when background refresh fails.
+    }
+  }, []);
+
+  const applyAccountCapital = (capital: number | null) => {
+    setAccountCapital(capital);
+    writeStrategyCapital(strategyId, capital);
+    if (ready && screeningStatus === 'cash_only' && lastRun?.snapshot_id !== null && lastRun?.snapshot_id !== undefined) {
+      void refreshCashOnlySnapshot(lastRun.snapshot_id, capital);
+    }
+  };
 
   const system = useQuery({ queryKey: ['system-status'], queryFn: () => requireApiData(window.tideseeker.api.getSystemStatus()), enabled: ready, retry: false });
   const regimeQuery = useQuery({ queryKey: ['latest-regime'], queryFn: () => requireApiData(window.tideseeker.api.getLatestRegime()), enabled: ready, retry: false });
@@ -1051,8 +1386,12 @@ export function TodayDashboardPage({
   });
   const snapshots = snapshotsQuery.data?.items ?? EMPTY_SNAPSHOTS;
   const snapshotQuery = useQuery({
-    queryKey: ['screening-snapshot', selectedSnapshotId],
-    queryFn: () => requireApiData(window.tideseeker.api.getScreeningSnapshot(selectedSnapshotId ?? 0)),
+    queryKey: accountCapital !== null ? ['screening-snapshot', selectedSnapshotId, accountCapital] : ['screening-snapshot', selectedSnapshotId],
+    queryFn: () => requireApiData(
+      accountCapital !== null
+        ? window.tideseeker.api.getScreeningSnapshot(selectedSnapshotId ?? 0, { account_capital: accountCapital })
+        : window.tideseeker.api.getScreeningSnapshot(selectedSnapshotId ?? 0),
+    ),
     enabled: ready && selectedSnapshotId !== null,
     placeholderData: keepPreviousData,
     retry: false,
@@ -1063,6 +1402,7 @@ export function TodayDashboardPage({
     [selectedCandidateCode, snapshot],
   );
   const regime = regimeQuery.data?.regime ?? null;
+  const macroRegime = regimeQuery.data?.macro_regime ?? null;
   const shortTermSentiment = regimeQuery.data?.short_term_sentiment ?? null;
   const error = screeningError
     ?? (regimeQuery.error instanceof ApiRequestError ? regimeQuery.error.apiError : null)
@@ -1140,13 +1480,14 @@ export function TodayDashboardPage({
         strategy_id: strategyId,
         trade_date: tradeDate,
         ...(manualOverride ? { manual_override: manualOverride } : {}),
+        ...(accountCapital !== null ? { account_capital: accountCapital } : {}),
       }));
       // The write still happened when a user left this page. Refresh caches
       // but never overwrite the next dashboard instance's selection.
       if (response.snapshot_id !== null) {
         void queryClient.invalidateQueries({ queryKey: ['stock-attribution'] });
         await queryClient.invalidateQueries({
-          queryKey: ['screening-snapshot', response.snapshot_id], exact: true, refetchType: 'all',
+          queryKey: ['screening-snapshot', response.snapshot_id], refetchType: 'all',
         }, { throwOnError: response.status === 'ok' });
       }
       await queryClient.invalidateQueries({ queryKey: ['screening-snapshots', strategyId] });
@@ -1189,6 +1530,191 @@ export function TodayDashboardPage({
     document.getElementById('screening-controls')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   };
 
+  const openQuickClose = (advisory: HoldingAdvisory) => {
+    setQuickBuyTarget(null);
+    setQuickCloseTarget(advisory);
+    setQuickFormDate(advisoryTradeDate || tradeDate);
+    setQuickFormPrice(advisory.current_close !== null && advisory.current_close !== undefined ? String(advisory.current_close) : '');
+    const defaultShares = typeof advisory.suggested_sell_shares === 'number' && advisory.suggested_sell_shares > 0
+      ? advisory.suggested_sell_shares
+      : advisory.entry_shares;
+    setQuickFormShares(String(defaultShares));
+    setQuickFormNote(advisory.action === 'TRIM' ? '按波动率控仓减仓' : advisory.action === 'SELL' ? '按策略提醒清仓' : '');
+    setQuickFormError(null);
+  };
+
+  const openQuickBuy = (candidate: Candidate) => {
+    setQuickCloseTarget(null);
+    setQuickBuyTarget(candidate);
+    setQuickFormDate(snapshot?.trade_date ?? tradeDate);
+    setQuickFormPrice(candidate.close !== null && candidate.close !== undefined ? String(candidate.close) : '');
+    const defaultShares = typeof candidate.suggested_shares === 'number' && candidate.suggested_shares > 0
+      ? candidate.suggested_shares
+      : 100;
+    setQuickFormShares(String(defaultShares));
+    setQuickFormNote('');
+    setQuickFormError(null);
+  };
+
+  const submitQuickClose = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!ready || !quickCloseTarget || quickFormSaving) return;
+    const exitPrice = Number(quickFormPrice);
+    const exitShares = Number(quickFormShares);
+    if (!quickFormDate || quickFormDate < quickCloseTarget.entry_date) {
+      setQuickFormError('卖出日期不能早于买入日期。');
+      return;
+    }
+    if (!Number.isFinite(exitPrice) || exitPrice <= 0) {
+      setQuickFormError('卖出价格必须为正数。');
+      return;
+    }
+    if (!Number.isSafeInteger(exitShares) || exitShares <= 0 || exitShares > quickCloseTarget.entry_shares) {
+      setQuickFormError(`卖出股数必须是 1 到 ${quickCloseTarget.entry_shares} 之间的整数。`);
+      return;
+    }
+    setQuickFormSaving(true);
+    setQuickFormError(null);
+    try {
+      await requireApiData(window.tideseeker.api.partialCloseJournalTrade(quickCloseTarget.trade_id, {
+        exit_date: quickFormDate,
+        exit_price: exitPrice,
+        exit_shares: exitShares,
+        note: quickFormNote.trim() || null,
+      }));
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['screening-snapshot'] }),
+        queryClient.invalidateQueries({ queryKey: ['journal-trades'] }),
+        queryClient.invalidateQueries({ queryKey: ['journal-performance'] }),
+        queryClient.invalidateQueries({ queryKey: ['stock-attribution', quickCloseTarget.ts_code] }),
+      ]);
+      if (screeningStatus === 'cash_only' && lastRun?.snapshot_id !== null && lastRun?.snapshot_id !== undefined) {
+        await refreshCashOnlySnapshot(lastRun.snapshot_id, accountCapital);
+      }
+      setQuickCloseTarget(null);
+    } catch (cause) {
+      setQuickFormError(cause instanceof ApiRequestError ? cause.apiError.message : '登记卖出失败，请稍后重试。');
+    } finally {
+      setQuickFormSaving(false);
+    }
+  };
+
+  const submitQuickBuy = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!ready || !quickBuyTarget || !snapshot || quickFormSaving) return;
+    const entryPrice = Number(quickFormPrice);
+    const entryShares = Number(quickFormShares);
+    if (!quickFormDate || quickFormDate < snapshot.trade_date) {
+      setQuickFormError('买入日期不能早于信号快照日。');
+      return;
+    }
+    if (!Number.isFinite(entryPrice) || entryPrice <= 0) {
+      setQuickFormError('买入价格必须为正数。');
+      return;
+    }
+    if (!Number.isSafeInteger(entryShares) || entryShares <= 0) {
+      setQuickFormError('买入股数必须是正整数。');
+      return;
+    }
+    setQuickFormSaving(true);
+    setQuickFormError(null);
+    try {
+      await requireApiData(window.tideseeker.api.batchCreateJournalTrades({
+        items: [{
+          ts_code: quickBuyTarget.ts_code,
+          entry_date: quickFormDate,
+          entry_price: entryPrice,
+          entry_shares: entryShares,
+          snapshot_id: snapshot.id,
+          note: quickFormNote.trim() || null,
+        }],
+        mark_candidates_bought: true,
+      }));
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['screening-snapshot'] }),
+        queryClient.invalidateQueries({ queryKey: ['journal-trades'] }),
+        queryClient.invalidateQueries({ queryKey: ['journal-performance'] }),
+        queryClient.invalidateQueries({ queryKey: ['stock-attribution', quickBuyTarget.ts_code] }),
+      ]);
+      setQuickBuyTarget(null);
+    } catch (cause) {
+      setQuickFormError(cause instanceof ApiRequestError ? cause.apiError.message : '登记买入失败，请稍后重试。');
+    } finally {
+      setQuickFormSaving(false);
+    }
+  };
+
+  const buyCandidates = useMemo(
+    () => (snapshot?.candidates ?? []).filter((c) => c.suggested_action === 'BUY'),
+    [snapshot?.candidates],
+  );
+
+  const openBatchBuy = () => {
+    if (!snapshot || buyCandidates.length === 0) return;
+    setBatchBuyDate(snapshot.trade_date);
+    setBatchBuyRows(
+      buyCandidates.map((c) => ({
+        ts_code: c.ts_code,
+        name: c.name ?? null,
+        checked: true,
+        price: c.close !== null && c.close !== undefined ? String(c.close) : '',
+        shares: typeof c.suggested_shares === 'number' && c.suggested_shares > 0 ? String(c.suggested_shares) : '100',
+      })),
+    );
+    setBatchBuyError(null);
+    setBatchBuyOpen(true);
+  };
+
+  const submitBatchBuy = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!ready || !snapshot || batchBuySaving) return;
+    const selected = batchBuyRows.filter((r) => r.checked);
+    if (selected.length === 0) {
+      setBatchBuyError('请至少勾选一只标的。');
+      return;
+    }
+    if (!batchBuyDate || batchBuyDate < snapshot.trade_date) {
+      setBatchBuyError('买入日期不能早于信号快照日。');
+      return;
+    }
+    const items: Array<components['schemas']['JournalTradeCreateRequest']> = [];
+    for (const row of selected) {
+      const price = Number(row.price);
+      const shares = Number(row.shares);
+      if (!Number.isFinite(price) || price <= 0 || !Number.isSafeInteger(shares) || shares <= 0) {
+        setBatchBuyError(`${row.name ?? row.ts_code} 的成交价或股数无效。`);
+        return;
+      }
+      items.push({
+        ts_code: row.ts_code,
+        entry_date: batchBuyDate,
+        entry_price: price,
+        entry_shares: shares,
+        snapshot_id: snapshot.id,
+        note: null,
+      });
+    }
+    setBatchBuySaving(true);
+    setBatchBuyError(null);
+    try {
+      await requireApiData(window.tideseeker.api.batchCreateJournalTrades({
+        items,
+        mark_candidates_bought: true,
+      }));
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['screening-snapshot'] }),
+        queryClient.invalidateQueries({ queryKey: ['journal-trades'] }),
+        queryClient.invalidateQueries({ queryKey: ['journal-performance'] }),
+        queryClient.invalidateQueries({ queryKey: ['stock-attribution'] }),
+      ]);
+      setBatchBuyOpen(false);
+    } catch (cause) {
+      setBatchBuyError(cause instanceof ApiRequestError ? cause.apiError.message : '批量登记买入失败，请稍后重试。');
+    } finally {
+      setBatchBuySaving(false);
+    }
+  };
+
   const persistCandidate = async (candidate: Candidate, patch: { user_action: CandidateAction | null; user_note: string | null }) => {
     if (!ready || selectedSnapshotId === null) return;
     await requireApiData(window.tideseeker.api.updateScreeningCandidate(
@@ -1223,6 +1749,11 @@ export function TodayDashboardPage({
       exposure_mode: typeof source.exposure_mode === 'string' ? source.exposure_mode : null,
     };
   }, [lastRun, screeningStatus, snapshot]);
+  const executionSummary: ExecutionSummary | null = useMemo(() => {
+    if (screeningStatus === 'ok' && snapshot) return snapshot.execution_summary ?? null;
+    if (screeningStatus === 'cash_only' && lastRun) return lastRun.execution_summary ?? null;
+    return null;
+  }, [lastRun, screeningStatus, snapshot]);
   const holdingAdvisories: HoldingAdvisory[] = useMemo(() => {
     if (screeningStatus === 'ok' && snapshot) return snapshot.holding_advisories ?? [];
     if (screeningStatus === 'cash_only' && lastRun) return lastRun.holding_advisories ?? [];
@@ -1230,6 +1761,35 @@ export function TodayDashboardPage({
   }, [lastRun, screeningStatus, snapshot]);
   const advisoryStrategyId = (screeningStatus === 'ok' && snapshot ? snapshot.strategy_id : lastRun?.strategy_id) ?? strategyId;
   const advisoryTradeDate = (screeningStatus === 'ok' && snapshot ? snapshot.trade_date : lastRun?.trade_date) ?? tradeDate;
+  const effectiveRoutingMode: RoutingMode | null = useMemo(() => {
+    const fromRun = screeningStatus === 'ok'
+      ? snapshot?.routing_mode
+      : screeningStatus === 'cash_only'
+        ? lastRun?.routing_mode
+        : null;
+    if (fromRun) return fromRun;
+    return BUILTIN_ROUTING_MODES[strategyId] ?? null;
+  }, [lastRun?.routing_mode, screeningStatus, snapshot?.routing_mode, strategyId]);
+  const isSentimentGateActive = effectiveRoutingMode === 'sentiment' || effectiveRoutingMode === null;
+  const activeMacroRegime = (screeningStatus === 'ok' ? snapshot?.macro_regime : screeningStatus === 'cash_only' ? lastRun?.macro_regime : null)
+    ?? (!snapshot || snapshot.trade_date === macroRegime?.trade_date ? macroRegime?.macro_regime : null)
+    ?? null;
+  const activeBranch = (screeningStatus === 'ok' ? snapshot?.active_sub_strategy : screeningStatus === 'cash_only' ? lastRun?.active_sub_strategy : null) ?? null;
+  const activeIsManualOverride = screeningStatus === 'ok' ? Boolean(snapshot?.is_manual_override) : screeningStatus === 'cash_only' ? Boolean(lastRun?.is_manual_override) : false;
+  const activeRoutingLabel = useMemo(() => {
+    if (activeIsManualOverride) {
+      return activeBranch ? `人工覆写 · ${subStrategyLabel(activeBranch)}` : '人工覆写';
+    }
+    if (effectiveRoutingMode === 'macro' && activeMacroRegime) {
+      return activeBranch
+        ? `${macroRegimeLabel(activeMacroRegime)} · ${subStrategyLabel(activeBranch)}`
+        : macroRegimeLabel(activeMacroRegime);
+    }
+    if (effectiveRoutingMode === 'etf') {
+      return activeBranch ? subStrategyLabel(activeBranch) : '全天候风险平价';
+    }
+    return activeBranch ? subStrategyLabel(activeBranch) : null;
+  }, [activeBranch, activeIsManualOverride, activeMacroRegime, effectiveRoutingMode]);
 
   return (
     <div>
@@ -1247,8 +1807,8 @@ export function TodayDashboardPage({
         <div className="panel-surface mb-3 flex min-h-16 items-center justify-center text-sm text-muted">读取最新市场状态…</div>
       ) : regimeQuery.error || !regime ? null : (
         <div className="mb-3 space-y-2">
-          <StateObservationCard regime={regime} />
-          {shortTermSentiment && <ShortTermSentimentCard sentiment={shortTermSentiment} />}
+          <StateObservationCard regime={regime} macroRegime={macroRegime} />
+          {shortTermSentiment && <ShortTermSentimentCard sentiment={shortTermSentiment} gateActive={isSentimentGateActive} />}
         </div>
       )}
 
@@ -1322,7 +1882,13 @@ export function TodayDashboardPage({
           <BoundaryCard status="cash_only" onChooseOverride={chooseManualOverride} />
           {hasGuidance(activeGuidance) && (
             <div className="panel-surface overflow-hidden">
-              <StrategyGuidanceStrip guidance={activeGuidance} />
+              <StrategyGuidanceStrip
+                guidance={activeGuidance}
+                summary={executionSummary}
+                accountCapital={accountCapital}
+                routingLabel={activeRoutingLabel}
+                onApplyCapital={applyAccountCapital}
+              />
             </div>
           )}
           {holdingAdvisories.length > 0 && (
@@ -1330,6 +1896,8 @@ export function TodayDashboardPage({
               advisories={holdingAdvisories}
               strategyId={advisoryStrategyId}
               tradeDate={advisoryTradeDate}
+              ready={ready}
+              onRequestClose={openQuickClose}
               {...(onOpenStock ? { onOpenStock } : {})}
               {...(onOpenJournal ? { onOpenJournal } : {})}
             />
@@ -1347,6 +1915,8 @@ export function TodayDashboardPage({
               advisories={holdingAdvisories}
               strategyId={advisoryStrategyId}
               tradeDate={advisoryTradeDate}
+              ready={ready}
+              onRequestClose={openQuickClose}
               {...(onOpenStock ? { onOpenStock } : {})}
               {...(onOpenJournal ? { onOpenJournal } : {})}
             />
@@ -1362,15 +1932,35 @@ export function TodayDashboardPage({
                     {snapshot.is_manual_override && <span className="border-l-2 border-warning pl-2 text-xs font-semibold text-warning-ink">人工覆写视角</span>}
                   </div>
                   <p className="mt-0.5 text-xs tabular-nums text-muted">
-                    {snapshot.strategy_id} · {regimeLabel(snapshot.effective_regime)} · {formatNullableNumber(snapshot.candidates.length, 0)} 只候选 · 快照 #{snapshot.id}
+                    {snapshot.strategy_id} · {activeRoutingLabel ?? regimeLabel(snapshot.effective_regime)} · {formatNullableNumber(snapshot.candidates.length, 0)} 只候选 · 快照 #{snapshot.id}
                   </p>
                 </div>
-                <span className="inline-flex items-center gap-1.5 text-xs text-muted">
-                  <Layers3 size={14} aria-hidden="true" />
-                  点击一行或按回车查看因子贡献
-                </span>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {buyCandidates.length >= 2 && (
+                    <button
+                      type="button"
+                      className="button-secondary button-sm"
+                      onClick={openBatchBuy}
+                      disabled={!ready}
+                    >
+                      批量登记买入 ({buyCandidates.length})
+                    </button>
+                  )}
+                  <span className="inline-flex items-center gap-1.5 text-xs text-muted">
+                    <Layers3 size={14} aria-hidden="true" />
+                    点击一行或按回车查看因子贡献
+                  </span>
+                </div>
               </div>
-              {hasGuidance(activeGuidance) && <StrategyGuidanceStrip guidance={activeGuidance} />}
+              {hasGuidance(activeGuidance) && (
+                <StrategyGuidanceStrip
+                  guidance={activeGuidance}
+                  summary={executionSummary}
+                  accountCapital={accountCapital}
+                  routingLabel={activeRoutingLabel}
+                  onApplyCapital={applyAccountCapital}
+                />
+              )}
 
               {snapshot.candidates.length === 0 ? (
                 <div className="flex min-h-[220px] flex-col items-center justify-center px-6 text-center">
@@ -1385,6 +1975,8 @@ export function TodayDashboardPage({
                       <thead className="sticky top-0 z-[1] bg-surface text-xs font-medium text-muted">
                         <tr>
                           <th className="px-3 py-3">#</th>
+                          <th className="px-3 py-3">次日建议</th>
+                          <th className="px-3 py-3 text-right">推荐仓位 / 股数</th>
                           <th className="px-3 py-3">标的</th>
                           <th className="px-3 py-3">行业</th>
                           <th className="px-3 py-3 text-right">收盘价</th>
@@ -1403,8 +1995,10 @@ export function TodayDashboardPage({
                             selected={selectedCandidate?.ts_code === candidate.ts_code && selectedCandidate?.rank_no === candidate.rank_no}
                             markOpen={openMarkCode === candidate.ts_code}
                             openUpward={snapshot.candidates.length >= 3 && index >= snapshot.candidates.length - 2}
+                            ready={ready}
                             onToggleMark={() => setOpenMarkCode((current) => (current === candidate.ts_code ? null : candidate.ts_code))}
                             onCloseMark={closeMark}
+                            onQuickBuy={openQuickBuy}
                             {...(onOpenStock ? { onOpenStock } : {})}
                             {...(onCreateJournalDraft ? { onCreateJournalDraft } : {})}
                             onUpdateCandidate={persistCandidate}
@@ -1421,7 +2015,7 @@ export function TodayDashboardPage({
                   </div>
                   {holdingAdvisories.length === 0 && (
                     <div className="border-t border-line bg-surface/40 px-5 py-2.5 text-xs text-muted">
-                      实盘跟买后点击“记一笔交易”登记未平仓持仓，后续盘后生成候选清单时会自动提示继续持有、调仓换股或风控减仓。
+                      实盘跟买后点击每行“登记买入”（+）记录持仓，后续盘后生成候选清单时会自动提示清仓卖出、部分减仓、暂观察或继续持有。
                     </div>
                   )}
                 </>
@@ -1440,6 +2034,194 @@ export function TodayDashboardPage({
             )}
           </div>
         </>
+      )}
+
+      {quickCloseTarget && (
+        <FormDialog
+          titleId="quick-close-dialog-title"
+          onDismiss={() => setQuickCloseTarget(null)}
+          busy={quickFormSaving}
+          dismissOnBackdrop
+        >
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <h2 className="text-lg font-semibold text-ink" id="quick-close-dialog-title">
+                {quickCloseTarget.action === 'SELL' ? '登记清仓卖出' : quickCloseTarget.action === 'TRIM' ? '登记部分减仓' : '登记卖出 / 减仓'}
+              </h2>
+              <p className="mt-0.5 text-xs text-muted">
+                {quickCloseTarget.name ?? quickCloseTarget.ts_code}（{quickCloseTarget.ts_code}）· 当前持有 {formatNullableNumber(quickCloseTarget.entry_shares, 0)} 股 · 成本 ¥{formatFixedNumber(quickCloseTarget.entry_price, 2)}
+              </p>
+            </div>
+            <button className="button-secondary button-sm" type="button" onClick={() => setQuickCloseTarget(null)} disabled={quickFormSaving}>取消</button>
+          </div>
+          <form className="mt-4 space-y-3" onSubmit={(event) => void submitQuickClose(event)}>
+            <fieldset disabled={quickFormSaving} className="grid gap-3 sm:grid-cols-3">
+              <label className="field-label">
+                卖出日期
+                <input className="field-input" type="date" min={quickCloseTarget.entry_date} value={quickFormDate} onChange={(event) => setQuickFormDate(event.target.value)} required />
+              </label>
+              <label className="field-label">
+                成交价格
+                <input className="field-input" type="number" min="0.01" step="0.01" value={quickFormPrice} onChange={(event) => setQuickFormPrice(event.target.value)} required />
+              </label>
+              <label className="field-label">
+                卖出股数
+                <input className="field-input" type="number" min="1" max={quickCloseTarget.entry_shares} step="1" value={quickFormShares} onChange={(event) => setQuickFormShares(event.target.value)} required />
+              </label>
+            </fieldset>
+            {(() => {
+              const parsed = Number(quickFormShares);
+              if (Number.isSafeInteger(parsed) && parsed > 0 && parsed < quickCloseTarget.entry_shares) {
+                return (
+                  <p className="rounded-lg bg-tide-soft/70 px-3 py-2 text-xs text-ink" role="status">
+                    将自动拆单：结清已卖出的 <strong>{formatNullableNumber(parsed, 0)}</strong> 股，保留 <strong>{formatNullableNumber(quickCloseTarget.entry_shares - parsed, 0)}</strong> 股继续跟踪。
+                  </p>
+                );
+              }
+              return null;
+            })()}
+            <label className="field-label">
+              备注
+              <input className="field-input" value={quickFormNote} maxLength={2000} onChange={(event) => setQuickFormNote(event.target.value)} placeholder="可选：记录实际成交背景" />
+            </label>
+            {quickFormError && <p className="rounded-lg border border-status-danger/30 bg-status-danger-soft px-3 py-2 text-xs text-status-danger" role="alert">{quickFormError}</p>}
+            <div className="flex justify-end gap-2 border-t border-line pt-3">
+              <button className="button-secondary" type="button" onClick={() => setQuickCloseTarget(null)} disabled={quickFormSaving}>取消</button>
+              <button className="button-primary" type="submit" disabled={quickFormSaving}>{quickFormSaving ? '正在保存…' : '确认登记'}</button>
+            </div>
+          </form>
+        </FormDialog>
+      )}
+
+      {batchBuyOpen && snapshot && (
+        <FormDialog
+          titleId="batch-buy-dialog-title"
+          onDismiss={() => setBatchBuyOpen(false)}
+          busy={batchBuySaving}
+          wide
+          dismissOnBackdrop
+        >
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <h2 className="text-lg font-semibold text-ink" id="batch-buy-dialog-title">批量登记买入</h2>
+              <p className="mt-0.5 text-xs text-muted">
+                关联快照 #{snapshot.id}（{snapshot.trade_date}）· 确认后同步写入交易台账并标为“已买入”，自动生成实盘净值曲线。
+              </p>
+            </div>
+            <button className="button-secondary button-sm" type="button" onClick={() => setBatchBuyOpen(false)} disabled={batchBuySaving}>取消</button>
+          </div>
+          <form className="mt-4 space-y-3" onSubmit={(event) => void submitBatchBuy(event)}>
+            <label className="field-label max-w-[200px]">
+              统一买入日期
+              <input className="field-input" type="date" min={snapshot.trade_date} value={batchBuyDate} onChange={(e) => setBatchBuyDate(e.target.value)} disabled={batchBuySaving} required />
+            </label>
+            <div className="overflow-x-auto rounded-lg border border-line">
+              <table className="w-full text-left text-xs tabular-nums">
+                <thead className="bg-surface text-muted">
+                  <tr>
+                    <th className="px-3 py-2">选</th>
+                    <th className="px-3 py-2">标的</th>
+                    <th className="px-3 py-2">成交价格</th>
+                    <th className="px-3 py-2">买入股数</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {batchBuyRows.map((row, idx) => (
+                    <tr key={row.ts_code} className="border-t border-line/70">
+                      <td className="px-3 py-2">
+                        <input
+                          type="checkbox"
+                          checked={row.checked}
+                          disabled={batchBuySaving}
+                          aria-label={`勾选 ${row.ts_code}`}
+                          onChange={(e) => setBatchBuyRows((prev) => prev.map((r, i) => i === idx ? { ...r, checked: e.target.checked } : r))}
+                        />
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2">
+                        <span className="font-semibold text-ink">{row.name ?? row.ts_code}</span>
+                        {row.name && <span className="ml-1.5 font-mono text-muted">{row.ts_code}</span>}
+                      </td>
+                      <td className="px-3 py-1.5">
+                        <input
+                          type="number"
+                          min="0.01"
+                          step="0.01"
+                          aria-label={`${row.ts_code} 成交价格`}
+                          value={row.price}
+                          disabled={batchBuySaving || !row.checked}
+                          onChange={(e) => setBatchBuyRows((prev) => prev.map((r, i) => i === idx ? { ...r, price: e.target.value } : r))}
+                          className="field-input field-input-compact !w-28 tabular-nums"
+                        />
+                      </td>
+                      <td className="px-3 py-1.5">
+                        <input
+                          type="number"
+                          min="1"
+                          step="1"
+                          aria-label={`${row.ts_code} 买入股数`}
+                          value={row.shares}
+                          disabled={batchBuySaving || !row.checked}
+                          onChange={(e) => setBatchBuyRows((prev) => prev.map((r, i) => i === idx ? { ...r, shares: e.target.value } : r))}
+                          className="field-input field-input-compact !w-28 tabular-nums"
+                        />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {batchBuyError && <p className="rounded-lg border border-status-danger/30 bg-status-danger-soft px-3 py-2 text-xs text-status-danger" role="alert">{batchBuyError}</p>}
+            <div className="flex justify-end gap-2 border-t border-line pt-3">
+              <button className="button-secondary" type="button" onClick={() => setBatchBuyOpen(false)} disabled={batchBuySaving}>取消</button>
+              <button className="button-primary" type="submit" disabled={batchBuySaving}>{batchBuySaving ? '正在保存…' : '确认批量登记'}</button>
+            </div>
+          </form>
+        </FormDialog>
+      )}
+
+      {quickBuyTarget && snapshot && (
+        <FormDialog
+          titleId="quick-buy-dialog-title"
+          onDismiss={() => setQuickBuyTarget(null)}
+          busy={quickFormSaving}
+          dismissOnBackdrop
+        >
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <h2 className="text-lg font-semibold text-ink" id="quick-buy-dialog-title">登记买入并加入持仓跟踪</h2>
+              <p className="mt-0.5 text-xs text-muted">
+                {quickBuyTarget.name ?? quickBuyTarget.ts_code}（{quickBuyTarget.ts_code}）· 关联快照 #{snapshot.id}（{snapshot.trade_date}）
+              </p>
+            </div>
+            <button className="button-secondary button-sm" type="button" onClick={() => setQuickBuyTarget(null)} disabled={quickFormSaving}>取消</button>
+          </div>
+          <form className="mt-4 space-y-3" onSubmit={(event) => void submitQuickBuy(event)}>
+            <fieldset disabled={quickFormSaving} className="grid gap-3 sm:grid-cols-3">
+              <label className="field-label">
+                买入日期
+                <input className="field-input" type="date" min={snapshot.trade_date} value={quickFormDate} onChange={(event) => setQuickFormDate(event.target.value)} required />
+              </label>
+              <label className="field-label">
+                成交价格
+                <input className="field-input" type="number" min="0.01" step="0.01" value={quickFormPrice} onChange={(event) => setQuickFormPrice(event.target.value)} required />
+              </label>
+              <label className="field-label">
+                买入股数
+                <input className="field-input" type="number" min="1" step="1" value={quickFormShares} onChange={(event) => setQuickFormShares(event.target.value)} required />
+              </label>
+            </fieldset>
+            <label className="field-label">
+              备注
+              <input className="field-input" value={quickFormNote} maxLength={2000} onChange={(event) => setQuickFormNote(event.target.value)} placeholder="可选：记录实际成交价与理由" />
+            </label>
+            <p className="text-xs text-muted">保存后将同时写入人工交易台账，并将该候选标记为“已买入”，立即扣减剩余可买名额。</p>
+            {quickFormError && <p className="rounded-lg border border-status-danger/30 bg-status-danger-soft px-3 py-2 text-xs text-status-danger" role="alert">{quickFormError}</p>}
+            <div className="flex justify-end gap-2 border-t border-line pt-3">
+              <button className="button-secondary" type="button" onClick={() => setQuickBuyTarget(null)} disabled={quickFormSaving}>取消</button>
+              <button className="button-primary" type="submit" disabled={quickFormSaving}>{quickFormSaving ? '正在保存…' : '确认登记买入'}</button>
+            </div>
+          </form>
+        </FormDialog>
       )}
 
       {screeningStatus === 'ok' && selectedSnapshotId === null && (

@@ -123,6 +123,9 @@ class ScreeningRunRequest(_StrictModel):
         Literal["BULL_LARGE", "BULL_SMALL", "OSC_LARGE", "OSC_SMALL", "BEAR_RISK_OFF"]
         | None
     ) = None
+    account_capital: float | None = Field(
+        default=None, gt=0, le=1e12, allow_inf_nan=False
+    )
 
 
 class PortfolioSettingsRequest(_StrictModel):
@@ -181,6 +184,18 @@ class JournalTradePatchRequest(_StrictModel):
     exit_shares: int | None = Field(default=None, gt=0)
     benchmark_topk_return_pct: float | None = Field(default=None, allow_inf_nan=False)
     note: str | None = Field(default=None, max_length=2000)
+
+
+class JournalTradePartialCloseRequest(_StrictModel):
+    exit_date: date
+    exit_price: float = Field(gt=0, allow_inf_nan=False)
+    exit_shares: int = Field(gt=0, strict=True)
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class JournalTradeBatchCreateRequest(_StrictModel):
+    items: list[JournalTradeCreateRequest] = Field(min_length=1, max_length=50)
+    mark_candidates_bought: bool = True
 
 
 class ScreeningCandidatePatchRequest(_StrictModel):

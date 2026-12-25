@@ -47,6 +47,17 @@ def _as_date(value: object) -> date:
     return date.fromisoformat(str(value))
 
 
+def _round_trim_shares(entry_shares: int, trim_ratio: float) -> int:
+    if entry_shares <= 0 or trim_ratio <= 0.0:
+        return 0
+    if trim_ratio >= 1.0:
+        return entry_shares
+    if entry_shares < 100:
+        return entry_shares if trim_ratio >= 0.5 else 0
+    lots = int((entry_shares * trim_ratio + 50.0) // 100) * 100
+    return max(0, min(entry_shares, lots))
+
+
 def _filters_out_st(strategy: StrategyConfig, branch_name: str | None) -> bool:
     rules = (
         strategy.branch_filters(branch_name)
@@ -65,10 +76,21 @@ def evaluate_open_holdings(  # noqa: C901
     screen: DailyScreen | None,
     day: date,
     open_trades: Sequence[Mapping[str, object]],
+    *,
+    account_capital: float | None = None,
 ) -> list[dict[str, object]]:
     """Evaluate open journal holdings strictly using data on or before ``day``."""
     if not open_trades:
         return []
+
+    capital = (
+        float(account_capital)
+        if account_capital is not None
+        and not isinstance(account_capital, bool)
+        and isfinite(account_capital)
+        and account_capital > 0
+        else None
+    )
 
     codes = sorted({str(trade["ts_code"]) for trade in open_trades})
     entry_dates = [_as_date(trade["entry_date"]) for trade in open_trades]
@@ -96,6 +118,19 @@ def evaluate_open_holdings(  # noqa: C901
         str(row["ts_code"]): row for row in stock_basic.iter_rows(named=True)
     }
 
+    is_etf_strategy = strategy.is_etf_allocation()
+    if is_etf_strategy:
+        from quant_engine.data.base import CROSS_ASSET_ETFS
+
+        for code in codes:
+            if code not in references and code in CROSS_ASSET_ETFS:
+                etf_name, etf_cat = CROSS_ASSET_ETFS[code]
+                references[code] = {
+                    "ts_code": code,
+                    "name": etf_name,
+                    "industry_l1": etf_cat,
+                }
+
     bars = (
         read.scan("daily_bars", start=min_entry_date, end=day)
         .filter(pl.col("ts_code").is_in(codes))
@@ -115,16 +150,57 @@ def evaluate_open_holdings(  # noqa: C901
     for row in bars.iter_rows(named=True):
         bars_by_code.setdefault(str(row["ts_code"]), []).append(row)
 
+    if is_etf_strategy:
+        missing_bar_codes = [c for c in codes if c not in bars_by_code]
+        if missing_bar_codes:
+            etf_bars = (
+                read.scan("etf_bars", start=min_entry_date, end=day)
+                .filter(pl.col("ts_code").is_in(missing_bar_codes))
+                .select(
+                    "ts_code",
+                    "trade_date",
+                    "close",
+                    "adj_factor",
+                    "volume",
+                )
+                .sort(["ts_code", "trade_date"])
+                .collect()
+            )
+            for row in etf_bars.iter_rows(named=True):
+                vol_val = _finite_float(row.get("volume"))
+                bars_by_code.setdefault(str(row["ts_code"]), []).append(
+                    {
+                        "ts_code": row["ts_code"],
+                        "trade_date": row["trade_date"],
+                        "close": row["close"],
+                        "adj_factor": row["adj_factor"],
+                        "down_limit": None,
+                        "is_suspended": (vol_val is not None and vol_val <= 0),
+                        "is_st": False,
+                    }
+                )
+
     rank_lookup: dict[str, tuple[int, float | None]] = {}
+    etf_weights: dict[str, float] = {}
     if screen is not None and not screen.ranking.is_empty():
         has_score = "total_score" in screen.ranking.columns
-        cols = ["ts_code", "rank_no", *(["total_score"] if has_score else [])]
+        has_tw = "target_weight" in screen.ranking.columns
+        cols = [
+            "ts_code",
+            "rank_no",
+            *(["total_score"] if has_score else []),
+            *(["target_weight"] if has_tw else []),
+        ]
         for row in screen.ranking.select(cols).iter_rows(named=True):
+            code = str(row["ts_code"])
             rank_val = row["rank_no"]
-            if rank_val is None:
-                continue
-            score_val = _finite_float(row.get("total_score")) if has_score else None
-            rank_lookup[str(row["ts_code"])] = (int(rank_val), score_val)
+            if rank_val is not None:
+                score_val = _finite_float(row.get("total_score")) if has_score else None
+                rank_lookup[code] = (int(rank_val), score_val)
+            if has_tw:
+                tw_val = _finite_float(row.get("target_weight"))
+                if tw_val is not None and tw_val >= 0:
+                    etf_weights[code] = tw_val
 
     decision = screen.route if screen is not None else None
     sub = decision.sub_strategy if decision is not None else None
@@ -262,6 +338,21 @@ def evaluate_open_holdings(  # noqa: C901
             risk_warnings.append("ST")
 
         ref = references.get(ts_code, {})
+        adj_ratio = (
+            cur_adj / entry_adj
+            if entry_adj is not None and cur_adj is not None
+            else 1.0
+        )
+        current_market_value = (
+            round(current_close * entry_shares * adj_ratio, 2)
+            if current_close is not None and entry_shares > 0
+            else None
+        )
+        current_weight = (
+            round(current_market_value / capital, 4)
+            if capital is not None and current_market_value is not None
+            else None
+        )
         records.append(
             {
                 "trade_id": trade_id,
@@ -279,6 +370,12 @@ def evaluate_open_holdings(  # noqa: C901
                 "current_rank": current_rank,
                 "current_score": current_score,
                 "sell_rank_buffer": sell_rank_buffer,
+                "current_market_value": current_market_value,
+                "current_weight": current_weight,
+                "target_weight": None,
+                "sell_ratio": 0.0,
+                "suggested_sell_shares": 0,
+                "remaining_shares": entry_shares,
                 "action": "HOLD",
                 "reason_code": "HOLD_IN_BUFFER",
                 "reason_text": "",
@@ -303,6 +400,16 @@ def evaluate_open_holdings(  # noqa: C901
             item["action"] = "SELL"
             item["reason_code"] = "CASH_ONLY"
             item["reason_text"] = "当前市场状态策略切换为空仓，建议次日开盘清仓卖出。"
+            continue
+
+        if is_etf_strategy and strategy.etf_allocation is not None:
+            tw = etf_weights.get(str(item["ts_code"]), 0.0)
+            if tw <= 0.0:
+                item["action"] = "SELL"
+                item["reason_code"] = "OUT_OF_UNIVERSE"
+                item["reason_text"] = (
+                    "该 ETF 当前不在目标配置名单内或权重为 0，建议次日开盘清仓卖出。"
+                )
             continue
 
         if bool(item["_is_st"]) and filters_st:
@@ -385,7 +492,12 @@ def evaluate_open_holdings(  # noqa: C901
 
     # Pass 2: portfolio-level slot trim (vol_slot or regime top_k reduction).
     remaining_items = [item for item in records if item["action"] != "SELL"]
-    if sub is not None and sub.top_k > 0 and remaining_items:
+    if (
+        not is_etf_strategy
+        and sub is not None
+        and sub.top_k > 0
+        and remaining_items
+    ):
         rank_by_ticker: dict[str, int | None] = {}
         for item in remaining_items:
             code = str(item["ts_code"])
@@ -419,34 +531,194 @@ def evaluate_open_holdings(  # noqa: C901
                         "建议次日开盘卖出降仓（暂不换新股）。"
                     )
 
+    # Set exact exit quantities for all SELL decisions.
+    for item in records:
+        if item["action"] == "SELL":
+            shares_int = int(item["entry_shares"])  # type: ignore[call-overload]
+            item["sell_ratio"] = 1.0
+            item["suggested_sell_shares"] = shares_int
+            item["remaining_shares"] = 0
+            item["target_weight"] = 0.0
+
     # Pass 3: classify remaining positions as TRIM / WATCH / HOLD.
-    deadband_pct = round(
-        (
-            strategy.exposure_overlay.deadband
-            if strategy.exposure_overlay is not None
-            else 0.15
-        )
-        * 100
+    deadband = (
+        strategy.exposure_overlay.deadband
+        if strategy.exposure_overlay is not None
+        else 0.15
     )
+    deadband_pct = round(deadband * 100)
+    remaining_open_mv = sum(
+        mv
+        for item in records
+        if item["action"] != "SELL"
+        and (mv := _finite_float(item["current_market_value"])) is not None
+    )
+    cur_exp = (
+        (remaining_open_mv / capital)
+        if capital is not None and capital > 0 and remaining_open_mv > 0
+        else None
+    )
+    default_target_w: float | None = None
+    if target_exposure is not None and sub is not None and sub.top_k > 0:
+        default_target_w = target_exposure / sub.top_k
+        if sub.max_position_weight is not None:
+            default_target_w = min(default_target_w, sub.max_position_weight)
+    elif sub is not None and sub.max_position_weight is not None:
+        default_target_w = sub.max_position_weight
+
+    etf_code_weight: dict[str, float] = {}
+    if is_etf_strategy and capital is not None:
+        for item in records:
+            if item["action"] == "SELL":
+                continue
+            w = _finite_float(item["current_weight"])
+            if w is not None and w > 0:
+                ticker = str(item["ts_code"])
+                etf_code_weight[ticker] = etf_code_weight.get(ticker, 0.0) + w
+
     for item in records:
         if item["action"] == "SELL":
             continue
+        shares_int = int(item["entry_shares"])  # type: ignore[call-overload]
         holding_days = int(item["holding_trading_days"])  # type: ignore[call-overload]
         raw_rank = item["current_rank"]
         current_rank = raw_rank if isinstance(raw_rank, int) else None
-        if (
-            exposure_mode == "vol_prop"
-            and target_exposure is not None
-            and target_exposure < 0.95
-        ):
-            item["action"] = "TRIM"
-            item["reason_code"] = "VOL_PROP_TRIM"
-            item["reason_text"] = (
-                f"波动率控仓生效（建议总仓位 {round(target_exposure * 100)}%）："
-                f"若账户实际权益仓位高出建议值 {deadband_pct}% 以上，"
-                "建议次日开盘按比例减仓。"
-            )
+        cur_w = _finite_float(item["current_weight"])
+
+        if is_etf_strategy and strategy.etf_allocation is not None:
+            code_str = str(item["ts_code"])
+            tw = etf_weights.get(code_str, 0.0)
+            etf_deadband = strategy.etf_allocation.rebalance_deadband
+            item["target_weight"] = round(tw, 4)
+            code_w = etf_code_weight.get(code_str, cur_w)
+            if (
+                capital is not None
+                and code_w is not None
+                and code_w > 0
+                and code_w - tw > etf_deadband
+            ):
+                trim_ratio = min(1.0, (code_w - tw) / code_w)
+                sell_shares = _round_trim_shares(shares_int, trim_ratio)
+                remain_shares = shares_int - sell_shares
+                if sell_shares > 0 and remain_shares == 0:
+                    item["action"] = "SELL"
+                    item["reason_code"] = "ETF_REBALANCE_TRIM"
+                    item["sell_ratio"] = 1.0
+                    item["suggested_sell_shares"] = shares_int
+                    item["remaining_shares"] = 0
+                    item["target_weight"] = 0.0
+                    item["reason_text"] = (
+                        f"ETF 合计占比 {code_w * 100:.1f}% 高于目标权重 {tw * 100:.1f}%"
+                        f"（超出死区 {etf_deadband * 100:.1f}%），"
+                        f"受 100 股整手限制建议次日开盘清仓卖出全部 {shares_int} 股。"
+                    )
+                else:
+                    item["action"] = "TRIM"
+                    item["reason_code"] = "ETF_REBALANCE_TRIM"
+                    item["sell_ratio"] = round(trim_ratio, 4)
+                    item["suggested_sell_shares"] = sell_shares
+                    item["remaining_shares"] = remain_shares
+                    lot_note = (
+                        "（受 100 股整手限制，本次无需卖出）"
+                        if sell_shares == 0
+                        else (
+                            f"建议次日开盘卖出 {sell_shares} 股、"
+                            f"保留 {remain_shares} 股。"
+                        )
+                    )
+                    item["reason_text"] = (
+                        f"ETF 合计占比 {code_w * 100:.1f}% 高于目标权重 {tw * 100:.1f}%"
+                        f"（超出死区 {etf_deadband * 100:.1f}%），"
+                        f"应减持约 {trim_ratio * 100:.0f}%，{lot_note}"
+                    )
+            else:
+                item["action"] = "HOLD"
+                item["reason_code"] = "HOLD_IN_BUFFER"
+                item["sell_ratio"] = 0.0
+                item["suggested_sell_shares"] = 0
+                item["remaining_shares"] = shares_int
+                if code_w is not None:
+                    item["reason_text"] = (
+                        f"ETF 当前占比 {code_w * 100:.1f}%，目标权重 {tw * 100:.1f}%，"
+                        "未超再平衡死区，建议继续持有。"
+                    )
+                else:
+                    item["reason_text"] = (
+                        f"目标风险平价权重 {tw * 100:.1f}%"
+                        "（填写参考总资金可核算减仓股数），建议继续持有。"
+                    )
             continue
+
+        vol_prop_in_deadband = False
+        if exposure_mode == "vol_prop" and target_exposure is not None:
+            if capital is not None and cur_exp is not None:
+                if cur_exp - target_exposure > deadband and cur_exp > 0:
+                    trim_ratio = min(1.0, (cur_exp - target_exposure) / cur_exp)
+                    sell_shares = _round_trim_shares(shares_int, trim_ratio)
+                    remain_shares = shares_int - sell_shares
+                    if sell_shares > 0 and remain_shares == 0:
+                        item["action"] = "SELL"
+                        item["reason_code"] = "VOL_PROP_TRIM"
+                        item["sell_ratio"] = 1.0
+                        item["suggested_sell_shares"] = shares_int
+                        item["remaining_shares"] = 0
+                        item["target_weight"] = 0.0
+                        item["reason_text"] = (
+                            f"当前总权益仓位 {cur_exp * 100:.1f}% 高于建议总仓位 "
+                            f"{round(target_exposure * 100)}%"
+                            f"（超出死区 {deadband_pct}%），"
+                            "受 100 股整手限制建议次日开盘清仓卖出"
+                            f"全部 {shares_int} 股。"
+                        )
+                    else:
+                        item["action"] = "TRIM"
+                        item["reason_code"] = "VOL_PROP_TRIM"
+                        item["sell_ratio"] = round(trim_ratio, 4)
+                        item["suggested_sell_shares"] = sell_shares
+                        item["remaining_shares"] = remain_shares
+                        item["target_weight"] = (
+                            round(cur_w * (1.0 - trim_ratio), 4)
+                            if cur_w is not None
+                            else (
+                                round(default_target_w, 4)
+                                if default_target_w is not None
+                                else None
+                            )
+                        )
+                        lot_note = (
+                            "（受 100 股整手限制，本次可暂不卖出）"
+                            if sell_shares == 0
+                            else (
+                                f"建议次日开盘卖出 {sell_shares} 股、"
+                                f"保留 {remain_shares} 股。"
+                            )
+                        )
+                        item["reason_text"] = (
+                            f"当前总权益仓位 {cur_exp * 100:.1f}% 高于建议总仓位 "
+                            f"{round(target_exposure * 100)}%"
+                            f"（超出死区 {deadband_pct}%），"
+                            f"按比例需减仓约 {trim_ratio * 100:.0f}%，{lot_note}"
+                        )
+                    continue
+                vol_prop_in_deadband = True
+            elif target_exposure < 0.95:
+                trim_ratio = round(max(0.0, 1.0 - target_exposure), 4)
+                item["action"] = "TRIM"
+                item["reason_code"] = "VOL_PROP_TRIM"
+                item["sell_ratio"] = trim_ratio
+                item["suggested_sell_shares"] = None
+                item["remaining_shares"] = None
+                item["target_weight"] = (
+                    round(default_target_w, 4)
+                    if default_target_w is not None
+                    else None
+                )
+                item["reason_text"] = (
+                    f"波动率控仓生效（建议总仓位 {round(target_exposure * 100)}%）："
+                    f"若当前满仓，约需减仓 {round(trim_ratio * 100)}%（超出死区 "
+                    f"{deadband_pct}% 时触发）。填写参考总资金可精确计算减仓股数。"
+                )
+                continue
 
         if (
             sub is not None
@@ -469,6 +741,12 @@ def evaluate_open_holdings(  # noqa: C901
             )
             item["action"] = "WATCH"
             item["reason_code"] = "RANK_WEAKENING"
+            item["sell_ratio"] = 0.0
+            item["suggested_sell_shares"] = 0
+            item["remaining_shares"] = shares_int
+            item["target_weight"] = (
+                round(default_target_w, 4) if default_target_w is not None else None
+            )
             item["reason_text"] = (
                 f"{rank_desc}，但尚未到 {rebalance_days} 日调仓周期"
                 f"（已持 {holding_days} 日，还差 {remain} 日），"
@@ -478,16 +756,48 @@ def evaluate_open_holdings(  # noqa: C901
 
         item["action"] = "HOLD"
         item["reason_code"] = "HOLD_IN_BUFFER"
+        item["sell_ratio"] = 0.0
+        item["suggested_sell_shares"] = 0
+        item["remaining_shares"] = shares_int
+        item["target_weight"] = (
+            round(default_target_w, 4) if default_target_w is not None else None
+        )
+        deadband_suffix = (
+            f"当前总权益仓位 {cur_exp * 100:.1f}% "
+            f"在目标 {round(target_exposure * 100)}% "
+            f"与死区（+{deadband_pct}%）内，暂无需减仓。"
+            if vol_prop_in_deadband
+            and cur_exp is not None
+            and target_exposure is not None
+            else ""
+        )
         if isinstance(current_rank, int) and sell_rank_buffer is not None:
             item["reason_text"] = (
                 f"当前排名 #{current_rank} 位于卖出缓冲线（#{sell_rank_buffer}）内"
                 f"（已持 {holding_days}/{rebalance_days} 日），建议继续持有。"
+                + (f" {deadband_suffix}" if deadband_suffix else "")
             )
         else:
             item["reason_text"] = (
                 f"已持 {holding_days}/{rebalance_days} 日，"
                 "暂未触发卖出条件，建议继续持有。"
+                + (f" {deadband_suffix}" if deadband_suffix else "")
             )
+
+    # Annotate deep unrealized loss as a risk warning without altering sell discipline.
+    has_stop_loss = sub is not None and sub.stop_loss_pct is not None
+    for item in records:
+        if item["action"] in ("HOLD", "WATCH") and not has_stop_loss:
+            unrealized = _finite_float(item["unrealized_return_pct"])
+            if unrealized is not None and unrealized <= -0.10:
+                warnings = item["risk_warnings"]
+                assert isinstance(warnings, list)
+                if "DEEP_LOSS" not in warnings:
+                    warnings.append("DEEP_LOSS")
+                item["reason_text"] = (
+                    f"{item['reason_text']}"
+                    "（当前浮亏较大，策略未设单票止损，按纪律暂不卖出，请结合风险承受度人工复核）"
+                )
 
     advisories: list[dict[str, object]] = [
         {key: value for key, value in item.items() if not key.startswith("_")}
@@ -501,3 +811,322 @@ def evaluate_open_holdings(  # noqa: C901
         )
     )
     return advisories
+
+
+def annotate_candidate_plan(  # noqa: C901
+    strategy: StrategyConfig | None,
+    candidates: Sequence[Mapping[str, object]],
+    holding_advisories: Sequence[Mapping[str, object]],
+    *,
+    target_positions: int | None,
+    target_exposure: float | None,
+    max_position_weight: float | None,
+    max_industry_positions: int | None,
+    account_capital: float | None = None,
+    etf_target_weights: Mapping[str, float] | None = None,
+    limit_up_codes: set[str] | None = None,
+) -> tuple[list[dict[str, object]], dict[str, object]]:
+    """Annotate screening candidates with actionable next-day buy/backup sizing."""
+    capital = (
+        float(account_capital)
+        if account_capital is not None
+        and not isinstance(account_capital, bool)
+        and isfinite(account_capital)
+        and account_capital > 0
+        else None
+    )
+    is_etf = strategy is not None and strategy.is_etf_allocation()
+    sell_count = 0
+    trim_count = 0
+    retained_codes: set[str] = set()
+    retained_industries: dict[str, int] = {}
+    held_mv_by_code: dict[str, float] = {}
+    open_mv = 0.0
+    post_sell_mv = 0.0
+
+    for adv in holding_advisories:
+        action = str(adv.get("action") or "")
+        code = str(adv.get("ts_code") or "")
+        mv = _finite_float(adv.get("current_market_value"))
+        if mv is not None and mv > 0:
+            open_mv += mv
+        if action == "SELL":
+            sell_count += 1
+            continue
+        rem_shares = adv.get("remaining_shares")
+        if (
+            action == "TRIM"
+            and isinstance(rem_shares, int)
+            and not isinstance(rem_shares, bool)
+            and rem_shares == 0
+        ):
+            sell_count += 1
+            continue
+        if action == "TRIM":
+            trim_count += 1
+        if code:
+            if code not in retained_codes:
+                retained_codes.add(code)
+                industry = adv.get("industry_l1")
+                if isinstance(industry, str) and industry:
+                    retained_industries[industry] = (
+                        retained_industries.get(industry, 0) + 1
+                    )
+            entry_shares_raw = adv.get("entry_shares")
+            close_val = _positive_float(adv.get("current_close"))
+            raw_shares = (
+                int(rem_shares)
+                if isinstance(rem_shares, int) and not isinstance(rem_shares, bool)
+                else int(entry_shares_raw)
+                if isinstance(entry_shares_raw, int)
+                and not isinstance(entry_shares_raw, bool)
+                else 0
+            )
+            if raw_shares > 0:
+                if (
+                    mv is not None
+                    and mv > 0
+                    and isinstance(entry_shares_raw, int)
+                    and not isinstance(entry_shares_raw, bool)
+                    and entry_shares_raw > 0
+                ):
+                    kept_mv = mv * (raw_shares / entry_shares_raw)
+                elif close_val is not None:
+                    kept_mv = close_val * raw_shares
+                else:
+                    kept_mv = 0.0
+                if kept_mv > 0:
+                    post_sell_mv += kept_mv
+                    held_mv_by_code[code] = held_mv_by_code.get(code, 0.0) + kept_mv
+
+    eff_target_positions = (
+        int(target_positions)
+        if target_positions is not None and target_positions > 0
+        else 0
+    )
+    if target_exposure is not None and isfinite(target_exposure):
+        eff_target_exposure = max(0.0, min(1.0, float(target_exposure)))
+    elif eff_target_positions == 0:
+        eff_target_exposure = 0.0
+    elif max_position_weight is not None and isfinite(max_position_weight):
+        eff_target_exposure = max(
+            0.0, min(1.0, eff_target_positions * float(max_position_weight))
+        )
+    else:
+        eff_target_exposure = 1.0
+
+    current_exposure = (
+        round(open_mv / capital, 4)
+        if capital is not None and holding_advisories
+        else (0.0 if capital is not None else None)
+    )
+    post_sell_exposure = (
+        round(post_sell_mv / capital, 4)
+        if capital is not None and holding_advisories
+        else (0.0 if capital is not None else None)
+    )
+
+    available_buy_slots = max(0, eff_target_positions - len(retained_codes))
+    base_slot_weight = (
+        eff_target_exposure / eff_target_positions if eff_target_positions > 0 else 0.0
+    )
+    if max_position_weight is not None and isfinite(max_position_weight):
+        base_slot_weight = min(base_slot_weight, float(max_position_weight))
+
+    if capital is not None and available_buy_slots > 0:
+        remaining_exp = max(0.0, eff_target_exposure - (post_sell_exposure or 0.0))
+        per_buy_weight = min(base_slot_weight, remaining_exp / available_buy_slots)
+    else:
+        per_buy_weight = base_slot_weight
+
+    def _lot_info(
+        weight: float, close_val: float | None
+    ) -> tuple[int | None, float | None]:
+        if capital is None or close_val is None or close_val <= 0 or weight <= 0:
+            return None, None
+        shares = int((capital * weight) // (close_val * 100.0)) * 100
+        amount = round(shares * close_val, 2) if shares > 0 else 0.0
+        return shares, amount
+
+    def _etf_weight_for(item: Mapping[str, object], code: str) -> float:
+        if etf_target_weights is not None and code in etf_target_weights:
+            w = _finite_float(etf_target_weights[code])
+            if w is not None and w >= 0:
+                return min(1.0, w)
+        fb = item.get("factor_breakdown")
+        if isinstance(fb, Mapping):
+            vol_entry = fb.get("vol_20d")
+            if isinstance(vol_entry, Mapping):
+                pct = _finite_float(vol_entry.get("percentile"))
+                if pct is not None and 0.0 < pct <= 1.0:
+                    return pct
+        return per_buy_weight
+
+    ordered_indices = sorted(
+        range(len(candidates)),
+        key=lambda idx: (
+            int(candidates[idx]["rank_no"])  # type: ignore[call-overload]
+            if isinstance(candidates[idx].get("rank_no"), int)
+            else 10**9,
+            idx,
+        ),
+    )
+
+    industry_counts = dict(retained_industries)
+    planned_buy_count = 0
+    results: list[dict[str, object]] = [dict(c) for c in candidates]
+    etf_deadband = (
+        strategy.etf_allocation.rebalance_deadband
+        if strategy is not None and strategy.etf_allocation is not None
+        else 0.05
+    )
+
+    for idx in ordered_indices:
+        row = results[idx]
+        code = str(row.get("ts_code") or "")
+        raw_tags = row.get("risk_tags")
+        tags = list(raw_tags) if isinstance(raw_tags, list) else []
+        if limit_up_codes and code in limit_up_codes and "CLOSE_LIMIT_UP" not in tags:
+            tags.append("CLOSE_LIMIT_UP")
+        row["risk_tags"] = tags
+
+        close_val = _positive_float(row.get("close"))
+        industry = row.get("industry_l1")
+        ind_key = str(industry) if isinstance(industry, str) and industry else ""
+
+        if is_etf:
+            tw = _etf_weight_for(row, code)
+            if code in retained_codes:
+                held_w = (
+                    (held_mv_by_code.get(code, 0.0) / capital)
+                    if capital is not None
+                    else None
+                )
+                if held_w is not None and tw - held_w > etf_deadband:
+                    delta_w = tw - held_w
+                    shares, amount = _lot_info(delta_w, close_val)
+                    planned_buy_count += 1
+                    row["suggested_action"] = "BUY"
+                    row["suggested_weight"] = round(tw, 4)
+                    row["suggested_shares"] = shares
+                    row["suggested_amount"] = amount
+                    row["action_reason"] = (
+                        f"当前占比 {held_w * 100:.1f}% 低于目标 {tw * 100:.1f}%"
+                        f"（差额 {delta_w * 100:.1f}%），建议增配。"
+                        + (" 参考资金不足 1 手。" if shares == 0 else "")
+                    )
+                else:
+                    row["suggested_action"] = "HELD"
+                    row["suggested_weight"] = round(tw, 4)
+                    row["suggested_shares"] = 0
+                    row["suggested_amount"] = 0.0
+                    row["action_reason"] = (
+                        f"已在持仓中，目标风险平价权重 {tw * 100:.1f}%，"
+                        "未超再平衡死区。"
+                    )
+            elif tw > 0:
+                shares, amount = _lot_info(tw, close_val)
+                planned_buy_count += 1
+                row["suggested_action"] = "BUY"
+                row["suggested_weight"] = round(tw, 4)
+                row["suggested_shares"] = shares
+                row["suggested_amount"] = amount
+                row["action_reason"] = (
+                    f"目标风险平价权重 {tw * 100:.1f}%，建议按比例配置。"
+                    + (" 参考资金不足 1 手。" if shares == 0 else "")
+                )
+            else:
+                row["suggested_action"] = "SKIP_FULL"
+                row["suggested_weight"] = 0.0
+                row["suggested_shares"] = 0
+                row["suggested_amount"] = 0.0
+                row["action_reason"] = "当前目标权重为 0，暂不配置。"
+            continue
+
+        if code in retained_codes:
+            row["suggested_action"] = "HELD"
+            row["suggested_weight"] = round(base_slot_weight, 4)
+            row["suggested_shares"] = 0
+            row["suggested_amount"] = 0.0
+            row["action_reason"] = "当前已在持仓中，按持仓提醒管理去留。"
+            continue
+
+        if (
+            max_industry_positions is not None
+            and max_industry_positions > 0
+            and ind_key
+            and industry_counts.get(ind_key, 0) >= max_industry_positions
+        ):
+            row["suggested_action"] = "SKIP_INDUSTRY"
+            row["suggested_weight"] = 0.0
+            row["suggested_shares"] = 0
+            row["suggested_amount"] = 0.0
+            row["action_reason"] = (
+                f"同行业（{ind_key}）已达上限 {max_industry_positions} 只。"
+            )
+            continue
+
+        if available_buy_slots == 0:
+            row["suggested_action"] = "SKIP_FULL"
+            row["suggested_weight"] = 0.0
+            row["suggested_shares"] = 0
+            row["suggested_amount"] = 0.0
+            row["action_reason"] = (
+                f"当前保留持仓已达目标上限（{len(retained_codes)}/"
+                f"{eff_target_positions} 只），暂不新开仓。"
+            )
+            continue
+
+        if planned_buy_count < available_buy_slots:
+            if per_buy_weight > 1e-4:
+                planned_buy_count += 1
+                if ind_key:
+                    industry_counts[ind_key] = industry_counts.get(ind_key, 0) + 1
+                shares, amount = _lot_info(per_buy_weight, close_val)
+                row["suggested_action"] = "BUY"
+                row["suggested_weight"] = round(per_buy_weight, 4)
+                row["suggested_shares"] = shares
+                row["suggested_amount"] = amount
+                if shares == 0:
+                    row["action_reason"] = (
+                        f"建议买入（目标仓位 {per_buy_weight * 100:.1f}%），"
+                        "但参考资金不足 1 手（100 股）。"
+                    )
+                else:
+                    row["action_reason"] = (
+                        f"建议买入（目标仓位 {per_buy_weight * 100:.1f}%）；"
+                        "若次日一字涨停或停牌无法成交，请顺延替补。"
+                    )
+            else:
+                row["suggested_action"] = "SKIP_FULL"
+                row["suggested_weight"] = 0.0
+                row["suggested_shares"] = 0
+                row["suggested_amount"] = 0.0
+                row["action_reason"] = "当前持仓已用尽策略建议总仓位预算，暂不新开仓。"
+            continue
+
+        shares, amount = _lot_info(per_buy_weight, close_val)
+        row["suggested_action"] = "BACKUP"
+        row["suggested_weight"] = round(per_buy_weight, 4)
+        row["suggested_shares"] = shares
+        row["suggested_amount"] = amount
+        row["action_reason"] = (
+            "顺延替补（仅当前排次日一字涨停或停牌无法成交时按序递补）。"
+        )
+
+    summary: dict[str, object] = {
+        "account_capital": capital,
+        "open_holdings_count": len(holding_advisories),
+        "sell_holdings_count": sell_count,
+        "trim_holdings_count": trim_count,
+        "retained_holdings_count": len(retained_codes),
+        "available_buy_slots": available_buy_slots,
+        "planned_buy_count": planned_buy_count,
+        "current_exposure": current_exposure,
+        "post_sell_exposure": post_sell_exposure,
+        "target_exposure": round(eff_target_exposure, 4),
+        "per_buy_target_weight": (
+            round(per_buy_weight, 4) if eff_target_positions > 0 else 0.0
+        ),
+    }
+    return results, summary

@@ -48,7 +48,7 @@ describe('IPC API method contract', () => {
     expect(exposed).not.toBeNull();
     const preloadKeys = Object.keys(exposed!.api).sort();
 
-    expect(proxyKeys).toHaveLength(42);
+    expect(proxyKeys).toHaveLength(45);
     expect(bridgeKeys).toEqual(proxyKeys);
     expect(preloadKeys).toEqual(proxyKeys);
 

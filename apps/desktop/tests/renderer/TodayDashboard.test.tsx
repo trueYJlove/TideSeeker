@@ -250,10 +250,88 @@ describe('TodayDashboard', () => {
       } as never,
     });
     renderDashboard(api);
-    expect(await screen.findByText('短线情绪门控')).toBeTruthy();
+    expect(await screen.findByText('短线情绪参考')).toBeTruthy();
+    expect(screen.getByText('当前策略未启用 · 仅作温度参考')).toBeTruthy();
     expect(screen.getByText('熊市反抽')).toBeTruthy();
     expect(screen.getByText('+2.4%')).toBeTruthy();
     expect(screen.getByText('68 / 5')).toBeTruthy();
+    expect(screen.queryByText(/单票 ≤/)).toBeNull();
+    expect(screen.queryByText(/总仓位 ≤/)).toBeNull();
+  });
+
+  it('highlights ST_CASH_DEFENSE prominently, shows gate limits only for sentiment strategies, and displays active macro branch', async () => {
+    const api = defaultApi();
+    api.getLatestRegime.mockResolvedValue({
+      data: {
+        regime: {
+          trade_date: '2025-06-30', raw_regime: 'OSC_LARGE', confirmed_regime: 'OSC_SMALL',
+          is_circuit_breaker: false, days_in_regime: 7, cooldown_remaining: 0, confidence_score: null,
+          breadth_ma20: 0.48, comp_idx_dev: -0.01, comp_ma20_slope: 0.0,
+          style_spread_20d: -0.02, mkt_amt_ratio: 0.9, panic_drop_ratio: 0.01,
+        },
+        macro_regime: {
+          trade_date: '2025-06-30', raw_macro_regime: 'MACRO_DEFENSIVE', macro_regime: 'MACRO_DEFENSIVE',
+          brd20: 0.42, brd60: 0.40, amt_ratio: 0.92,
+        },
+        short_term_sentiment: {
+          trade_date: '2025-06-30', short_term_state: 'ST_CASH_DEFENSE', is_panic_veto: false,
+          is_osc_sentiment_active: false, is_bear_pulse_active: false, limit_up_count: 63,
+          limit_down_count: 15, limit_up_ratio: 0.01, limit_down_ratio: 0.003,
+          limit_up_down_ratio: 4.2, prev_limit_up_premium: 0.0158, prev_limit_up_win_rate: 0.55,
+          up_stock_ratio: 0.48, breadth_ma5: 0.45, mkt_amt_ratio: 0.9, panic_drop_ratio: 0.01,
+          suggested_max_positions: 0, suggested_single_weight: 0, suggested_total_exposure: 0,
+        },
+      } as never,
+    });
+    api.getScreeningSnapshot.mockResolvedValue({
+      data: {
+        ...snapshot,
+        is_manual_override: false,
+        active_sub_strategy: 'defensive_main',
+        routing_mode: 'macro',
+        macro_regime: 'MACRO_DEFENSIVE',
+        target_exposure: 0.5,
+        target_positions: 5,
+        max_position_weight: 0.1,
+      },
+    });
+    Object.defineProperty(window, 'tideseeker', {
+      configurable: true,
+      value: { api, engine: { getLifecycleState: vi.fn(), restart: vi.fn(), onLifecycleChange: vi.fn(() => () => {}) } },
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0, staleTime: 0 } } });
+    const view = render(
+      <QueryClientProvider client={client}>
+        <TodayDashboardPage selectedSnapshotId={42} />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('短线情绪参考')).toBeTruthy();
+    const cashBadge = screen.getByText('空仓防御');
+    expect(cashBadge.className).toContain('border-warning/60');
+    expect(cashBadge.className).toContain('font-bold');
+    const card = cashBadge.closest('section');
+    expect(card?.className).toContain('border-l-warning');
+    expect(screen.queryByText(/单票 ≤/)).toBeNull();
+    expect(screen.queryByText(/总仓位 ≤/)).toBeNull();
+    expect(await screen.findByText('宏观防御 · 主板防御分支')).toBeTruthy();
+    expect(screen.getByText('宏观防御')).toBeTruthy();
+
+    // When a snapshot actually uses sentiment routing, show gate limits.
+    api.getScreeningSnapshot.mockResolvedValue({
+      data: {
+        ...snapshot,
+        routing_mode: 'sentiment',
+        is_manual_override: false,
+        active_sub_strategy: 'cash_only',
+      },
+    });
+    view.rerender(
+      <QueryClientProvider client={client}>
+        <TodayDashboardPage selectedSnapshotId={43} />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText('短线情绪门控')).toBeTruthy();
     expect(screen.getByText(/单票 ≤/)).toBeTruthy();
     expect(screen.getByText(/总仓位 ≤/)).toBeTruthy();
   });
@@ -340,13 +418,13 @@ describe('TodayDashboard', () => {
     );
 
     expect(await screen.findByText('持仓卖出与调仓提醒')).toBeTruthy();
-    expect(screen.getByText('建议卖出 1')).toBeTruthy();
+    expect(screen.getByText('清仓卖出 1')).toBeTruthy();
     expect(screen.getByText('机场样本')).toBeTruthy();
     expect(screen.getByText('跌停')).toBeTruthy();
     expect(screen.getByText('70%')).toBeTruthy();
     expect(screen.getByText('5 只')).toBeTruthy();
     expect(screen.getByText('26.4%')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '去台账平仓' }));
+    fireEvent.click(screen.getByRole('button', { name: '台账' }));
     expect(onOpenJournal).toHaveBeenCalledOnce();
   });
 
@@ -463,5 +541,202 @@ describe('TodayDashboard', () => {
     expect(screen.queryByText('全市场红盘率')).toBeNull();
     fireEvent.click(sentimentToggle);
     expect(screen.getByText('全市场红盘率')).toBeTruthy();
+  });
+
+  it('renders candidate action, weight, shares, applies account capital, and supports quick buy/close dialogs', async () => {
+    window.localStorage.clear();
+    const origShowModal = HTMLDialogElement.prototype.showModal;
+    const origClose = HTMLDialogElement.prototype.close;
+    HTMLDialogElement.prototype.showModal = function showModal() { this.setAttribute('open', ''); };
+    HTMLDialogElement.prototype.close = function close() { this.removeAttribute('open'); };
+    try {
+    const api = defaultApi() as ReturnType<typeof defaultApi> & {
+      partialCloseJournalTrade: ReturnType<typeof vi.fn>;
+      batchCreateJournalTrades: ReturnType<typeof vi.fn>;
+    };
+    api.partialCloseJournalTrade = vi.fn(async () => ({
+      data: {
+        closed_trade: { id: 99, ts_code: '600001.SH', entry_date: '2025-06-20', entry_price: 18, entry_shares: 400, exit_date: '2025-06-30', exit_price: 18.5, exit_shares: 400, model_rank_at_entry: 1, regime_at_entry: 'BULL_SMALL', realized_return_pct: 0.027, benchmark_topk_return_pct: null, snapshot_id: 42, note: null, created_at: null, updated_at: null, is_adj_corrected: false, realized_return_source: 'ADJUSTED', benchmark_source: 'AUTO' },
+        remaining_trade: null,
+      },
+    }));
+    api.batchCreateJournalTrades = vi.fn(async () => ({
+      data: {
+        trades: [{ id: 100, ts_code: '600002.SH', entry_date: '2025-06-30', entry_price: 20, entry_shares: 1000, exit_date: null, exit_price: null, exit_shares: null, model_rank_at_entry: 2, regime_at_entry: 'BULL_SMALL', realized_return_pct: null, benchmark_topk_return_pct: null, snapshot_id: 42, note: null, created_at: null, updated_at: null, is_adj_corrected: false, realized_return_source: 'PENDING', benchmark_source: 'AUTO' }],
+        created_count: 1,
+      },
+    }));
+
+    const enrichedSnapshot: Snapshot = {
+      ...snapshot,
+      target_positions: 5,
+      target_exposure: 0.8,
+      max_position_weight: 0.2,
+      execution_summary: {
+        account_capital: 100000,
+        open_holdings_count: 1,
+        sell_holdings_count: 0,
+        trim_holdings_count: 1,
+        retained_holdings_count: 1,
+        available_buy_slots: 4,
+        planned_buy_count: 1,
+        current_exposure: 0.72,
+        post_sell_exposure: 0.56,
+        target_exposure: 0.8,
+        per_buy_target_weight: 0.2,
+      },
+      candidates: [
+        {
+          ...candidate,
+          ts_code: '600002.SH',
+          name: '建议买入股',
+          close: 20,
+          suggested_action: 'BUY',
+          suggested_weight: 0.2,
+          suggested_shares: 1000,
+          suggested_amount: 20000,
+          action_reason: '建议买入',
+          risk_tags: ['CLOSE_LIMIT_UP'],
+        },
+      ],
+      holding_advisories: [
+        {
+          trade_id: 55,
+          ts_code: '600001.SH',
+          name: '减仓样本',
+          industry_l1: '银行',
+          entry_date: '2025-06-20',
+          entry_price: 18,
+          entry_shares: 1000,
+          holding_trading_days: 5,
+          rebalance_period_days: 20,
+          is_rebalance_due: false,
+          current_close: 18.5,
+          unrealized_return_pct: 0.0278,
+          current_rank: 3,
+          current_score: 90,
+          sell_rank_buffer: 25,
+          current_market_value: 18500,
+          current_weight: 0.185,
+          target_weight: 0.111,
+          sell_ratio: 0.4,
+          suggested_sell_shares: 400,
+          remaining_shares: 600,
+          action: 'TRIM',
+          reason_code: 'VOL_PROP_TRIM',
+          reason_text: '超出波动率控仓死区，建议卖出 400 股',
+          risk_warnings: [],
+          strategy_linked: true,
+        },
+      ],
+    };
+    api.getScreeningSnapshot.mockResolvedValue({ data: enrichedSnapshot });
+
+    Object.defineProperty(window, 'tideseeker', {
+      configurable: true,
+      value: { api, engine: { getLifecycleState: vi.fn(), restart: vi.fn(), onLifecycleChange: vi.fn(() => () => {}) } },
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0, staleTime: 0 } } });
+    render(
+      <QueryClientProvider client={client}>
+        <TodayDashboardPage selectedSnapshotId={42} />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('建议买入')).toBeTruthy();
+    expect(screen.getByText('收盘涨停')).toBeTruthy();
+    expect(screen.getByText('20.0%')).toBeTruthy();
+    expect(screen.getByText(/约 1,000 股/)).toBeTruthy();
+    expect(screen.getByText('部分减仓')).toBeTruthy();
+    expect(screen.getByText(/卖 400 股/)).toBeTruthy();
+
+    // Apply account capital -> re-queries snapshot with account_capital.
+    const capInput = screen.getByLabelText('参考总资金');
+    fireEvent.change(capInput, { target: { value: '100000' } });
+    fireEvent.click(screen.getByRole('button', { name: '应用' }));
+    await waitFor(() => expect(api.getScreeningSnapshot).toHaveBeenCalledWith(42, { account_capital: 100000 }));
+
+    // Quick trim close dialog -> calls partialCloseJournalTrade with prefilled 400 shares.
+    fireEvent.click(screen.getByRole('button', { name: '登记减仓' }));
+    expect(await screen.findByText('登记部分减仓')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '确认登记' }));
+    await waitFor(() => expect(api.partialCloseJournalTrade).toHaveBeenCalledWith(55, expect.objectContaining({
+      exit_date: '2025-06-30',
+      exit_price: 18.5,
+      exit_shares: 400,
+    })));
+
+    // Quick buy dialog -> calls atomic batchCreateJournalTrades with mark_candidates_bought.
+    fireEvent.click(screen.getByTitle('登记买入'));
+    expect(await screen.findByText('登记买入并加入持仓跟踪')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '确认登记买入' }));
+    await waitFor(() => expect(api.batchCreateJournalTrades).toHaveBeenCalledWith({
+      items: [
+        expect.objectContaining({
+          ts_code: '600002.SH',
+          entry_date: '2025-06-30',
+          entry_price: 20,
+          entry_shares: 1000,
+          snapshot_id: 42,
+        }),
+      ],
+      mark_candidates_bought: true,
+    }));
+    } finally {
+      HTMLDialogElement.prototype.showModal = origShowModal;
+      HTMLDialogElement.prototype.close = origClose;
+      window.localStorage.clear();
+    }
+  });
+
+  it('supports batch buying multiple BUY candidates via batchCreateJournalTrades', async () => {
+    window.localStorage.clear();
+    const origShowModal = HTMLDialogElement.prototype.showModal;
+    const origClose = HTMLDialogElement.prototype.close;
+    HTMLDialogElement.prototype.showModal = function showModal() { this.setAttribute('open', ''); };
+    HTMLDialogElement.prototype.close = function close() { this.removeAttribute('open'); };
+    try {
+      const api = defaultApi() as ReturnType<typeof defaultApi> & {
+        batchCreateJournalTrades: ReturnType<typeof vi.fn>;
+      };
+      api.batchCreateJournalTrades = vi.fn(async () => ({
+        data: { trades: [], created_count: 2 },
+      }));
+      api.getScreeningSnapshot.mockResolvedValue({
+        data: {
+          ...snapshot,
+          candidates: [
+            { ...candidate, ts_code: '600001.SH', rank_no: 1, name: '买入一', close: 10, suggested_action: 'BUY', suggested_weight: 0.2, suggested_shares: 1000, suggested_amount: 10000 },
+            { ...candidate, ts_code: '600002.SH', rank_no: 2, name: '买入二', close: 20, suggested_action: 'BUY', suggested_weight: 0.2, suggested_shares: 500, suggested_amount: 10000 },
+          ],
+        },
+      });
+      Object.defineProperty(window, 'tideseeker', {
+        configurable: true,
+        value: { api, engine: { getLifecycleState: vi.fn(), restart: vi.fn(), onLifecycleChange: vi.fn(() => () => {}) } },
+      });
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0, staleTime: 0 } } });
+      render(
+        <QueryClientProvider client={client}>
+          <TodayDashboardPage selectedSnapshotId={42} />
+        </QueryClientProvider>,
+      );
+
+      const batchBtn = await screen.findByRole('button', { name: '批量登记买入 (2)' });
+      fireEvent.click(batchBtn);
+      expect(await screen.findByRole('heading', { name: '批量登记买入' })).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: '确认批量登记' }));
+      await waitFor(() => expect(api.batchCreateJournalTrades).toHaveBeenCalledWith({
+        items: [
+          { ts_code: '600001.SH', entry_date: '2025-06-30', entry_price: 10, entry_shares: 1000, snapshot_id: 42, note: null },
+          { ts_code: '600002.SH', entry_date: '2025-06-30', entry_price: 20, entry_shares: 500, snapshot_id: 42, note: null },
+        ],
+        mark_candidates_bought: true,
+      }));
+    } finally {
+      HTMLDialogElement.prototype.showModal = origShowModal;
+      HTMLDialogElement.prototype.close = origClose;
+      window.localStorage.clear();
+    }
   });
 });

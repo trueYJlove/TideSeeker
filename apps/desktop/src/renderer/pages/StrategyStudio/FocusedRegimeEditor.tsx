@@ -235,7 +235,7 @@ export function FocusedRegimeEditor({
                 <div className="mt-2">
                   <select
                     aria-label={'五态路由 ' + regime.key}
-                    className="field-input !min-h-8 !rounded-md !px-2 font-mono text-xs"
+                    className="field-input !min-h-8 !pl-2.5 font-mono text-xs"
                     value={subKey}
                     onChange={(event) => {
                       updateRoute(regime.key, event.target.value);

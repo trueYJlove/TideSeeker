@@ -126,8 +126,11 @@ def test_dashboard_s1_endpoints_and_strict_errors(
         "listDataSyncRuns",
         "getDataSyncRun",
         "listJournalTrades",
+        "getJournalPerformance",
         "createJournalTrade",
+        "batchCreateJournalTrades",
         "updateJournalTrade",
+        "partialCloseJournalTrade",
         "deleteJournalTrade",
         "updateScreeningCandidate",
         "listStockDirectory",
@@ -189,6 +192,7 @@ def test_dashboard_s1_endpoints_and_strict_errors(
         assert client.get("/api/v1/regime/latest", headers=headers).json() == {
             "regime": None,
             "short_term_sentiment": None,
+            "macro_regime": None,
         }
 
         sync = client.post(
@@ -470,6 +474,7 @@ def test_short_term_strategy_api_and_sentiment_envelope(workspace: Path) -> None
         assert regime_res.status_code == 200
         body = regime_res.json()
         assert body["regime"] is not None
+        assert "macro_regime" in body
         sentiment = body["short_term_sentiment"]
         assert sentiment is not None
         assert "short_term_state" in sentiment
@@ -527,7 +532,10 @@ def test_short_term_strategy_api_and_sentiment_envelope(workspace: Path) -> None
             },
         )
         assert auto_res.status_code == 200
-        assert auto_res.json()["status"] in ("ok", "cash_only")
+        auto_body = auto_res.json()
+        assert auto_body["status"] in ("ok", "cash_only")
+        assert auto_body["routing_mode"] == "macro"
+        assert auto_body["macro_regime"] in ("MACRO_BULL", "MACRO_DEFENSIVE")
 
         override_res = client.post(
             "/api/v1/screening/run",
@@ -536,8 +544,30 @@ def test_short_term_strategy_api_and_sentiment_envelope(workspace: Path) -> None
                 "strategy_id": "a_share_st_focus_v2",
                 "trade_date": days[-1].isoformat(),
                 "manual_override": "BULL_SMALL",
+                "account_capital": 100_000.0,
             },
         )
         assert override_res.status_code == 200
-        assert override_res.json()["status"] == "ok"
-        assert len(override_res.json()["candidates"]) <= 3
+        override_body = override_res.json()
+        assert override_body["status"] == "ok"
+        assert len(override_body["candidates"]) <= 3
+        assert override_body["execution_summary"]["account_capital"] == 100_000.0
+
+        snap_id = override_body["snapshot_id"]
+        snap_detail = client.get(
+            f"/api/v1/screening/snapshots/{snap_id}?account_capital=100000",
+            headers=headers,
+        )
+        assert snap_detail.status_code == 200
+        detail_body = snap_detail.json()
+        assert detail_body["execution_summary"]["account_capital"] == 100_000.0
+        assert detail_body["routing_mode"] == "macro"
+        assert detail_body["macro_regime"] in ("MACRO_BULL", "MACRO_DEFENSIVE")
+        for row in detail_body["candidates"]:
+            assert row["suggested_action"] in {
+                "BUY",
+                "BACKUP",
+                "HELD",
+                "SKIP_INDUSTRY",
+                "SKIP_FULL",
+            }

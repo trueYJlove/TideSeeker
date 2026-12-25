@@ -42,20 +42,20 @@ function assertConcreteResponses(document) {
     'setStrategyArchive', 'setBacktestArchive', 'deleteStrategy', 'deleteBacktest', 'deleteDataSyncRun',
     'getScreeningSnapshot', 'listStrategies', 'startBacktest', 'listBacktests',
     'getBacktestDetail', 'getBacktestNav', 'getBacktestQuantiles', 'listBacktestTrades',
-    'listDataSyncRuns', 'getDataSyncRun', 'listJournalTrades', 'createJournalTrade',
-    'updateJournalTrade', 'deleteJournalTrade', 'updateScreeningCandidate',
+    'listDataSyncRuns', 'getDataSyncRun', 'listJournalTrades', 'getJournalPerformance', 'createJournalTrade',
+    'batchCreateJournalTrades', 'updateJournalTrade', 'partialCloseJournalTrade', 'deleteJournalTrade', 'updateScreeningCandidate',
     'listStockDirectory', 'getStockDailyRecords', 'getStockBars', 'getStockAttribution', 'getStrategyDetail', 'validateStrategy',
     'createStrategy', 'updateStrategy',
   ];
   const closedOperations = new Set([
     'listMarketVersions', 'cleanupMarketVersions', 'exportWorkspaceBackup', 'previewWorkspaceBackup', 'restoreWorkspaceBackup',
     'setStrategyArchive', 'setBacktestArchive', 'deleteStrategy', 'deleteBacktest', 'deleteDataSyncRun',
-    'listDataSyncRuns', 'getDataSyncRun', 'listJournalTrades', 'createJournalTrade',
-    'updateJournalTrade', 'deleteJournalTrade', 'updateScreeningCandidate',
+    'listDataSyncRuns', 'getDataSyncRun', 'listJournalTrades', 'getJournalPerformance', 'createJournalTrade',
+    'batchCreateJournalTrades', 'updateJournalTrade', 'partialCloseJournalTrade', 'deleteJournalTrade', 'updateScreeningCandidate',
     'listStockDirectory', 'getStockDailyRecords', 'getStockBars', 'getStockAttribution', 'getStrategyDetail', 'validateStrategy',
     'createStrategy', 'updateStrategy',
   ]);
-  const createdOperations = new Set(['createJournalTrade', 'createStrategy']);
+  const createdOperations = new Set(['createJournalTrade', 'batchCreateJournalTrades', 'createStrategy']);
   const found = new Set();
   for (const pathItem of Object.values(document.paths ?? {})) {
     for (const operation of Object.values(pathItem ?? {})) {
