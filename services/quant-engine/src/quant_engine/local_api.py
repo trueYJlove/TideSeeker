@@ -22,6 +22,7 @@ from quant_engine.api.errors import (
     install_error_handlers,
 )
 from quant_engine.api.routes import (
+    accounts,
     backtest,
     data,
     jobs,
@@ -47,6 +48,7 @@ _ROUTERS = (
     regime.router,
     strategies.router,
     screening.router,
+    accounts.router,
     journal.router,
     stocks.router,
     backtest.router,

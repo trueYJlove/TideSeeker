@@ -14,7 +14,7 @@ import { useECharts } from '../../lib/useECharts';
 import { escapeHtml, getChartPalette } from '../../lib/chart-theme';
 import { useTheme } from '../../lib/theme';
 import { useJobStore } from '../../lib/job-store';
-import { DEFAULT_SNAPSHOT_VIEW, type SnapshotHistoryView, type JournalDraft, type StockContext } from '../../lib/navigation';
+import { DEFAULT_SNAPSHOT_VIEW, type AccountFocusIntent, type SnapshotHistoryView, type JournalDraft, type StockContext } from '../../lib/navigation';
 import { HistoryPager } from '../../components/HistoryPager';
 
 const SNAPSHOT_LIMIT = 50;
@@ -36,36 +36,28 @@ type Candidate = components['schemas']['ScreeningSnapshotCandidate'];
 type ScreeningRun = components['schemas']['ScreeningRunResponse'];
 type HoldingAdvisory = components['schemas']['HoldingAdvisory'];
 type ExecutionSummary = components['schemas']['ExecutionPlanSummary'];
+type TradingAccount = components['schemas']['TradingAccountSummary'];
 type CandidateAction = NonNullable<components['schemas']['ScreeningCandidatePatchRequest']['user_action']>;
 type ManualRegime = NonNullable<components['schemas']['ScreeningRunRequest']['manual_override']>;
 type ScreeningStatus = 'idle' | 'ok' | 'no_regime' | 'cash_only';
 
-const CAPITAL_STORAGE_PREFIX = 'tideseeker.strategyCapital.';
-
-function readStrategyCapital(strategyId: string): number | null {
-  if (typeof window === 'undefined' || !strategyId) return null;
-  try {
-    const raw = window.localStorage.getItem(`${CAPITAL_STORAGE_PREFIX}${strategyId}`);
-    if (!raw) return null;
-    const parsed = Number(raw);
-    return Number.isFinite(parsed) && parsed > 0 && parsed <= 1e12 ? parsed : null;
-  } catch {
-    return null;
-  }
+function formatMoney(value: number | null | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
+  const sign = value < 0 ? '-' : '';
+  return `${sign}¥${Math.round(Math.abs(value)).toLocaleString()}`;
 }
 
-function writeStrategyCapital(strategyId: string, capital: number | null): void {
-  if (typeof window === 'undefined' || !strategyId) return;
-  try {
-    const key = `${CAPITAL_STORAGE_PREFIX}${strategyId}`;
-    if (capital === null) {
-      window.localStorage.removeItem(key);
-    } else {
-      window.localStorage.setItem(key, String(capital));
-    }
-  } catch {
-    // Ignore storage failures.
+function pickAccountForStrategy(accounts: TradingAccount[], strategyId: string): number | null {
+  if (accounts.length === 0) return null;
+  const bound = accounts.filter((a) => a.strategy_id === strategyId);
+  if (bound.length > 0) {
+    return (bound.find((a) => a.is_default) ?? bound[0]!).id;
   }
+  const unbound = accounts.filter((a) => !a.strategy_id);
+  if (unbound.length > 0) {
+    return (unbound.find((a) => a.is_default) ?? unbound[0]!).id;
+  }
+  return null;
 }
 
 interface StrategyGuidance {
@@ -114,35 +106,22 @@ function hasGuidance(guidance: StrategyGuidance | null): guidance is StrategyGui
 function StrategyGuidanceStrip({
   guidance,
   summary,
-  accountCapital,
+  accounts,
+  selectedAccountId,
+  strategyId,
   routingLabel,
-  onApplyCapital,
+  onSelectAccount,
+  onOpenAccounts,
 }: {
   guidance: StrategyGuidance;
   summary: ExecutionSummary | null;
-  accountCapital: number | null;
+  accounts: TradingAccount[];
+  selectedAccountId: number | null;
+  strategyId: string;
   routingLabel?: string | null;
-  onApplyCapital: (capital: number | null) => void;
+  onSelectAccount: (accountId: number | null) => void;
+  onOpenAccounts?: (intent?: AccountFocusIntent) => void;
 }) {
-  const [capitalDraft, setCapitalDraft] = useState(accountCapital !== null ? String(accountCapital) : '');
-  useEffect(() => {
-    setCapitalDraft(accountCapital !== null ? String(accountCapital) : '');
-  }, [accountCapital]);
-
-  const commitCapital = () => {
-    const trimmed = capitalDraft.trim();
-    if (!trimmed) {
-      if (accountCapital !== null) onApplyCapital(null);
-      return;
-    }
-    const parsed = Number(trimmed);
-    if (Number.isFinite(parsed) && parsed > 0 && parsed <= 1e12) {
-      if (parsed !== accountCapital) onApplyCapital(parsed);
-    } else {
-      setCapitalDraft(accountCapital !== null ? String(accountCapital) : '');
-    }
-  };
-
   const exposurePct = guidance.target_exposure !== null ? `${Math.round(guidance.target_exposure * 100)}%` : '—';
   const maxPos = guidance.target_positions !== null ? `${guidance.target_positions} 只` : '—';
   const singleCap = guidance.max_position_weight !== null ? `${Math.round(guidance.max_position_weight * 100)}%` : '—';
@@ -152,95 +131,165 @@ function StrategyGuidanceStrip({
       ? `${guidance.rebalance_period_days} 日 / #${guidance.sell_rank_buffer}`
       : `${guidance.rebalance_period_days} 日`
     : '—';
+  const activeAccount = selectedAccountId !== null ? accounts.find((a) => a.id === selectedAccountId) ?? null : null;
+  const effectiveNetAsset = summary?.account_capital ?? activeAccount?.current_equity ?? null;
+  const currentMv = summary?.current_market_value ?? null;
+  const currentCash = summary?.current_cash ?? null;
+  const sellProceeds = summary?.estimated_sell_proceeds ?? null;
+  const buyBudget = summary?.available_buy_budget ?? null;
 
   return (
-    <div
-      className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-line bg-surface/40 px-5 py-2.5 text-xs tabular-nums text-secondary"
-      aria-label="策略仓位指引"
-    >
-      <div className="meta-row">
-        <span className="font-semibold text-ink">次日执行指引</span>
-        {routingLabel && (
-          <>
-            <span className="h-3.5 w-px bg-line" aria-hidden="true" />
-            <span className="inline-flex items-center rounded border border-tide/30 bg-tide-soft px-1.5 py-0.5 text-xs font-medium text-tide-ink">
-              {routingLabel}
-            </span>
-          </>
-        )}
-        <span className="h-3.5 w-px bg-line" aria-hidden="true" />
-        <span>建议总仓位 <strong className="ml-0.5 font-semibold text-ink">{exposurePct}</strong></span>
-        <span className="h-3.5 w-px bg-line" aria-hidden="true" />
-        <span>目标持股 <strong className="ml-0.5 font-semibold text-ink">{maxPos}</strong></span>
-        <span className="h-3.5 w-px bg-line" aria-hidden="true" />
-        <span>单票上限 <strong className="ml-0.5 font-semibold text-ink">{singleCap}</strong></span>
-        <span className="h-3.5 w-px bg-line" aria-hidden="true" />
-        <span>20日波动率 <strong className="ml-0.5 font-semibold text-ink">{volText}</strong></span>
-        <span className="h-3.5 w-px bg-line" aria-hidden="true" />
-        <span>调仓 / 缓冲 <strong className="ml-0.5 font-semibold text-ink">{cycleText}</strong></span>
-        {summary && (
-          <>
-            <span className="h-3.5 w-px bg-line" aria-hidden="true" />
-            <span>
-              持仓 <strong className="font-semibold text-ink">{summary.open_holdings_count ?? 0}</strong>
-              {' / '}拟卖 <strong className="font-semibold text-status-danger">{summary.sell_holdings_count ?? 0}</strong>
-              {' / '}可新买 <strong className="font-semibold text-rise">{summary.available_buy_slots ?? 0}</strong> 只
-            </span>
-            {typeof summary.current_exposure === 'number' && Number.isFinite(summary.current_exposure) && (
-              <>
-                <span className="h-3.5 w-px bg-line" aria-hidden="true" />
-                <span>
-                  实际仓位 <strong className="font-semibold text-ink">{(summary.current_exposure * 100).toFixed(1)}%</strong>
-                  {typeof summary.post_sell_exposure === 'number' && Number.isFinite(summary.post_sell_exposure) && summary.post_sell_exposure !== summary.current_exposure
-                    ? ` → ${(summary.post_sell_exposure * 100).toFixed(1)}%`
-                    : ''}
-                </span>
-              </>
-            )}
-          </>
-        )}
+    <div className="border-t border-line bg-surface/40 text-xs tabular-nums text-secondary" aria-label="策略仓位指引">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 py-2.5">
+        <div className="meta-row">
+          <span className="font-semibold text-ink">次日执行指引</span>
+          {routingLabel && (
+            <>
+              <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+              <span className="inline-flex items-center rounded border border-tide/30 bg-tide-soft px-1.5 py-0.5 text-xs font-medium text-tide-ink">
+                {routingLabel}
+              </span>
+            </>
+          )}
+          <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+          <span>建议总仓位 <strong className="ml-0.5 font-semibold text-ink">{exposurePct}</strong></span>
+          <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+          <span>目标持股 <strong className="ml-0.5 font-semibold text-ink">{maxPos}</strong></span>
+          <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+          <span>单票上限 <strong className="ml-0.5 font-semibold text-ink">{singleCap}</strong></span>
+          <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+          <span>20日波动率 <strong className="ml-0.5 font-semibold text-ink">{volText}</strong></span>
+          <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+          <span>调仓 / 缓冲 <strong className="ml-0.5 font-semibold text-ink">{cycleText}</strong></span>
+          {summary && (
+            <>
+              <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+              <span>
+                持仓 <strong className="font-semibold text-ink">{summary.open_holdings_count ?? 0}</strong>
+                {' / '}拟卖 <strong className="font-semibold text-status-danger">{summary.sell_holdings_count ?? 0}</strong>
+                {' / '}可新买 <strong className="font-semibold text-rise">{summary.available_buy_slots ?? 0}</strong> 只
+              </span>
+              {typeof summary.current_exposure === 'number' && Number.isFinite(summary.current_exposure) && (
+                <>
+                  <span className="h-3.5 w-px bg-line" aria-hidden="true" />
+                  <span>
+                    实际仓位 <strong className="font-semibold text-ink">{(summary.current_exposure * 100).toFixed(1)}%</strong>
+                    {typeof summary.post_sell_exposure === 'number' && Number.isFinite(summary.post_sell_exposure) && summary.post_sell_exposure !== summary.current_exposure
+                      ? ` → ${(summary.post_sell_exposure * 100).toFixed(1)}%`
+                      : ''}
+                  </span>
+                </>
+              )}
+            </>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {accounts.length > 0 ? (
+            <>
+              <label className="flex items-center gap-1.5 text-xs text-muted">
+                <span>执行账户</span>
+                <select
+                  aria-label="执行账户"
+                  className="field-input field-input-compact !min-h-0 !h-7 max-w-[200px]"
+                  value={selectedAccountId === null ? '' : String(selectedAccountId)}
+                  onChange={(event) => onSelectAccount(event.target.value ? Number(event.target.value) : null)}
+                >
+                  <option value="">暂不关联账户</option>
+                  {accounts.map((acc) => (
+                    <option key={acc.id} value={String(acc.id)}>
+                      {acc.name}{acc.strategy_id === strategyId ? ' · 已绑定' : acc.strategy_id ? ` · ${acc.strategy_id}` : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {activeAccount ? (
+                <>
+                  <span className="text-xs text-secondary">
+                    实际净资产 <strong className="font-semibold text-ink">{formatMoney(effectiveNetAsset)}</strong>
+                  </span>
+                  {onOpenAccounts && (
+                    <button
+                      type="button"
+                      className="button-secondary button-sm !h-7 !px-2"
+                      onClick={() => onOpenAccounts({ accountId: activeAccount.id, action: 'calibrate' })}
+                    >
+                      账户与校准
+                    </button>
+                  )}
+                </>
+              ) : (
+                onOpenAccounts && (
+                  <button
+                    type="button"
+                    className="button-secondary button-sm !h-7 !px-2"
+                    onClick={() => onOpenAccounts({ action: 'create', strategyId })}
+                  >
+                    前往账户区绑定
+                  </button>
+                )
+              )}
+            </>
+          ) : (
+            onOpenAccounts && (
+              <button
+                type="button"
+                className="button-secondary button-sm !h-7 !px-2.5 text-tide-ink"
+                onClick={() => onOpenAccounts({ action: 'create', strategyId })}
+              >
+                前往账户区创建账户
+              </button>
+            )
+          )}
+        </div>
       </div>
-      <div className="flex items-center gap-1.5">
-        <label className="flex items-center gap-1.5 text-xs text-muted">
-          <span>参考总资金（元）</span>
-          <input
-            type="number"
-            min="1000"
-            step="1000"
-            placeholder="选填，算整手股数"
-            aria-label="参考总资金"
-            value={capitalDraft}
-            onChange={(event) => setCapitalDraft(event.target.value)}
-            onBlur={commitCapital}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                event.preventDefault();
-                commitCapital();
-              }
-            }}
-            className="field-input field-input-compact !min-h-0 !h-7 !w-32 tabular-nums"
-          />
-        </label>
-        <button
-          type="button"
-          className="button-secondary button-sm !h-7 !px-2"
-          onClick={commitCapital}
-        >
-          应用
-        </button>
-        {accountCapital !== null && (
-          <button
-            type="button"
-            className="button-secondary button-sm !h-7 !px-2 text-muted"
-            onClick={() => {
-              setCapitalDraft('');
-              onApplyCapital(null);
-            }}
-          >
-            清空
-          </button>
-        )}
-      </div>
+
+      {activeAccount && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-line/60 bg-surface/60 px-5 py-2 text-xs text-secondary">
+          <span>持仓市值 <strong className="font-semibold text-ink">{formatMoney(currentMv)}</strong></span>
+          <span className="h-3 w-px bg-line" aria-hidden="true" />
+          <span>可用现金 <strong className={`font-semibold ${currentCash !== null && currentCash < 0 ? 'text-status-danger' : 'text-ink'}`}>{formatMoney(currentCash)}</strong></span>
+          {sellProceeds !== null && sellProceeds > 0 && (
+            <>
+              <span className="h-3 w-px bg-line" aria-hidden="true" />
+              <span>拟卖回笼 <strong className="font-semibold text-status-ok">{formatMoney(sellProceeds)}</strong></span>
+            </>
+          )}
+          <span className="h-3 w-px bg-line" aria-hidden="true" />
+          <span>剩余可买预算 <strong className="font-semibold text-rise">{formatMoney(buyBudget)}</strong></span>
+          {summary?.last_calibration_date && (
+            <>
+              <span className="h-3 w-px bg-line" aria-hidden="true" />
+              <span className="text-muted">最近校准 {summary.last_calibration_date}</span>
+            </>
+          )}
+        </div>
+      )}
+
+      {!activeAccount && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line/60 bg-tide-soft/35 px-5 py-2 text-xs text-secondary">
+          <span>
+            {accounts.length === 0
+              ? '尚未配置实盘账户，当前仅展示理论仓位占比；前往「交易复盘与数据中心 → 实盘账户」创建账户后可按实际净资产精确计算可买只数与整手股数。'
+              : '当前策略未绑定执行账户，请选择上方账户或前往账户区为该策略新建专属账户。'}
+          </span>
+        </div>
+      )}
+
+      {summary?.capital_warning && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-warning/30 bg-warning-soft px-5 py-2 text-xs font-medium text-warning-ink" role="alert">
+          <span>{summary.capital_warning}</span>
+          {onOpenAccounts && activeAccount && (
+            <button
+              type="button"
+              className="button-secondary button-sm !h-7 !px-2"
+              onClick={() => onOpenAccounts({ accountId: activeAccount.id, action: 'calibrate' })}
+            >
+              前往校准净资产
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -343,7 +392,7 @@ function HoldingAdvisoryPanel({
                           <div className="font-semibold text-warning-ink">
                             满仓约减 {sellRatio !== null ? Math.round(sellRatio * 100) : 0}%
                           </div>
-                          <div className="mt-0.5 text-xs text-muted">填总资金算股数</div>
+                          <div className="mt-0.5 text-xs text-muted">未关联账户</div>
                         </>
                       )
                     ) : (
@@ -991,6 +1040,7 @@ function CandidateRow({
   markOpen,
   openUpward,
   ready = true,
+  activeAccountId = null,
   onToggleMark,
   onCloseMark,
   onSelect,
@@ -1006,6 +1056,7 @@ function CandidateRow({
   markOpen: boolean;
   openUpward: boolean;
   ready?: boolean;
+  activeAccountId?: number | null;
   onToggleMark: () => void;
   onCloseMark: () => void;
   onSelect: (row: HTMLTableRowElement) => void;
@@ -1194,7 +1245,7 @@ function CandidateRow({
             className="icon-button !min-h-7 !min-w-7 text-secondary opacity-90 transition-opacity hover:bg-surface-raised hover:text-ink hover:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
             type="button"
             title="记一笔交易"
-            onClick={(event) => { stopRowClick(event); onCreateJournalDraft?.({ tsCode: candidate.ts_code, snapshotId: snapshot.id, signalDate: snapshot.trade_date }); }}
+            onClick={(event) => { stopRowClick(event); onCreateJournalDraft?.({ tsCode: candidate.ts_code, snapshotId: snapshot.id, signalDate: snapshot.trade_date, ...(activeAccountId !== null ? { accountId: activeAccountId } : {}) }); }}
           >
             <Plus size={14} aria-hidden="true" />
             <span className="sr-only">记一笔交易</span>
@@ -1292,6 +1343,7 @@ export function TodayDashboardPage({
   onOpenStock,
   onCreateJournalDraft,
   onOpenJournal,
+  onOpenAccounts,
 }: {
   historyView?: SnapshotHistoryView;
   onHistoryViewChange?: (view: SnapshotHistoryView) => void;
@@ -1300,6 +1352,7 @@ export function TodayDashboardPage({
   onOpenStock?: (context: StockContext) => void;
   onCreateJournalDraft?: (draft: JournalDraft) => void;
   onOpenJournal?: () => void;
+  onOpenAccounts?: (intent?: AccountFocusIntent) => void;
 } = {}) {
   const { engine } = useJobStore();
   const ready = engine.status === 'READY';
@@ -1326,7 +1379,8 @@ export function TodayDashboardPage({
   const [submitting, setSubmitting] = useState(false);
   const [selectedCandidateCode, setSelectedCandidateCode] = useState<string | null>(null);
   const [openMarkCode, setOpenMarkCode] = useState<string | null>(null);
-  const [accountCapital, setAccountCapital] = useState<number | null>(() => readStrategyCapital(strategyId));
+  const [selectedAccountId, setSelectedAccountId] = useState<number | null>(null);
+  const manualAccountChoiceRef = useRef<Record<string, number | null>>({});
   const [quickCloseTarget, setQuickCloseTarget] = useState<HoldingAdvisory | null>(null);
   const [quickBuyTarget, setQuickBuyTarget] = useState<Candidate | null>(null);
   const [quickFormDate, setQuickFormDate] = useState('');
@@ -1343,15 +1397,35 @@ export function TodayDashboardPage({
   const candidateTriggerRef = useRef<HTMLTableRowElement | null>(null);
   const didPrefillDate = useRef(false);
 
-  useEffect(() => {
-    setAccountCapital(readStrategyCapital(strategyId));
-  }, [strategyId]);
+  const accountsQuery = useQuery({
+    queryKey: ['trading-accounts'],
+    queryFn: () => requireApiData(window.tideseeker.api.listTradingAccounts()),
+    enabled: ready && typeof window.tideseeker?.api?.listTradingAccounts === 'function',
+    retry: false,
+  });
+  const accounts = useMemo(() => accountsQuery.data?.items ?? [], [accountsQuery.data?.items]);
 
-  const refreshCashOnlySnapshot = useCallback(async (snapshotId: number, capital: number | null) => {
+  useEffect(() => {
+    if (!accounts.length) {
+      if (selectedAccountId !== null) setSelectedAccountId(null);
+      return;
+    }
+    if (Object.prototype.hasOwnProperty.call(manualAccountChoiceRef.current, strategyId)) {
+      const chosen = manualAccountChoiceRef.current[strategyId] ?? null;
+      if (chosen === null || accounts.some((a) => a.id === chosen)) {
+        if (selectedAccountId !== chosen) setSelectedAccountId(chosen);
+        return;
+      }
+    }
+    const autoId = pickAccountForStrategy(accounts, strategyId);
+    if (selectedAccountId !== autoId) setSelectedAccountId(autoId);
+  }, [accounts, selectedAccountId, strategyId]);
+
+  const refreshCashOnlySnapshot = useCallback(async (snapshotId: number, accountId: number | null) => {
     try {
       const fresh = await requireApiData(
-        capital !== null
-          ? window.tideseeker.api.getScreeningSnapshot(snapshotId, { account_capital: capital })
+        accountId !== null
+          ? window.tideseeker.api.getScreeningSnapshot(snapshotId, { account_id: accountId })
           : window.tideseeker.api.getScreeningSnapshot(snapshotId),
       );
       if (!mounted.current) return;
@@ -1365,11 +1439,11 @@ export function TodayDashboardPage({
     }
   }, []);
 
-  const applyAccountCapital = (capital: number | null) => {
-    setAccountCapital(capital);
-    writeStrategyCapital(strategyId, capital);
+  const selectAccount = (accountId: number | null) => {
+    manualAccountChoiceRef.current[strategyId] = accountId;
+    setSelectedAccountId(accountId);
     if (ready && screeningStatus === 'cash_only' && lastRun?.snapshot_id !== null && lastRun?.snapshot_id !== undefined) {
-      void refreshCashOnlySnapshot(lastRun.snapshot_id, capital);
+      void refreshCashOnlySnapshot(lastRun.snapshot_id, accountId);
     }
   };
 
@@ -1386,10 +1460,10 @@ export function TodayDashboardPage({
   });
   const snapshots = snapshotsQuery.data?.items ?? EMPTY_SNAPSHOTS;
   const snapshotQuery = useQuery({
-    queryKey: accountCapital !== null ? ['screening-snapshot', selectedSnapshotId, accountCapital] : ['screening-snapshot', selectedSnapshotId],
+    queryKey: selectedAccountId !== null ? ['screening-snapshot', selectedSnapshotId, selectedAccountId] : ['screening-snapshot', selectedSnapshotId],
     queryFn: () => requireApiData(
-      accountCapital !== null
-        ? window.tideseeker.api.getScreeningSnapshot(selectedSnapshotId ?? 0, { account_capital: accountCapital })
+      selectedAccountId !== null
+        ? window.tideseeker.api.getScreeningSnapshot(selectedSnapshotId ?? 0, { account_id: selectedAccountId })
         : window.tideseeker.api.getScreeningSnapshot(selectedSnapshotId ?? 0),
     ),
     enabled: ready && selectedSnapshotId !== null,
@@ -1480,7 +1554,7 @@ export function TodayDashboardPage({
         strategy_id: strategyId,
         trade_date: tradeDate,
         ...(manualOverride ? { manual_override: manualOverride } : {}),
-        ...(accountCapital !== null ? { account_capital: accountCapital } : {}),
+        ...(selectedAccountId !== null ? { account_id: selectedAccountId } : {}),
       }));
       // The write still happened when a user left this page. Refresh caches
       // but never overwrite the next dashboard instance's selection.
@@ -1583,13 +1657,14 @@ export function TodayDashboardPage({
         note: quickFormNote.trim() || null,
       }));
       await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['trading-accounts'] }),
         queryClient.invalidateQueries({ queryKey: ['screening-snapshot'] }),
         queryClient.invalidateQueries({ queryKey: ['journal-trades'] }),
         queryClient.invalidateQueries({ queryKey: ['journal-performance'] }),
         queryClient.invalidateQueries({ queryKey: ['stock-attribution', quickCloseTarget.ts_code] }),
       ]);
       if (screeningStatus === 'cash_only' && lastRun?.snapshot_id !== null && lastRun?.snapshot_id !== undefined) {
-        await refreshCashOnlySnapshot(lastRun.snapshot_id, accountCapital);
+        await refreshCashOnlySnapshot(lastRun.snapshot_id, selectedAccountId);
       }
       setQuickCloseTarget(null);
     } catch (cause) {
@@ -1626,11 +1701,13 @@ export function TodayDashboardPage({
           entry_price: entryPrice,
           entry_shares: entryShares,
           snapshot_id: snapshot.id,
+          ...(selectedAccountId !== null ? { account_id: selectedAccountId } : {}),
           note: quickFormNote.trim() || null,
         }],
         mark_candidates_bought: true,
       }));
       await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['trading-accounts'] }),
         queryClient.invalidateQueries({ queryKey: ['screening-snapshot'] }),
         queryClient.invalidateQueries({ queryKey: ['journal-trades'] }),
         queryClient.invalidateQueries({ queryKey: ['journal-performance'] }),
@@ -1691,6 +1768,7 @@ export function TodayDashboardPage({
         entry_price: price,
         entry_shares: shares,
         snapshot_id: snapshot.id,
+        ...(selectedAccountId !== null ? { account_id: selectedAccountId } : {}),
         note: null,
       });
     }
@@ -1702,6 +1780,7 @@ export function TodayDashboardPage({
         mark_candidates_bought: true,
       }));
       await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['trading-accounts'] }),
         queryClient.invalidateQueries({ queryKey: ['screening-snapshot'] }),
         queryClient.invalidateQueries({ queryKey: ['journal-trades'] }),
         queryClient.invalidateQueries({ queryKey: ['journal-performance'] }),
@@ -1885,9 +1964,12 @@ export function TodayDashboardPage({
               <StrategyGuidanceStrip
                 guidance={activeGuidance}
                 summary={executionSummary}
-                accountCapital={accountCapital}
+                accounts={accounts}
+                selectedAccountId={selectedAccountId}
+                strategyId={strategyId}
                 routingLabel={activeRoutingLabel}
-                onApplyCapital={applyAccountCapital}
+                onSelectAccount={selectAccount}
+                {...(onOpenAccounts ? { onOpenAccounts } : {})}
               />
             </div>
           )}
@@ -1956,9 +2038,12 @@ export function TodayDashboardPage({
                 <StrategyGuidanceStrip
                   guidance={activeGuidance}
                   summary={executionSummary}
-                  accountCapital={accountCapital}
+                  accounts={accounts}
+                  selectedAccountId={selectedAccountId}
+                  strategyId={strategyId}
                   routingLabel={activeRoutingLabel}
-                  onApplyCapital={applyAccountCapital}
+                  onSelectAccount={selectAccount}
+                  {...(onOpenAccounts ? { onOpenAccounts } : {})}
                 />
               )}
 
@@ -1996,6 +2081,7 @@ export function TodayDashboardPage({
                             markOpen={openMarkCode === candidate.ts_code}
                             openUpward={snapshot.candidates.length >= 3 && index >= snapshot.candidates.length - 2}
                             ready={ready}
+                            activeAccountId={selectedAccountId}
                             onToggleMark={() => setOpenMarkCode((current) => (current === candidate.ts_code ? null : candidate.ts_code))}
                             onCloseMark={closeMark}
                             onQuickBuy={openQuickBuy}

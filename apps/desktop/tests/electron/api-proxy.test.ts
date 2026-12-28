@@ -155,22 +155,52 @@ describe('Local API main-process proxy', () => {
 
   it('forwards getJournalPerformance and batchCreateJournalTrades with validation', async () => {
     const { proxy, requests } = setup();
-    await proxy.getJournalPerformance({ strategy_id: 'custom_v1', initial_capital: 100000, benchmark: '000985.CSI', include_fees: false });
-    await proxy.listJournalTrades({ strategy_id: 'custom_v1', status: 'OPEN' });
-    await proxy.batchCreateJournalTrades({ items: [{ ts_code: '000001.SZ', entry_date: '2025-06-03', entry_price: 10, entry_shares: 1000 }], mark_candidates_bought: true });
+    await proxy.getJournalPerformance({ strategy_id: 'custom_v1', account_id: 3, initial_capital: 100000, benchmark: '000985.CSI', include_fees: false });
+    await proxy.listJournalTrades({ strategy_id: 'custom_v1', account_id: 3, status: 'OPEN' });
+    await proxy.batchCreateJournalTrades({ items: [{ ts_code: '000001.SZ', entry_date: '2025-06-03', entry_price: 10, entry_shares: 1000, account_id: 3 }], mark_candidates_bought: true });
 
     const badStrategy = await proxy.getJournalPerformance({ strategy_id: '../bad' });
+    const badAccount = await proxy.getJournalPerformance({ account_id: 0 });
     const badCapital = await proxy.getJournalPerformance({ initial_capital: 0 });
     const badBenchmark = await proxy.getJournalPerformance({ benchmark: 'BAD' as '000300.SH' });
     const badFees = await proxy.getJournalPerformance({ include_fees: 'yes' as unknown as boolean });
     expect('error' in badStrategy ? badStrategy.error.code : '').toBe('INVALID_ARGUMENT');
+    expect('error' in badAccount ? badAccount.error.code : '').toBe('INVALID_ARGUMENT');
     expect('error' in badCapital ? badCapital.error.code : '').toBe('INVALID_ARGUMENT');
     expect('error' in badBenchmark ? badBenchmark.error.code : '').toBe('INVALID_ARGUMENT');
     expect('error' in badFees ? badFees.error.code : '').toBe('INVALID_ARGUMENT');
     expect(requests.map(({ url, init }) => [init?.method, new URL(url).pathname + new URL(url).search])).toEqual([
-      ['GET', '/api/v1/journal/performance?strategy_id=custom_v1&initial_capital=100000&benchmark=000985.CSI&include_fees=false'],
-      ['GET', '/api/v1/journal/trades?strategy_id=custom_v1&status=OPEN'],
+      ['GET', '/api/v1/journal/performance?strategy_id=custom_v1&account_id=3&initial_capital=100000&benchmark=000985.CSI&include_fees=false'],
+      ['GET', '/api/v1/journal/trades?strategy_id=custom_v1&account_id=3&status=OPEN'],
       ['POST', '/api/v1/journal/trades/batch'],
+    ]);
+  });
+
+  it('forwards trading account endpoints and validates positive ids', async () => {
+    const { proxy, requests } = setup();
+    await proxy.listTradingAccounts();
+    await proxy.createTradingAccount({ name: '主力户', initial_capital: 100000, include_fees: true, is_default: false, claim_unassigned_trades: false });
+    await proxy.updateTradingAccount(1, { name: '主力户B' });
+    await proxy.listAccountCashFlows(1);
+    await proxy.createAccountCashFlow(1, { flow_date: '2025-06-03', flow_type: 'DEPOSIT', amount: 50000 });
+    await proxy.calibrateTradingAccount(1, { as_of_date: '2025-06-04', mode: 'equity', target_value: 152000 });
+    await proxy.deleteAccountCashFlow(1, 2);
+    await proxy.claimUnassignedTrades(1, {});
+    await proxy.deleteTradingAccount(1);
+
+    expect('error' in (await proxy.updateTradingAccount(0, { name: 'x' }))).toBe(true);
+    expect('error' in (await proxy.deleteAccountCashFlow(1, 0))).toBe(true);
+    expect('error' in (await proxy.getScreeningSnapshot(42, { account_id: 0 }))).toBe(true);
+    expect(requests.map(({ url, init }) => [init?.method, new URL(url).pathname + new URL(url).search])).toEqual([
+      ['GET', '/api/v1/accounts'],
+      ['POST', '/api/v1/accounts'],
+      ['PATCH', '/api/v1/accounts/1'],
+      ['GET', '/api/v1/accounts/1/cash-flows'],
+      ['POST', '/api/v1/accounts/1/cash-flows'],
+      ['POST', '/api/v1/accounts/1/calibrate'],
+      ['DELETE', '/api/v1/accounts/1/cash-flows/2'],
+      ['POST', '/api/v1/accounts/1/claim-trades'],
+      ['DELETE', '/api/v1/accounts/1'],
     ]);
   });
 });

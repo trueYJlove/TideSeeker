@@ -246,6 +246,10 @@ export function createApiProxy(
         return Promise.resolve(invalidArgument());
       }
       const params: Record<string, number> = {};
+      if (query?.account_id !== undefined && query.account_id !== null) {
+        if (!isPositiveInteger(query.account_id)) return Promise.resolve(invalidArgument());
+        params.account_id = query.account_id;
+      }
       if (query?.account_capital !== undefined && query.account_capital !== null) {
         if (
           typeof query.account_capital !== 'number'
@@ -317,6 +321,10 @@ export function createApiProxy(
         if (!isStrategyId(query.strategy_id)) return Promise.resolve(invalidArgument());
         params.strategy_id = query.strategy_id;
       }
+      if (query?.account_id !== undefined && query.account_id !== null) {
+        if (!isPositiveInteger(query.account_id)) return Promise.resolve(invalidArgument());
+        params.account_id = query.account_id;
+      }
       if (query?.ts_code !== undefined && query.ts_code !== null) params.ts_code = query.ts_code;
       if (query?.status !== undefined && query.status !== null) params.status = query.status;
       if (query?.regime !== undefined && query.regime !== null) params.regime = query.regime;
@@ -332,6 +340,10 @@ export function createApiProxy(
       if (query?.strategy_id !== undefined && query.strategy_id !== null && query.strategy_id !== '') {
         if (!isStrategyId(query.strategy_id)) return Promise.resolve(invalidArgument());
         params.strategy_id = query.strategy_id;
+      }
+      if (query?.account_id !== undefined && query.account_id !== null) {
+        if (!isPositiveInteger(query.account_id)) return Promise.resolve(invalidArgument());
+        params.account_id = query.account_id;
       }
       if (query?.initial_capital !== undefined && query.initial_capital !== null) {
         if (
@@ -368,6 +380,29 @@ export function createApiProxy(
       : Promise.resolve(invalidArgument()),
     deleteJournalTrade: (tradeId) => isPositiveInteger(tradeId)
       ? apiRequest(engine, fetcher, 'DELETE', `/api/v1/journal/trades/${tradeId}`)
+      : Promise.resolve(invalidArgument()),
+    listTradingAccounts: () => apiRequest(engine, fetcher, 'GET', '/api/v1/accounts', undefined, 60_000),
+    createTradingAccount: (body) => apiRequest(engine, fetcher, 'POST', '/api/v1/accounts', body, 60_000),
+    updateTradingAccount: (accountId, body) => isPositiveInteger(accountId)
+      ? apiRequest(engine, fetcher, 'PATCH', `/api/v1/accounts/${accountId}`, body, 60_000)
+      : Promise.resolve(invalidArgument()),
+    deleteTradingAccount: (accountId) => isPositiveInteger(accountId)
+      ? apiRequest(engine, fetcher, 'DELETE', `/api/v1/accounts/${accountId}`)
+      : Promise.resolve(invalidArgument()),
+    listAccountCashFlows: (accountId) => isPositiveInteger(accountId)
+      ? apiRequest(engine, fetcher, 'GET', `/api/v1/accounts/${accountId}/cash-flows`)
+      : Promise.resolve(invalidArgument()),
+    createAccountCashFlow: (accountId, body) => isPositiveInteger(accountId)
+      ? apiRequest(engine, fetcher, 'POST', `/api/v1/accounts/${accountId}/cash-flows`, body, 60_000)
+      : Promise.resolve(invalidArgument()),
+    calibrateTradingAccount: (accountId, body) => isPositiveInteger(accountId)
+      ? apiRequest(engine, fetcher, 'POST', `/api/v1/accounts/${accountId}/calibrate`, body, 60_000)
+      : Promise.resolve(invalidArgument()),
+    deleteAccountCashFlow: (accountId, flowId) => isPositiveInteger(accountId) && isPositiveInteger(flowId)
+      ? apiRequest(engine, fetcher, 'DELETE', `/api/v1/accounts/${accountId}/cash-flows/${flowId}`, undefined, 60_000)
+      : Promise.resolve(invalidArgument()),
+    claimUnassignedTrades: (accountId, body) => isPositiveInteger(accountId)
+      ? apiRequest(engine, fetcher, 'POST', `/api/v1/accounts/${accountId}/claim-trades`, body, 60_000)
       : Promise.resolve(invalidArgument()),
     updateScreeningCandidate: (snapshotId, tsCode, body) => isPositiveInteger(snapshotId) && isTsCode(tsCode)
       ? apiRequest(engine, fetcher, 'PATCH', `/api/v1/screening/snapshots/${snapshotId}/candidates/${encodeURIComponent(tsCode)}`, body)

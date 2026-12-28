@@ -50,6 +50,7 @@ function defaultApi() {
       market_date_bounds: { start: '2025-01-02', end: '2025-06-30' }, latest_regime_date: null,
       latest_regime: null, active_jobs_count: 0,
     } })),
+    listTradingAccounts: vi.fn(async () => ({ data: { items: [], unassigned_trades_count: 0, unassigned_open_trades_count: 0 } })),
     getLatestRegime: vi.fn(async () => ({ data: { regime: null } })),
     listStrategies: vi.fn(async () => ({ data: { items: [{ id: 'a_share_mf_focus_v3', version: '1', is_builtin: true, is_active: true, content_hash: 'local-hash' }], total: 1 } })),
     listScreeningSnapshots: vi.fn(async () => ({ data: { items: [], total: 0, limit: 50, offset: 0 } })),
@@ -632,6 +633,19 @@ describe('TodayDashboard', () => {
     };
     api.getScreeningSnapshot.mockResolvedValue({ data: enrichedSnapshot });
 
+    Object.assign(api, {
+      listTradingAccounts: vi.fn(async () => ({ data: {
+        items: [{
+          id: 7, name: '主力多因子户', initial_capital: 100000, strategy_id: 'a_share_mf_focus_v3',
+          include_fees: true, is_default: true, note: null, created_at: '2025-06-01T00:00:00Z', updated_at: '2025-06-30T00:00:00Z',
+          as_of_date: '2025-06-30', net_deposits: 0, net_capital: 100000, calibration_total: 0, last_calibration_date: null,
+          current_equity: 100000, current_cash: 81500, current_market_value: 18500, current_exposure: 0.185,
+          total_pnl: 0, total_return: 0, open_trades_count: 1, total_trades_count: 1,
+        }],
+        unassigned_trades_count: 0, unassigned_open_trades_count: 0,
+      } })),
+    });
+    const onOpenAccounts = vi.fn();
     Object.defineProperty(window, 'tideseeker', {
       configurable: true,
       value: { api, engine: { getLifecycleState: vi.fn(), restart: vi.fn(), onLifecycleChange: vi.fn(() => () => {}) } },
@@ -639,7 +653,7 @@ describe('TodayDashboard', () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0, staleTime: 0 } } });
     render(
       <QueryClientProvider client={client}>
-        <TodayDashboardPage selectedSnapshotId={42} />
+        <TodayDashboardPage selectedSnapshotId={42} onOpenAccounts={onOpenAccounts} />
       </QueryClientProvider>,
     );
 
@@ -650,11 +664,14 @@ describe('TodayDashboard', () => {
     expect(screen.getByText('部分减仓')).toBeTruthy();
     expect(screen.getByText(/卖 400 股/)).toBeTruthy();
 
-    // Apply account capital -> re-queries snapshot with account_capital.
-    const capInput = screen.getByLabelText('参考总资金');
-    fireEvent.change(capInput, { target: { value: '100000' } });
-    fireEvent.click(screen.getByRole('button', { name: '应用' }));
-    await waitFor(() => expect(api.getScreeningSnapshot).toHaveBeenCalledWith(42, { account_capital: 100000 }));
+    // No inline capital input exists; auto-selected bound account drives snapshot query.
+    expect(screen.queryByLabelText('参考总资金')).toBeNull();
+    await waitFor(() => expect(api.getScreeningSnapshot).toHaveBeenCalledWith(42, { account_id: 7 }));
+    expect(screen.getByText('¥100,000')).toBeTruthy();
+
+    // Clicking "账户与校准" jumps to the single account entry point.
+    fireEvent.click(screen.getByRole('button', { name: '账户与校准' }));
+    expect(onOpenAccounts).toHaveBeenCalledWith({ accountId: 7, action: 'calibrate' });
 
     // Quick trim close dialog -> calls partialCloseJournalTrade with prefilled 400 shares.
     fireEvent.click(screen.getByRole('button', { name: '登记减仓' }));
@@ -666,7 +683,7 @@ describe('TodayDashboard', () => {
       exit_shares: 400,
     })));
 
-    // Quick buy dialog -> calls atomic batchCreateJournalTrades with mark_candidates_bought.
+    // Quick buy dialog -> calls atomic batchCreateJournalTrades with account_id and mark_candidates_bought.
     fireEvent.click(screen.getByTitle('登记买入'));
     expect(await screen.findByText('登记买入并加入持仓跟踪')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '确认登记买入' }));
@@ -678,6 +695,7 @@ describe('TodayDashboard', () => {
           entry_price: 20,
           entry_shares: 1000,
           snapshot_id: 42,
+          account_id: 7,
         }),
       ],
       mark_candidates_bought: true,

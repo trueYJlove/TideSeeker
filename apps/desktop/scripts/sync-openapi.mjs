@@ -44,6 +44,8 @@ function assertConcreteResponses(document) {
     'getBacktestDetail', 'getBacktestNav', 'getBacktestQuantiles', 'listBacktestTrades',
     'listDataSyncRuns', 'getDataSyncRun', 'listJournalTrades', 'getJournalPerformance', 'createJournalTrade',
     'batchCreateJournalTrades', 'updateJournalTrade', 'partialCloseJournalTrade', 'deleteJournalTrade', 'updateScreeningCandidate',
+    'listTradingAccounts', 'createTradingAccount', 'updateTradingAccount', 'deleteTradingAccount',
+    'listAccountCashFlows', 'createAccountCashFlow', 'calibrateTradingAccount', 'deleteAccountCashFlow', 'claimUnassignedTrades',
     'listStockDirectory', 'getStockDailyRecords', 'getStockBars', 'getStockAttribution', 'getStrategyDetail', 'validateStrategy',
     'createStrategy', 'updateStrategy',
   ];
@@ -52,10 +54,15 @@ function assertConcreteResponses(document) {
     'setStrategyArchive', 'setBacktestArchive', 'deleteStrategy', 'deleteBacktest', 'deleteDataSyncRun',
     'listDataSyncRuns', 'getDataSyncRun', 'listJournalTrades', 'getJournalPerformance', 'createJournalTrade',
     'batchCreateJournalTrades', 'updateJournalTrade', 'partialCloseJournalTrade', 'deleteJournalTrade', 'updateScreeningCandidate',
+    'listTradingAccounts', 'createTradingAccount', 'updateTradingAccount', 'deleteTradingAccount',
+    'listAccountCashFlows', 'createAccountCashFlow', 'calibrateTradingAccount', 'deleteAccountCashFlow', 'claimUnassignedTrades',
     'listStockDirectory', 'getStockDailyRecords', 'getStockBars', 'getStockAttribution', 'getStrategyDetail', 'validateStrategy',
     'createStrategy', 'updateStrategy',
   ]);
-  const createdOperations = new Set(['createJournalTrade', 'batchCreateJournalTrades', 'createStrategy']);
+  const createdOperations = new Set([
+    'createJournalTrade', 'batchCreateJournalTrades', 'createStrategy',
+    'createTradingAccount', 'createAccountCashFlow', 'calibrateTradingAccount',
+  ]);
   const found = new Set();
   for (const pathItem of Object.values(document.paths ?? {})) {
     for (const operation of Object.values(pathItem ?? {})) {

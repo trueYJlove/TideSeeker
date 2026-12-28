@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { BarChart3, ChartNoAxesCombined, CircleHelp, Layers3, TrendingUp } from 'lucide-react';
 import type { EChartsOption } from 'echarts';
@@ -13,57 +13,12 @@ import { useECharts } from '../../lib/useECharts';
 import type { StockContext } from '../../lib/navigation';
 
 type Strategy = components['schemas']['StrategyMetadata'];
+type TradingAccount = components['schemas']['TradingAccountSummary'];
 type Performance = components['schemas']['JournalPerformanceResponse'];
 type OpenPosition = components['schemas']['JournalOpenPosition'];
 type BenchmarkCode = '000300.SH' | '000985.CSI';
 type CurveMode = 'return' | 'nav' | 'equity';
 type SubTab = 'trades' | 'positions' | 'monthly' | 'attribution';
-
-const CAPITAL_STORAGE_PREFIX = 'tideseeker.strategyCapital.';
-
-function capitalKey(strategyId: string): string {
-  return `${CAPITAL_STORAGE_PREFIX}${strategyId || '__all__'}`;
-}
-
-function readRawCapital(key: string): number | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw = window.localStorage.getItem(key);
-    if (!raw) return null;
-    const parsed = Number(raw);
-    return Number.isFinite(parsed) && parsed > 0 && parsed <= 1e12 ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-function resolveInitialCapital(
-  strategyId: string,
-  strategies: Strategy[],
-): number | null {
-  const direct = readRawCapital(capitalKey(strategyId));
-  if (direct !== null) return direct;
-  if (strategyId) return null;
-  // In "All strategies" view, inherit capital saved on the single active strategy.
-  const savedFromStrategies = strategies
-    .map((s) => readRawCapital(capitalKey(s.id)))
-    .filter((v): v is number => v !== null);
-  return savedFromStrategies.length === 1 ? savedFromStrategies[0]! : null;
-}
-
-function writeCapital(strategyId: string, capital: number | null): void {
-  if (typeof window === 'undefined') return;
-  try {
-    const key = capitalKey(strategyId);
-    if (capital === null) {
-      window.localStorage.removeItem(key);
-    } else {
-      window.localStorage.setItem(key, String(capital));
-    }
-  } catch {
-    // Ignore storage failures.
-  }
-}
 
 function pctDecimals(values: Array<number | null | undefined>): number {
   const finite = values.filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
@@ -313,6 +268,7 @@ const COMPACT_SELECT = 'field-input field-input-compact';
 
 export function PerformancePanel({
   ready,
+  selectedAccount,
   strategyId,
   onStrategyChange,
   strategies,
@@ -323,6 +279,7 @@ export function PerformancePanel({
   onCompareBacktest,
 }: {
   ready: boolean;
+  selectedAccount?: TradingAccount | null;
   strategyId: string;
   onStrategyChange: (value: string) => void;
   strategies: Strategy[];
@@ -333,58 +290,33 @@ export function PerformancePanel({
   onCompareBacktest?: (preset: { strategyId: string; startDate?: string; endDate?: string; initialCash?: number }) => void;
 }) {
   const [benchmark, setBenchmark] = useState<BenchmarkCode>('000300.SH');
-  const [includeFees, setIncludeFees] = useState(true);
+  const [includeFees, setIncludeFees] = useState(selectedAccount?.include_fees ?? true);
   const [curveMode, setCurveMode] = useState<CurveMode>('return');
   const [showRegimes, setShowRegimes] = useState(true);
   const [subTab, setSubTab] = useState<SubTab>('trades');
-  const [initialCapital, setInitialCapital] = useState<number | null>(() => resolveInitialCapital(strategyId, strategies));
-  const [capitalDraft, setCapitalDraft] = useState(() => {
-    const saved = resolveInitialCapital(strategyId, strategies);
-    return saved !== null ? String(saved) : '';
-  });
-  const clearedStrategiesRef = useRef<Set<string>>(new Set());
-  const prevStrategyRef = useRef<string>(strategyId);
-  const strategiesKey = strategies.map((s) => s.id).join(',');
 
+  const selectedAccountId = selectedAccount?.id ?? null;
+  const selectedAccountIncludeFees = selectedAccount?.include_fees;
   useEffect(() => {
-    if (prevStrategyRef.current !== strategyId) {
-      prevStrategyRef.current = strategyId;
-      clearedStrategiesRef.current.delete(strategyId);
+    if (selectedAccountId !== null && typeof selectedAccountIncludeFees === 'boolean') {
+      setIncludeFees(selectedAccountIncludeFees);
     }
-    if (clearedStrategiesRef.current.has(strategyId)) return;
-    const saved = resolveInitialCapital(strategyId, strategies);
-    setInitialCapital(saved);
-    setCapitalDraft(saved !== null ? String(saved) : '');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [strategyId, strategiesKey]);
+  }, [selectedAccountId, selectedAccountIncludeFees]);
 
-  const applyCapital = () => {
-    const trimmed = capitalDraft.trim();
-    if (!trimmed) {
-      clearedStrategiesRef.current.add(strategyId);
-      setInitialCapital(null);
-      writeCapital(strategyId, null);
-      return;
+  const queryParams = selectedAccount
+    ? {
+      account_id: selectedAccount.id,
+      benchmark,
+      include_fees: includeFees,
     }
-    const parsed = Number(trimmed);
-    if (Number.isFinite(parsed) && parsed > 0 && parsed <= 1e12) {
-      clearedStrategiesRef.current.delete(strategyId);
-      setInitialCapital(parsed);
-      writeCapital(strategyId, parsed);
-    } else {
-      setCapitalDraft(initialCapital !== null ? String(initialCapital) : '');
-    }
-  };
-
-  const queryParams = {
-    benchmark,
-    include_fees: includeFees,
-    ...(strategyId ? { strategy_id: strategyId } : {}),
-    ...(initialCapital !== null ? { initial_capital: initialCapital } : {}),
-  };
+    : {
+      benchmark,
+      include_fees: includeFees,
+      ...(strategyId ? { strategy_id: strategyId } : {}),
+    };
 
   const perfQuery = useQuery({
-    queryKey: ['journal-performance', strategyId, initialCapital, benchmark, includeFees],
+    queryKey: ['journal-performance', selectedAccount?.id ?? null, selectedAccount ? null : strategyId, benchmark, includeFees],
     queryFn: () => requireApiData(window.tideseeker.api.getJournalPerformance(queryParams)),
     enabled: ready && typeof window.tideseeker?.api?.getJournalPerformance === 'function',
     retry: false,
@@ -399,7 +331,8 @@ export function PerformancePanel({
   const regimeAttribution = data?.regime_attribution ?? [];
   const benchmarkLabel = benchmark === '000300.SH' ? '沪深 300' : '中证全指';
   const perfError = perfQuery.error instanceof ApiRequestError ? perfQuery.error.apiError : null;
-  const canCompare = Boolean(onCompareBacktest && strategyId && data?.has_trades && data.start_date && data.end_date);
+  const compareStrategyId = selectedAccount?.strategy_id ?? strategyId;
+  const canCompare = Boolean(onCompareBacktest && compareStrategyId && data?.has_trades && data.start_date && data.end_date);
 
   return (
     <div className="space-y-4">
@@ -422,54 +355,24 @@ export function PerformancePanel({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <select
-              aria-label="绩效筛选策略"
-              className={`${COMPACT_SELECT} max-w-[190px]`}
-              value={strategyId}
-              onChange={(e) => onStrategyChange(e.target.value)}
-              disabled={!ready}
-            >
-              <option value="">全部策略</option>
-              {strategies.map((s) => (
-                <option key={s.id} value={s.id}>{s.id}{s.is_builtin ? ' · 内置' : ''}</option>
-              ))}
-            </select>
-
-            <div className="flex items-center gap-1">
-              <input
-                type="number"
-                min="1000"
-                step="1000"
-                placeholder="初始本金(元)"
-                aria-label="初始本金"
-                value={capitalDraft}
-                onChange={(e) => setCapitalDraft(e.target.value)}
-                onBlur={applyCapital}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    applyCapital();
-                  }
-                }}
-                className="field-input field-input-compact !w-28 tabular-nums"
-              />
-              <button type="button" className="button-secondary button-sm !h-8 !px-2" onClick={applyCapital}>应用</button>
-              {initialCapital !== null && (
-                <button
-                  type="button"
-                  className="button-secondary button-sm !h-8 !px-2 text-muted"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => {
-                    clearedStrategiesRef.current.add(strategyId);
-                    setCapitalDraft('');
-                    setInitialCapital(null);
-                    writeCapital(strategyId, null);
-                  }}
-                >
-                  清空
-                </button>
-              )}
-            </div>
+            {selectedAccount ? (
+              <span className="inline-flex items-center rounded-md border border-tide/30 bg-tide-soft px-2.5 py-1 text-xs font-semibold text-tide-ink">
+                账户：{selectedAccount.name}
+              </span>
+            ) : (
+              <select
+                aria-label="绩效筛选策略"
+                className={`${COMPACT_SELECT} max-w-[190px]`}
+                value={strategyId}
+                onChange={(e) => onStrategyChange(e.target.value)}
+                disabled={!ready}
+              >
+                <option value="">全部策略</option>
+                {strategies.map((s) => (
+                  <option key={s.id} value={s.id}>{s.id}{s.is_builtin ? ' · 内置' : ''}</option>
+                ))}
+              </select>
+            )}
 
             <select
               aria-label="对比基准"
@@ -492,7 +395,7 @@ export function PerformancePanel({
                 type="button"
                 className="button-secondary button-sm !h-8"
                 onClick={() => onCompareBacktest?.({
-                  strategyId,
+                  strategyId: compareStrategyId,
                   startDate: data.start_date!,
                   endDate: data.end_date!,
                   ...(data.kpis.initial_capital > 0 ? { initialCash: Math.round(data.kpis.initial_capital) } : {}),
@@ -546,7 +449,7 @@ export function PerformancePanel({
               <KpiCell
                 label="当前总权益"
                 value={formatMoney(kpis.current_equity)}
-                note={`本金 ${formatMoney(kpis.initial_capital)} · 仓位 ${(kpis.current_exposure * 100).toFixed(1)}%`}
+                note={`净本金 ${formatMoney(kpis.initial_capital + (kpis.net_deposits ?? 0))} · 仓位 ${(kpis.current_exposure * 100).toFixed(1)}%${kpis.last_calibration_date ? ` · 校准 ${kpis.last_calibration_date}` : ''}`}
               />
               <KpiCell
                 label="已实现 / 浮盈"

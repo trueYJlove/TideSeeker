@@ -57,32 +57,55 @@ def _sell_fee(gross: float, ts_code: str, include_fees: bool) -> float:
 def _empty_response(
     *,
     strategy_id: str | None,
+    account_id: int | None = None,
+    account_name: str | None = None,
     benchmark: Literal["000300.SH", "000985.CSI"],
     include_fees: bool,
     initial_capital: float | None,
+    net_deposits: float = 0.0,
+    calibration_total: float = 0.0,
+    last_calibration_date: date | None = None,
+    as_of_date: date | None = None,
 ) -> dict[str, object]:
     cap = _pos(initial_capital)
+    is_account = account_id is not None and cap is not None
+    cap_val = cap if cap is not None else 0.0
+    net_capital = (cap_val + net_deposits) if is_account else cap_val
+    current_cash = (
+        (cap_val + net_deposits + calibration_total) if is_account else cap_val
+    )
+    total_pnl = calibration_total if is_account else 0.0
+    total_return = (
+        (calibration_total / net_capital)
+        if is_account and net_capital > 0
+        else 0.0
+    )
     return {
         "has_trades": False,
         "strategy_id": strategy_id,
+        "account_id": account_id,
+        "account_name": account_name,
         "benchmark": benchmark,
         "include_fees": include_fees,
         "start_date": None,
-        "end_date": None,
-        "capital_source": "NONE",
+        "end_date": as_of_date,
+        "capital_source": "ACCOUNT" if is_account else "NONE",
         "warnings": [],
         "kpis": {
             "initial_capital": _round_opt(cap, 2) or 0.0,
-            "current_equity": _round_opt(cap, 2) or 0.0,
-            "current_cash": _round_opt(cap, 2) or 0.0,
+            "net_deposits": round(net_deposits, 2),
+            "calibration_total": round(calibration_total, 2),
+            "last_calibration_date": last_calibration_date,
+            "current_equity": round(current_cash, 2),
+            "current_cash": round(current_cash, 2),
             "current_market_value": 0.0,
             "current_exposure": 0.0,
-            "total_return": 0.0,
+            "total_return": round(total_return, 6),
             "annualized_return": None,
             "max_drawdown": 0.0,
             "max_drawdown_date": None,
             "sharpe_ratio": None,
-            "total_pnl": 0.0,
+            "total_pnl": round(total_pnl, 2),
             "realized_pnl": 0.0,
             "unrealized_pnl": 0.0,
             "total_estimated_fees": 0.0,
@@ -122,14 +145,68 @@ def compute_journal_performance(  # noqa: C901
     store: ParquetStore,
     *,
     strategy_id: str | None = None,
+    account_id: int | None = None,
     initial_capital: float | None = None,
+    as_of: date | None = None,
     benchmark: Literal["000300.SH", "000985.CSI"] = "000300.SH",
     include_fees: bool = True,
 ) -> dict[str, object]:
     """Compute rolling equity curve, KPIs, and attributions for manual trades."""
+    account_row: dict[str, object] | None = None
+    cash_flows: list[dict[str, object]] = []
+    as_of_str = as_of.isoformat() if as_of is not None else None
     with transaction(database_path) as db:
         db.row_factory = sqlite3.Row
-        if strategy_id is not None:
+        if account_id is not None:
+            acc = db.execute(
+                "SELECT * FROM trading_accounts WHERE id = ?", (account_id,)
+            ).fetchone()
+            if acc is None:
+                raise LookupError(f"Trading account not found: {account_id}")
+            account_row = dict(acc)
+            if as_of_str is not None:
+                cash_flows = [
+                    dict(r)
+                    for r in db.execute(
+                        """SELECT * FROM account_cash_flows
+                        WHERE account_id = ? AND flow_date <= ?
+                        ORDER BY flow_date ASC, id ASC""",
+                        (account_id, as_of_str),
+                    )
+                ]
+                rows = [
+                    dict(r)
+                    for r in db.execute(
+                        """SELECT t.*, s.strategy_id AS linked_strategy_id
+                        FROM trade_journal t
+                        LEFT JOIN daily_screening_snapshots s ON s.id = t.snapshot_id
+                        WHERE t.account_id = ? AND t.entry_date <= ?
+                        ORDER BY t.entry_date ASC, t.id ASC""",
+                        (account_id, as_of_str),
+                    )
+                ]
+            else:
+                cash_flows = [
+                    dict(r)
+                    for r in db.execute(
+                        """SELECT * FROM account_cash_flows
+                        WHERE account_id = ?
+                        ORDER BY flow_date ASC, id ASC""",
+                        (account_id,),
+                    )
+                ]
+                rows = [
+                    dict(r)
+                    for r in db.execute(
+                        """SELECT t.*, s.strategy_id AS linked_strategy_id
+                        FROM trade_journal t
+                        LEFT JOIN daily_screening_snapshots s ON s.id = t.snapshot_id
+                        WHERE t.account_id = ?
+                        ORDER BY t.entry_date ASC, t.id ASC""",
+                        (account_id,),
+                    )
+                ]
+        elif strategy_id is not None:
             rows = [
                 dict(r)
                 for r in db.execute(
@@ -152,12 +229,59 @@ def compute_journal_performance(  # noqa: C901
                 )
             ]
 
+    account_name: str | None = (
+        str(account_row["name"]) if account_row is not None else None
+    )
+    account_cap = (
+        float(account_row["initial_capital"])  # type: ignore[arg-type]
+        if account_row is not None
+        else None
+    )
+    effective_strategy_id = (
+        strategy_id
+        if strategy_id is not None
+        else (
+            str(account_row["strategy_id"])
+            if account_row is not None and account_row.get("strategy_id")
+            else None
+        )
+    )
+
+    net_deposits = 0.0
+    calibration_total = 0.0
+    last_calibration_date: date | None = None
+    ext_flows_by_date: dict[date, float] = {}
+    cal_flows_by_date: dict[date, float] = {}
+    for cf in cash_flows:
+        fd = date.fromisoformat(str(cf["flow_date"]))
+        ftype = str(cf["flow_type"])
+        amt = float(cf["amount"])  # type: ignore[arg-type]
+        if ftype == "DEPOSIT":
+            net_deposits += amt
+            ext_flows_by_date[fd] = ext_flows_by_date.get(fd, 0.0) + amt
+        elif ftype == "WITHDRAW":
+            net_deposits -= amt
+            ext_flows_by_date[fd] = ext_flows_by_date.get(fd, 0.0) - amt
+        elif ftype == "CALIBRATION":
+            calibration_total += amt
+            cal_flows_by_date[fd] = cal_flows_by_date.get(fd, 0.0) + amt
+            if last_calibration_date is None or fd > last_calibration_date:
+                last_calibration_date = fd
+
     if not rows:
         return _empty_response(
-            strategy_id=strategy_id,
+            strategy_id=effective_strategy_id,
+            account_id=account_id,
+            account_name=account_name,
             benchmark=benchmark,
             include_fees=include_fees,
-            initial_capital=initial_capital,
+            initial_capital=(
+                account_cap if account_row is not None else initial_capital
+            ),
+            net_deposits=net_deposits,
+            calibration_total=calibration_total,
+            last_calibration_date=last_calibration_date,
+            as_of_date=as_of,
         )
 
     parsed_trades: list[dict[str, object]] = []
@@ -168,6 +292,9 @@ def compute_journal_performance(  # noqa: C901
         entry_d = date.fromisoformat(str(row["entry_date"]))
         exit_raw = row.get("exit_date")
         exit_d = date.fromisoformat(str(exit_raw)) if exit_raw is not None else None
+        # Strictly causal: trades closed after as_of are treated as still open.
+        if as_of is not None and exit_d is not None and exit_d > as_of:
+            exit_d = None
         codes_set.add(code)
         event_dates.add(entry_d)
         if exit_d is not None:
@@ -182,7 +309,7 @@ def compute_journal_performance(  # noqa: C901
                 "_entry_shares": int(row["entry_shares"]),
                 "_exit_price": (
                     float(row["exit_price"])
-                    if row.get("exit_price") is not None
+                    if exit_d is not None and row.get("exit_price") is not None
                     else None
                 ),
             }
@@ -219,14 +346,25 @@ def compute_journal_performance(  # noqa: C901
             max(bar_dates) if bar_dates else (cal_dates[-1] if cal_dates else None)
         )
 
+        all_flow_dates = set(ext_flows_by_date) | set(cal_flows_by_date)
         end_date = (
-            max(max_trade_date, max_market_date)
-            if max_market_date is not None
-            else max_trade_date
+            as_of
+            if as_of is not None
+            else max(
+                [
+                    max_trade_date,
+                    *([max_market_date] if max_market_date is not None else []),
+                    *([max(all_flow_dates)] if all_flow_dates else []),
+                ]
+            )
         )
+        flow_dates_in_window = {
+            d for d in all_flow_dates if start_date <= d <= end_date
+        }
         sessions = sorted(
             {d for d in cal_dates if start_date <= d <= end_date}
             | event_dates
+            | flow_dates_in_window
             | {end_date}
         )
 
@@ -398,50 +536,73 @@ def compute_journal_performance(  # noqa: C901
         cum_outflow -= same_day_sell_flows.get(d, 0.0)
 
     warnings: list[dict[str, str]] = []
-    req_cap = _pos(initial_capital)
-    if req_cap is not None:
-        effective_capital = req_cap
-        capital_source = "USER"
-        if peak_cash_needed > effective_capital + 0.01:
+    if account_row is not None and account_cap is not None:
+        effective_capital = account_cap
+        capital_source = "ACCOUNT"
+    else:
+        req_cap = _pos(initial_capital)
+        if req_cap is not None:
+            effective_capital = req_cap
+            capital_source = "USER"
+            if peak_cash_needed > effective_capital + 0.01:
+                warnings.append(
+                    {
+                        "code": "CAPITAL_EXCEEDED",
+                        "severity": "warning",
+                        "message": (
+                            f"历史峰值投入约 ¥{peak_cash_needed:,.0f} "
+                            f"超过当前设定初始本金 ¥{effective_capital:,.0f}，"
+                            "曲线中部分时段可能出现负现金。建议调高初始本金。"
+                        ),
+                    }
+                )
+        else:
+            effective_capital = round(max(peak_cash_needed, 1.0), 2)
+            capital_source = "INFERRED_PEAK_COST"
             warnings.append(
                 {
-                    "code": "CAPITAL_EXCEEDED",
-                    "severity": "warning",
+                    "code": "CAPITAL_INFERRED",
+                    "severity": "info",
                     "message": (
-                        f"历史峰值投入约 ¥{peak_cash_needed:,.0f} "
-                        f"超过当前设定初始本金 ¥{effective_capital:,.0f}，"
-                        "曲线中部分时段可能出现负现金。建议调高初始本金。"
+                        f"未关联实盘账户，已按历史峰值投入约 ¥{effective_capital:,.0f} "
+                        "自动推算净值曲线。可在上方账户区新建或选择实盘账户。"
                     ),
                 }
             )
-    else:
-        effective_capital = round(max(peak_cash_needed, 1.0), 2)
-        capital_source = "INFERRED_PEAK_COST"
-        warnings.append(
-            {
-                "code": "CAPITAL_INFERRED",
-                "severity": "info",
-                "message": (
-                    f"未设置初始本金，已按历史峰值投入约 ¥{effective_capital:,.0f} "
-                    "自动推算净值曲线。可在上方输入实际初始本金。"
-                ),
-            }
-        )
 
-    # Daily mark-to-market replay.
-    cash = effective_capital
-    running_peak = effective_capital
+    # Fold cash flows dated strictly before the first trade into opening state.
+    pre_ext = sum(amt for d, amt in ext_flows_by_date.items() if d < start_date)
+    pre_cal = sum(amt for d, amt in cal_flows_by_date.items() if d < start_date)
+    cum_net_ext = pre_ext
+    units = effective_capital + pre_ext
+    cash = effective_capital + pre_ext + pre_cal
+    min_cash = cash
+    running_peak_nav = 1.0
     max_drawdown = 0.0
     max_drawdown_date: date | None = None
     bench_base: float | None = None
     last_bench_close: float | None = None
     nav_series: list[dict[str, object]] = []
     daily_returns: list[float] = []
+    month_ext_flows: dict[str, float] = {}
     prev_nav: float | None = None
 
     for d in sessions:
+        ext = ext_flows_by_date.get(d, 0.0)
+        cal = cal_flows_by_date.get(d, 0.0)
+        nav_ref = prev_nav if (prev_nav is not None and prev_nav > 0) else 1.0
+        if ext != 0.0:
+            cash += ext
+            cum_net_ext += ext
+            units += ext / nav_ref
+            mk = d.strftime("%Y-%m")
+            month_ext_flows[mk] = month_ext_flows.get(mk, 0.0) + ext
+        if cal != 0.0:
+            cash += cal
         cash -= buy_flows.get(d, 0.0)
         cash += sell_flows.get(d, 0.0)
+        if cash < min_cash:
+            min_cash = cash
         market_value = 0.0
         pos_count = 0
         for t in parsed_trades:
@@ -471,15 +632,15 @@ def compute_journal_performance(  # noqa: C901
                 pos_count += 1
 
         equity = cash + market_value
-        nav = equity / effective_capital if effective_capital > 0 else 1.0
+        nav = equity / units if units > 1e-6 else 1.0
         if not math.isfinite(nav):
             nav = 1.0
         if prev_nav is not None and prev_nav > 0:
             daily_returns.append(nav / prev_nav - 1.0)
         prev_nav = nav
-        if equity > running_peak:
-            running_peak = equity
-        drawdown = (equity / running_peak - 1.0) if running_peak > 0 else 0.0
+        if nav > running_peak_nav:
+            running_peak_nav = nav
+        drawdown = (nav / running_peak_nav - 1.0) if running_peak_nav > 0 else 0.0
         if drawdown < max_drawdown:
             max_drawdown = drawdown
             max_drawdown_date = d
@@ -513,6 +674,18 @@ def compute_journal_performance(  # noqa: C901
             }
         )
 
+    if account_row is not None and min_cash < -0.01:
+        warnings.append(
+            {
+                "code": "CAPITAL_EXCEEDED",
+                "severity": "warning",
+                "message": (
+                    f"账户现金一度出现负值（最低 ¥{min_cash:,.0f}），"
+                    "请检查是否遗漏入金记录或前往账户区校准净资产/现金。"
+                ),
+            }
+        )
+
     last_point = nav_series[-1]
     current_equity = float(last_point["equity"])  # type: ignore[arg-type]
     current_cash = float(last_point["cash"])  # type: ignore[arg-type]
@@ -520,7 +693,7 @@ def compute_journal_performance(  # noqa: C901
     current_exposure = float(last_point["exposure"])  # type: ignore[arg-type]
     last_nav = float(last_point["nav"])  # type: ignore[arg-type]
     total_return = last_nav - 1.0
-    total_pnl = current_equity - effective_capital
+    total_pnl = current_equity - (effective_capital + cum_net_ext)
 
     # Open positions & unrealized PnL.
     open_positions: list[dict[str, object]] = []
@@ -643,7 +816,7 @@ def compute_journal_performance(  # noqa: C901
 
     monthly_returns: list[dict[str, object]] = []
     prev_month_nav = 1.0
-    prev_month_equity = effective_capital
+    prev_month_equity = effective_capital + pre_ext + pre_cal
     prev_month_bench: float | None = None
     for mk in sorted(month_buckets):
         last_m = month_buckets[mk][-1]
@@ -675,7 +848,9 @@ def compute_journal_performance(  # noqa: C901
                 "portfolio_return": round(m_ret, 6),
                 "benchmark_return": _round_opt(m_bench_ret, 6),
                 "excess_return": _round_opt(m_excess, 6),
-                "pnl": round(end_eq - prev_month_equity, 2),
+                "pnl": round(
+                    (end_eq - prev_month_equity) - month_ext_flows.get(mk, 0.0), 2
+                ),
                 "trade_count": month_trade_counts.get(mk, 0),
             }
         )
@@ -796,7 +971,9 @@ def compute_journal_performance(  # noqa: C901
 
     return {
         "has_trades": True,
-        "strategy_id": strategy_id,
+        "strategy_id": effective_strategy_id,
+        "account_id": account_id,
+        "account_name": account_name,
         "benchmark": benchmark,
         "include_fees": include_fees,
         "start_date": start_date,
@@ -805,6 +982,9 @@ def compute_journal_performance(  # noqa: C901
         "warnings": warnings,
         "kpis": {
             "initial_capital": round(effective_capital, 2),
+            "net_deposits": round(net_deposits, 2),
+            "calibration_total": round(calibration_total, 2),
+            "last_calibration_date": last_calibration_date,
             "current_equity": round(current_equity, 2),
             "current_cash": round(current_cash, 2),
             "current_market_value": round(current_mv, 2),
@@ -833,4 +1013,57 @@ def compute_journal_performance(  # noqa: C901
         "open_positions": open_positions,
         "symbol_attribution": symbol_attribution,
         "regime_attribution": regime_attribution,
+    }
+
+
+def compute_account_summary(
+    database_path: Path,
+    store: ParquetStore,
+    account_row: dict[str, object],
+    *,
+    as_of: date | None = None,
+) -> dict[str, object]:
+    """Compute a unified derived net-asset summary for one trading account."""
+    acc_id = int(account_row["id"])  # type: ignore[call-overload]
+    include_fees = bool(account_row["include_fees"])
+    perf = compute_journal_performance(
+        database_path,
+        store,
+        account_id=acc_id,
+        include_fees=include_fees,
+        as_of=as_of,
+    )
+    kpis = perf["kpis"]
+    assert isinstance(kpis, dict)
+    init_cap = float(account_row["initial_capital"])  # type: ignore[arg-type]
+    net_dep = float(kpis["net_deposits"])
+    return {
+        "id": acc_id,
+        "name": str(account_row["name"]),
+        "initial_capital": round(init_cap, 2),
+        "strategy_id": (
+            str(account_row["strategy_id"])
+            if account_row.get("strategy_id")
+            else None
+        ),
+        "include_fees": include_fees,
+        "is_default": bool(account_row["is_default"]),
+        "note": (
+            str(account_row["note"]) if account_row.get("note") is not None else None
+        ),
+        "created_at": str(account_row["created_at"]),
+        "updated_at": str(account_row["updated_at"]),
+        "as_of_date": perf.get("end_date"),
+        "net_deposits": round(net_dep, 2),
+        "net_capital": round(init_cap + net_dep, 2),
+        "calibration_total": round(float(kpis["calibration_total"]), 2),
+        "last_calibration_date": kpis.get("last_calibration_date"),
+        "current_equity": round(float(kpis["current_equity"]), 2),
+        "current_cash": round(float(kpis["current_cash"]), 2),
+        "current_market_value": round(float(kpis["current_market_value"]), 2),
+        "current_exposure": round(float(kpis["current_exposure"]), 4),
+        "total_pnl": round(float(kpis["total_pnl"]), 2),
+        "total_return": round(float(kpis["total_return"]), 6),
+        "open_trades_count": int(kpis["open_trades"]),
+        "total_trades_count": int(kpis["total_trades"]),
     }

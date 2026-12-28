@@ -12,7 +12,10 @@ const API_METHODS: ReadonlyArray<keyof ApiMethods> = [
   'getScreeningSnapshot', 'listStrategies', 'startBacktest', 'listBacktests',
   'getBacktestDetail', 'getBacktestNav', 'getBacktestQuantiles', 'listBacktestTrades',
     'listDataSyncRuns', 'getDataSyncRun', 'listJournalTrades', 'getJournalPerformance', 'createJournalTrade', 'batchCreateJournalTrades',
-    'updateJournalTrade', 'partialCloseJournalTrade', 'deleteJournalTrade', 'updateScreeningCandidate',
+    'updateJournalTrade', 'partialCloseJournalTrade', 'deleteJournalTrade',
+    'listTradingAccounts', 'createTradingAccount', 'updateTradingAccount', 'deleteTradingAccount',
+    'listAccountCashFlows', 'createAccountCashFlow', 'calibrateTradingAccount', 'deleteAccountCashFlow', 'claimUnassignedTrades',
+    'updateScreeningCandidate',
     'listStockDirectory', 'getStockDailyRecords', 'getStockBars', 'getStockAttribution', 'getStrategyDetail', 'validateStrategy',
     'createStrategy', 'updateStrategy',
 ];

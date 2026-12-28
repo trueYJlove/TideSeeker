@@ -94,6 +94,30 @@ export interface ApiMethods {
     body: JsonRequest<Operation<'/api/v1/journal/trades/{trade_id}/partial-close', 'post'>>,
   ): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/journal/trades/{trade_id}/partial-close', 'post'>>>>;
   deleteJournalTrade(tradeId: PathParams<Operation<'/api/v1/journal/trades/{trade_id}', 'delete'>>['trade_id']): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/journal/trades/{trade_id}', 'delete'>>>>;
+  listTradingAccounts(): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/accounts', 'get'>>>>;
+  createTradingAccount(body: JsonRequest<Operation<'/api/v1/accounts', 'post'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/accounts', 'post'>>>>;
+  updateTradingAccount(
+    accountId: PathParams<Operation<'/api/v1/accounts/{account_id}', 'patch'>>['account_id'],
+    body: JsonRequest<Operation<'/api/v1/accounts/{account_id}', 'patch'>>,
+  ): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/accounts/{account_id}', 'patch'>>>>;
+  deleteTradingAccount(accountId: PathParams<Operation<'/api/v1/accounts/{account_id}', 'delete'>>['account_id']): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/accounts/{account_id}', 'delete'>>>>;
+  listAccountCashFlows(accountId: PathParams<Operation<'/api/v1/accounts/{account_id}/cash-flows', 'get'>>['account_id']): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/accounts/{account_id}/cash-flows', 'get'>>>>;
+  createAccountCashFlow(
+    accountId: PathParams<Operation<'/api/v1/accounts/{account_id}/cash-flows', 'post'>>['account_id'],
+    body: JsonRequest<Operation<'/api/v1/accounts/{account_id}/cash-flows', 'post'>>,
+  ): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/accounts/{account_id}/cash-flows', 'post'>>>>;
+  calibrateTradingAccount(
+    accountId: PathParams<Operation<'/api/v1/accounts/{account_id}/calibrate', 'post'>>['account_id'],
+    body: JsonRequest<Operation<'/api/v1/accounts/{account_id}/calibrate', 'post'>>,
+  ): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/accounts/{account_id}/calibrate', 'post'>>>>;
+  deleteAccountCashFlow(
+    accountId: PathParams<Operation<'/api/v1/accounts/{account_id}/cash-flows/{flow_id}', 'delete'>>['account_id'],
+    flowId: PathParams<Operation<'/api/v1/accounts/{account_id}/cash-flows/{flow_id}', 'delete'>>['flow_id'],
+  ): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/accounts/{account_id}/cash-flows/{flow_id}', 'delete'>>>>;
+  claimUnassignedTrades(
+    accountId: PathParams<Operation<'/api/v1/accounts/{account_id}/claim-trades', 'post'>>['account_id'],
+    body: JsonRequest<Operation<'/api/v1/accounts/{account_id}/claim-trades', 'post'>>,
+  ): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/accounts/{account_id}/claim-trades', 'post'>>>>;
   updateScreeningCandidate(snapshotId: PathParams<Operation<'/api/v1/screening/snapshots/{snapshot_id}/candidates/{ts_code}', 'patch'>>['snapshot_id'], tsCode: PathParams<Operation<'/api/v1/screening/snapshots/{snapshot_id}/candidates/{ts_code}', 'patch'>>['ts_code'], body: JsonRequest<Operation<'/api/v1/screening/snapshots/{snapshot_id}/candidates/{ts_code}', 'patch'>>): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/screening/snapshots/{snapshot_id}/candidates/{ts_code}', 'patch'>>>>;
   listStockDirectory(): Promise<ApiResult<SuccessResponse<Operation<'/api/v1/stocks/directory', 'get'>>>>;
   getStockDailyRecords(

@@ -227,7 +227,15 @@ class HoldingAdvisory(ResponseModel):
 
 
 class ExecutionPlanSummary(ResponseModel):
+    account_id: int | None = None
+    account_name: str | None = None
     account_capital: float | None = None
+    current_market_value: float | None = None
+    current_cash: float | None = None
+    estimated_sell_proceeds: float | None = None
+    available_buy_budget: float | None = None
+    last_calibration_date: date | None = None
+    capital_warning: str | None = None
     open_holdings_count: int = 0
     sell_holdings_count: int = 0
     trim_holdings_count: int = 0
@@ -572,6 +580,8 @@ class JournalTradeItem(StrictResponseModel):
     realized_return_source: Literal["UNKNOWN", "PENDING", "RAW", "ADJUSTED"] = "UNKNOWN"
     benchmark_source: Literal["UNKNOWN", "AUTO", "MANUAL"] = "UNKNOWN"
     strategy_id: str | None = None
+    account_id: int | None = None
+    account_name: str | None = None
     name: str | None = None
 
 
@@ -608,6 +618,9 @@ class JournalTradeBatchCreateResponse(StrictResponseModel):
 
 class JournalPerformanceKpis(StrictResponseModel):
     initial_capital: float
+    net_deposits: float = 0.0
+    calibration_total: float = 0.0
+    last_calibration_date: date | None = None
     current_equity: float
     current_cash: float
     current_market_value: float
@@ -697,6 +710,8 @@ class JournalRegimeAttribution(StrictResponseModel):
 class JournalPerformanceResponse(StrictResponseModel):
     has_trades: bool
     strategy_id: str | None = None
+    account_id: int | None = None
+    account_name: str | None = None
     benchmark: Literal["000300.SH", "000985.CSI"]
     include_fees: bool
     start_date: date | None = None
@@ -898,3 +913,74 @@ class StrategyMutationResponse(StrictResponseModel):
 
 class StrategyUpdateResponse(StrictResponseModel):
     metadata: StrategyMetadata
+
+
+class TradingAccountSummary(StrictResponseModel):
+    id: int
+    name: str
+    initial_capital: float
+    strategy_id: str | None = None
+    include_fees: bool
+    is_default: bool
+    note: str | None = None
+    created_at: str
+    updated_at: str
+    as_of_date: date | None = None
+    net_deposits: float = 0.0
+    net_capital: float = 0.0
+    calibration_total: float = 0.0
+    last_calibration_date: date | None = None
+    current_equity: float
+    current_cash: float
+    current_market_value: float
+    current_exposure: float
+    total_pnl: float
+    total_return: float
+    open_trades_count: int = 0
+    total_trades_count: int = 0
+
+
+class TradingAccountsResponse(StrictResponseModel):
+    items: list[TradingAccountSummary]
+    unassigned_trades_count: int = 0
+    unassigned_open_trades_count: int = 0
+
+
+class TradingAccountResponse(StrictResponseModel):
+    account: TradingAccountSummary
+
+
+class TradingAccountDeleteResponse(StrictResponseModel):
+    deleted: Literal[True]
+    id: int
+
+
+class AccountCashFlowItem(StrictResponseModel):
+    id: int
+    account_id: int
+    flow_date: date
+    flow_type: Literal["DEPOSIT", "WITHDRAW", "CALIBRATION"]
+    amount: float
+    note: str | None = None
+    created_at: str
+
+
+class AccountCashFlowsResponse(StrictResponseModel):
+    items: list[AccountCashFlowItem]
+    total: int
+
+
+class AccountCashFlowMutationResponse(StrictResponseModel):
+    cash_flow: AccountCashFlowItem
+    account: TradingAccountSummary
+
+
+class AccountCashFlowDeleteResponse(StrictResponseModel):
+    deleted: Literal[True]
+    id: int
+    account: TradingAccountSummary
+
+
+class TradingAccountClaimTradesResponse(StrictResponseModel):
+    claimed_count: int
+    account: TradingAccountSummary

@@ -10,6 +10,7 @@ from fastapi import APIRouter, Query, Request
 from fastapi import Path as PathParam
 
 from quant_engine.api.errors import ApiError, StrictJSONResponse
+from quant_engine.api.journal_performance import compute_account_summary
 from quant_engine.api.response_schemas import (
     API_ERROR_RESPONSES,
     CandidateUpdateResponse,
@@ -47,10 +48,38 @@ def _routing_mode(
     return "regime"
 
 
+def _resolve_account_context(
+    database_path: Path,
+    repository: WorkspaceRepository,
+    store: ParquetStore,
+    account_id: int | None,
+    day: date,
+    fallback_capital: float | None,
+) -> tuple[float | None, dict[str, object] | None]:
+    if account_id is None:
+        return fallback_capital, None
+    account_row = repository.get_trading_account(account_id)
+    if account_row is None:
+        raise ApiError(
+            404, "RESOURCE_NOT_FOUND", f"Trading account not found: {account_id}"
+        )
+    summary = compute_account_summary(database_path, store, account_row, as_of=day)
+    equity = summary.get("current_equity")
+    capital = (
+        float(equity)
+        if isinstance(equity, (int, float))
+        and not isinstance(equity, bool)
+        and equity > 0
+        else None
+    )
+    return capital, summary
+
+
 def _screen(
     store: ParquetStore,
     repository: WorkspaceRepository,
     config_root: Path,
+    database_path: Path,
     request: ScreeningRunRequest,
 ) -> dict[str, object]:
     loaded = load_strategy(request.strategy_id, config_root, repository)
@@ -93,8 +122,20 @@ def _screen(
                 if not macro_frame.is_empty()
                 else MacroRegime.MACRO_DEFENSIVE.value
             )
+        effective_capital, account_summary = _resolve_account_context(
+            database_path,
+            repository,
+            store,
+            request.account_id,
+            day,
+            request.account_capital,
+        )
         open_trades = (
-            repository.list_open_trades_for_strategy(strategy.id, day)
+            (
+                repository.list_open_trades_for_account(request.account_id, day)
+                if request.account_id is not None
+                else repository.list_open_trades_for_strategy(strategy.id, day)
+            )
             if result.route is not None
             else []
         )
@@ -105,7 +146,7 @@ def _screen(
                 result,
                 day,
                 open_trades,
-                account_capital=request.account_capital,
+                account_capital=effective_capital,
             )
             if result.route is not None and open_trades
             else []
@@ -147,6 +188,16 @@ def _screen(
                     ind = CROSS_ASSET_ETFS[code][1]
                 r["industry_l1"] = ind
         if decision is not None:
+            raw_cash = (
+                account_summary.get("current_cash")
+                if account_summary is not None
+                else None
+            )
+            raw_cal_date = (
+                account_summary.get("last_calibration_date")
+                if account_summary is not None
+                else None
+            )
             _, execution_summary = annotate_candidate_plan(
                 strategy,
                 flat_rows,
@@ -155,7 +206,22 @@ def _screen(
                 target_exposure=decision.target_exposure,
                 max_position_weight=decision.sub_strategy.max_position_weight,
                 max_industry_positions=decision.sub_strategy.max_industry_positions,
-                account_capital=request.account_capital,
+                account_capital=effective_capital,
+                account_id=request.account_id,
+                account_name=(
+                    str(account_summary["name"])
+                    if account_summary is not None
+                    else None
+                ),
+                ledger_cash=(
+                    float(raw_cash)
+                    if isinstance(raw_cash, (int, float))
+                    and not isinstance(raw_cash, bool)
+                    else None
+                ),
+                last_calibration_date=(
+                    raw_cal_date if isinstance(raw_cal_date, date) else None
+                ),
                 etf_target_weights=etf_target_weights or None,
             )
         else:
@@ -243,6 +309,7 @@ async def run_screening(
         context.store,
         context.repository,
         context.config.root,
+        context.config.database_path,
         payload,
     )
     return result
@@ -283,7 +350,9 @@ def _snapshot_detail(  # noqa: C901
     repository: WorkspaceRepository,
     store: ParquetStore,
     config_root: Path,
+    database_path: Path,
     *,
+    account_id: int | None = None,
     account_capital: float | None = None,
 ) -> dict[str, object] | None:
     snapshot = repository.get_screening_snapshot(snapshot_id)
@@ -294,7 +363,14 @@ def _snapshot_detail(  # noqa: C901
     candidates = snapshot["candidates"]
     assert isinstance(candidates, list)
     codes = [str(candidate["ts_code"]) for candidate in candidates]
-    open_trades = repository.list_open_trades_for_strategy(strategy_id, day)
+    effective_capital, account_summary = _resolve_account_context(
+        database_path, repository, store, account_id, day, account_capital
+    )
+    open_trades = (
+        repository.list_open_trades_for_account(account_id, day)
+        if account_id is not None
+        else repository.list_open_trades_for_strategy(strategy_id, day)
+    )
     references: dict[str, dict[str, object]] = {}
     prices: dict[str, dict[str, object]] = {}
     holding_advisories: list[dict[str, object]] = []
@@ -393,7 +469,7 @@ def _snapshot_detail(  # noqa: C901
                         screen,
                         day,
                         open_trades,
-                        account_capital=account_capital,
+                        account_capital=effective_capital,
                     )
                 if (
                     loaded.config.is_etf_allocation()
@@ -491,6 +567,16 @@ def _snapshot_detail(  # noqa: C901
     raw_tp = snapshot.get("target_positions")
     raw_te = snapshot.get("target_exposure")
     raw_mw = snapshot.get("max_position_weight")
+    raw_cash = (
+        account_summary.get("current_cash")
+        if account_summary is not None
+        else None
+    )
+    raw_cal_date = (
+        account_summary.get("last_calibration_date")
+        if account_summary is not None
+        else None
+    )
     annotated_candidates, execution_summary = annotate_candidate_plan(
         loaded.config if loaded is not None else None,
         enriched,
@@ -503,7 +589,20 @@ def _snapshot_detail(  # noqa: C901
             float(raw_mw) if isinstance(raw_mw, (int, float)) else None
         ),
         max_industry_positions=max_industry_positions,
-        account_capital=account_capital,
+        account_capital=effective_capital,
+        account_id=account_id,
+        account_name=(
+            str(account_summary["name"]) if account_summary is not None else None
+        ),
+        ledger_cash=(
+            float(raw_cash)
+            if isinstance(raw_cash, (int, float))
+            and not isinstance(raw_cash, bool)
+            else None
+        ),
+        last_calibration_date=(
+            raw_cal_date if isinstance(raw_cal_date, date) else None
+        ),
         etf_target_weights=etf_target_weights or None,
         limit_up_codes=limit_up_codes,
     )
@@ -527,6 +626,7 @@ def _snapshot_detail(  # noqa: C901
 async def get_screening_snapshot(
     request: Request,
     snapshot_id: int = PathParam(ge=1),
+    account_id: int | None = Query(default=None, ge=1),
     account_capital: float | None = Query(default=None, gt=0, le=1e12),
 ) -> dict[str, object]:
     context = request.app.state.context
@@ -536,6 +636,8 @@ async def get_screening_snapshot(
         context.repository,
         context.store,
         context.config.root,
+        context.config.database_path,
+        account_id=account_id,
         account_capital=account_capital,
     )
     if snapshot is None:

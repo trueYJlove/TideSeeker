@@ -19,8 +19,9 @@ from quant_engine.db.sqlite import DB_SCHEMA_VERSION, initialize_database, trans
 from quant_engine.factors.registry import FactorRegistry
 from quant_engine.strategy.schema import BUILTIN_STRATEGIES, parse_strategy
 
-# Portable business-record layout; v8 only changes excluded sync history.
-DB_VERSION = 7
+# Portable business-record layout; v10 adds trading_accounts, account_cash_flows,
+# and trade_journal.account_id.
+DB_VERSION = 8
 # Foreign-key order. Job envelopes, checkpoints, paths, messages and recovery
 # intents are not business data. Keep the provenance row used by coverage.
 TABLES = (
@@ -29,6 +30,8 @@ TABLES = (
     "daily_screening_snapshots",
     "screening_candidates",
     "screening_annotations",
+    "trading_accounts",
+    "account_cash_flows",
     "trade_journal",
     "backtest_runs",
     "sync_provenance",

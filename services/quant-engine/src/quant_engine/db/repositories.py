@@ -57,6 +57,7 @@ class ManualTrade:
     updated_at: str | None = None
     realized_return_source: Literal["UNKNOWN", "PENDING", "RAW", "ADJUSTED"] = "UNKNOWN"
     benchmark_source: Literal["UNKNOWN", "AUTO", "MANUAL"] = "UNKNOWN"
+    account_id: int | None = None
 
 
 def _public_sync_run(row: sqlite3.Row) -> dict[str, object]:
@@ -514,6 +515,77 @@ class WorkspaceRepository:
                 )
             ]
 
+    def list_open_trades_for_account(
+        self, account_id: int, as_of: date
+    ) -> list[dict[str, object]]:
+        day = as_of.isoformat()
+        with transaction(self._path) as db:
+            db.row_factory = sqlite3.Row
+            return [
+                dict(row)
+                for row in db.execute(
+                    """SELECT t.*, s.strategy_id AS linked_strategy_id
+                    FROM trade_journal t
+                    LEFT JOIN daily_screening_snapshots s ON s.id = t.snapshot_id
+                    WHERE t.account_id = ?
+                      AND t.entry_date <= ?
+                      AND (t.exit_date IS NULL OR t.exit_date > ?)
+                    ORDER BY t.entry_date ASC, t.id ASC""",
+                    (account_id, day, day),
+                )
+            ]
+
+    def get_trading_account(self, account_id: int) -> dict[str, object] | None:
+        return self._record(
+            "SELECT * FROM trading_accounts WHERE id=?", account_id
+        )
+
+    def list_trading_accounts(self) -> list[dict[str, object]]:
+        with transaction(self._path) as db:
+            db.row_factory = sqlite3.Row
+            return [
+                dict(row)
+                for row in db.execute(
+                    """SELECT * FROM trading_accounts
+                    ORDER BY is_default DESC, id ASC"""
+                )
+            ]
+
+    def list_account_cash_flows(
+        self, account_id: int, *, as_of: date | None = None
+    ) -> list[dict[str, object]]:
+        with transaction(self._path) as db:
+            db.row_factory = sqlite3.Row
+            if as_of is not None:
+                return [
+                    dict(row)
+                    for row in db.execute(
+                        """SELECT * FROM account_cash_flows
+                        WHERE account_id = ? AND flow_date <= ?
+                        ORDER BY flow_date ASC, id ASC""",
+                        (account_id, as_of.isoformat()),
+                    )
+                ]
+            return [
+                dict(row)
+                for row in db.execute(
+                    """SELECT * FROM account_cash_flows
+                    WHERE account_id = ?
+                    ORDER BY flow_date ASC, id ASC""",
+                    (account_id,),
+                )
+            ]
+
+    def unassigned_trade_counts(self) -> tuple[int, int]:
+        with transaction(self._path) as db:
+            row = db.execute(
+                """SELECT COUNT(*),
+                    COALESCE(SUM(CASE WHEN exit_date IS NULL THEN 1 ELSE 0 END), 0)
+                FROM trade_journal WHERE account_id IS NULL"""
+            ).fetchone()
+            assert row is not None
+            return int(row[0]), int(row[1])
+
     def list_backtest_runs(
         self,
         strategy_id: str | None,
@@ -856,35 +928,48 @@ class WorkspaceRepository:
                 (ts_code, entry_date, entry_price, entry_shares, exit_date, exit_price,
                  exit_shares, model_rank_at_entry, regime_at_entry, realized_return_pct,
                  benchmark_topk_return_pct, snapshot_id, note, created_at, updated_at,
-                 realized_return_source, benchmark_source)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                 realized_return_source, benchmark_source, account_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     trade.ts_code,
                     trade.entry_date.isoformat(),
-                    trade.entry_price,
+                    float(trade.entry_price),
                     trade.entry_shares,
                     trade.exit_date.isoformat()
                     if trade.exit_date is not None
                     else None,
-                    trade.exit_price,
+                    float(trade.exit_price)
+                    if trade.exit_price is not None
+                    else None,
                     trade.exit_shares,
                     trade.model_rank_at_entry,
                     trade.regime_at_entry,
-                    trade.realized_return_pct,
-                    trade.benchmark_topk_return_pct,
+                    float(trade.realized_return_pct)
+                    if trade.realized_return_pct is not None
+                    else None,
+                    float(trade.benchmark_topk_return_pct)
+                    if trade.benchmark_topk_return_pct is not None
+                    else None,
                     trade.snapshot_id,
                     trade.note,
                     trade.created_at or timestamp,
                     trade.updated_at or timestamp,
                     trade.realized_return_source,
                     trade.benchmark_source,
+                    trade.account_id,
                 ),
             )
             assert result.lastrowid is not None
             return result.lastrowid
 
     def journal_trade(self, trade_id: int) -> dict[str, object] | None:
-        return self._record("SELECT * FROM trade_journal WHERE id=?", trade_id)
+        return self._record(
+            """SELECT t.*, a.name AS account_name
+            FROM trade_journal t
+            LEFT JOIN trading_accounts a ON a.id = t.account_id
+            WHERE t.id=?""",
+            trade_id,
+        )
 
     def save_backtest(
         self,

@@ -123,6 +123,7 @@ class ScreeningRunRequest(_StrictModel):
         Literal["BULL_LARGE", "BULL_SMALL", "OSC_LARGE", "OSC_SMALL", "BEAR_RISK_OFF"]
         | None
     ) = None
+    account_id: int | None = Field(default=None, ge=1)
     account_capital: float | None = Field(
         default=None, gt=0, le=1e12, allow_inf_nan=False
     )
@@ -159,6 +160,7 @@ class JournalTradeCreateRequest(_StrictModel):
     exit_price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     exit_shares: int | None = Field(default=None, gt=0, strict=True)
     snapshot_id: int | None = Field(default=None, ge=1)
+    account_id: int | None = Field(default=None, ge=1)
     benchmark_topk_return_pct: float | None = Field(default=None, allow_inf_nan=False)
     note: str | None = Field(default=None, max_length=2000)
 
@@ -182,8 +184,78 @@ class JournalTradePatchRequest(_StrictModel):
     exit_date: date | None = None
     exit_price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     exit_shares: int | None = Field(default=None, gt=0)
+    account_id: int | None = Field(default=None, ge=1)
     benchmark_topk_return_pct: float | None = Field(default=None, allow_inf_nan=False)
     note: str | None = Field(default=None, max_length=2000)
+
+
+class TradingAccountCreateRequest(_StrictModel):
+    name: str = Field(min_length=1, max_length=64)
+    initial_capital: float = Field(gt=0, le=1e12, allow_inf_nan=False)
+    strategy_id: str | None = Field(default=None, pattern=FACTOR_ID_PATTERN)
+    include_fees: bool = True
+    is_default: bool = False
+    claim_unassigned_trades: bool = False
+    note: str | None = Field(default=None, max_length=500)
+
+    @field_validator("name")
+    @classmethod
+    def strip_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Account name cannot be blank")
+        return cleaned
+
+
+class TradingAccountUpdateRequest(_StrictModel):
+    name: str | None = Field(default=None, min_length=1, max_length=64)
+    initial_capital: float | None = Field(
+        default=None, gt=0, le=1e12, allow_inf_nan=False
+    )
+    strategy_id: str | None = Field(default=None, pattern=FACTOR_ID_PATTERN)
+    include_fees: bool | None = None
+    is_default: bool | None = None
+    note: str | None = Field(default=None, max_length=500)
+
+    @field_validator("name")
+    @classmethod
+    def strip_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Account name cannot be blank")
+        return cleaned
+
+    @model_validator(mode="after")
+    def require_update(self) -> Self:
+        if not self.model_fields_set:
+            raise ValueError("At least one account field must be provided")
+        return self
+
+
+class AccountCashFlowCreateRequest(_StrictModel):
+    flow_date: date
+    flow_type: Literal["DEPOSIT", "WITHDRAW"]
+    amount: float = Field(gt=0, le=1e12, allow_inf_nan=False)
+    note: str | None = Field(default=None, max_length=500)
+
+
+class TradingAccountCalibrateRequest(_StrictModel):
+    as_of_date: date
+    mode: Literal["equity", "cash"]
+    target_value: float = Field(ge=0, le=1e12, allow_inf_nan=False)
+    note: str | None = Field(default=None, max_length=500)
+
+    @model_validator(mode="after")
+    def validate_target(self) -> Self:
+        if self.mode == "equity" and self.target_value <= 0:
+            raise ValueError("Target net asset equity must be positive")
+        return self
+
+
+class TradingAccountClaimTradesRequest(_StrictModel):
+    strategy_id: str | None = Field(default=None, pattern=FACTOR_ID_PATTERN)
 
 
 class JournalTradePartialCloseRequest(_StrictModel):

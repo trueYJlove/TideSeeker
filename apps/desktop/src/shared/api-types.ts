@@ -380,6 +380,111 @@ export interface paths {
         patch: operations["updateScreeningCandidate"];
         trace?: never;
     };
+    "/api/v1/accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Trading Accounts */
+        get: operations["listTradingAccounts"];
+        put?: never;
+        /** Create Trading Account */
+        post: operations["createTradingAccount"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/{account_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Trading Account */
+        delete: operations["deleteTradingAccount"];
+        options?: never;
+        head?: never;
+        /** Update Trading Account */
+        patch: operations["updateTradingAccount"];
+        trace?: never;
+    };
+    "/api/v1/accounts/{account_id}/cash-flows": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Account Cash Flows */
+        get: operations["listAccountCashFlows"];
+        put?: never;
+        /** Create Account Cash Flow */
+        post: operations["createAccountCashFlow"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/{account_id}/calibrate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Calibrate Trading Account */
+        post: operations["calibrateTradingAccount"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/{account_id}/cash-flows/{flow_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Account Cash Flow */
+        delete: operations["deleteAccountCashFlow"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/{account_id}/claim-trades": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Claim Unassigned Trades */
+        post: operations["claimUnassignedTrades"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/journal/trades": {
         parameters: {
             query?: never;
@@ -643,6 +748,69 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AccountCashFlowCreateRequest */
+        AccountCashFlowCreateRequest: {
+            /**
+             * Flow Date
+             * Format: date
+             */
+            flow_date: string;
+            /**
+             * Flow Type
+             * @enum {string}
+             */
+            flow_type: "DEPOSIT" | "WITHDRAW";
+            /** Amount */
+            amount: number;
+            /** Note */
+            note?: string | null;
+        };
+        /** AccountCashFlowDeleteResponse */
+        AccountCashFlowDeleteResponse: {
+            /**
+             * Deleted
+             * @constant
+             */
+            deleted: true;
+            /** Id */
+            id: number;
+            account: components["schemas"]["TradingAccountSummary"];
+        };
+        /** AccountCashFlowItem */
+        AccountCashFlowItem: {
+            /** Id */
+            id: number;
+            /** Account Id */
+            account_id: number;
+            /**
+             * Flow Date
+             * Format: date
+             */
+            flow_date: string;
+            /**
+             * Flow Type
+             * @enum {string}
+             */
+            flow_type: "DEPOSIT" | "WITHDRAW" | "CALIBRATION";
+            /** Amount */
+            amount: number;
+            /** Note */
+            note?: string | null;
+            /** Created At */
+            created_at: string;
+        };
+        /** AccountCashFlowMutationResponse */
+        AccountCashFlowMutationResponse: {
+            cash_flow: components["schemas"]["AccountCashFlowItem"];
+            account: components["schemas"]["TradingAccountSummary"];
+        };
+        /** AccountCashFlowsResponse */
+        AccountCashFlowsResponse: {
+            /** Items */
+            items: components["schemas"]["AccountCashFlowItem"][];
+            /** Total */
+            total: number;
+        };
         /** ArchiveRequest */
         ArchiveRequest: {
             /** Archived */
@@ -1208,8 +1376,24 @@ export interface components {
         };
         /** ExecutionPlanSummary */
         ExecutionPlanSummary: {
+            /** Account Id */
+            account_id?: number | null;
+            /** Account Name */
+            account_name?: string | null;
             /** Account Capital */
             account_capital?: number | null;
+            /** Current Market Value */
+            current_market_value?: number | null;
+            /** Current Cash */
+            current_cash?: number | null;
+            /** Estimated Sell Proceeds */
+            estimated_sell_proceeds?: number | null;
+            /** Available Buy Budget */
+            available_buy_budget?: number | null;
+            /** Last Calibration Date */
+            last_calibration_date?: string | null;
+            /** Capital Warning */
+            capital_warning?: string | null;
             /**
              * Open Holdings Count
              * @default 0
@@ -1558,6 +1742,18 @@ export interface components {
         JournalPerformanceKpis: {
             /** Initial Capital */
             initial_capital: number;
+            /**
+             * Net Deposits
+             * @default 0
+             */
+            net_deposits: number;
+            /**
+             * Calibration Total
+             * @default 0
+             */
+            calibration_total: number;
+            /** Last Calibration Date */
+            last_calibration_date?: string | null;
             /** Current Equity */
             current_equity: number;
             /** Current Cash */
@@ -1609,6 +1805,10 @@ export interface components {
             has_trades: boolean;
             /** Strategy Id */
             strategy_id?: string | null;
+            /** Account Id */
+            account_id?: number | null;
+            /** Account Name */
+            account_name?: string | null;
             /**
              * Benchmark
              * @enum {string}
@@ -1728,6 +1928,8 @@ export interface components {
             exit_shares?: number | null;
             /** Snapshot Id */
             snapshot_id?: number | null;
+            /** Account Id */
+            account_id?: number | null;
             /** Benchmark Topk Return Pct */
             benchmark_topk_return_pct?: number | null;
             /** Note */
@@ -1793,6 +1995,10 @@ export interface components {
             benchmark_source: "UNKNOWN" | "AUTO" | "MANUAL";
             /** Strategy Id */
             strategy_id?: string | null;
+            /** Account Id */
+            account_id?: number | null;
+            /** Account Name */
+            account_name?: string | null;
             /** Name */
             name?: string | null;
         };
@@ -1823,6 +2029,8 @@ export interface components {
             exit_price?: number | null;
             /** Exit Shares */
             exit_shares?: number | null;
+            /** Account Id */
+            account_id?: number | null;
             /** Benchmark Topk Return Pct */
             benchmark_topk_return_pct?: number | null;
             /** Note */
@@ -2055,6 +2263,8 @@ export interface components {
             trade_date?: string | null;
             /** Manual Override */
             manual_override?: ("BULL_LARGE" | "BULL_SMALL" | "OSC_LARGE" | "OSC_SMALL" | "BEAR_RISK_OFF") | null;
+            /** Account Id */
+            account_id?: number | null;
             /** Account Capital */
             account_capital?: number | null;
         };
@@ -2814,6 +3024,166 @@ export interface components {
             volume: number;
             /** Amount */
             amount: number;
+        };
+        /** TradingAccountCalibrateRequest */
+        TradingAccountCalibrateRequest: {
+            /**
+             * As Of Date
+             * Format: date
+             */
+            as_of_date: string;
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "equity" | "cash";
+            /** Target Value */
+            target_value: number;
+            /** Note */
+            note?: string | null;
+        };
+        /** TradingAccountClaimTradesRequest */
+        TradingAccountClaimTradesRequest: {
+            /** Strategy Id */
+            strategy_id?: string | null;
+        };
+        /** TradingAccountClaimTradesResponse */
+        TradingAccountClaimTradesResponse: {
+            /** Claimed Count */
+            claimed_count: number;
+            account: components["schemas"]["TradingAccountSummary"];
+        };
+        /** TradingAccountCreateRequest */
+        TradingAccountCreateRequest: {
+            /** Name */
+            name: string;
+            /** Initial Capital */
+            initial_capital: number;
+            /** Strategy Id */
+            strategy_id?: string | null;
+            /**
+             * Include Fees
+             * @default true
+             */
+            include_fees: boolean;
+            /**
+             * Is Default
+             * @default false
+             */
+            is_default: boolean;
+            /**
+             * Claim Unassigned Trades
+             * @default false
+             */
+            claim_unassigned_trades: boolean;
+            /** Note */
+            note?: string | null;
+        };
+        /** TradingAccountDeleteResponse */
+        TradingAccountDeleteResponse: {
+            /**
+             * Deleted
+             * @constant
+             */
+            deleted: true;
+            /** Id */
+            id: number;
+        };
+        /** TradingAccountResponse */
+        TradingAccountResponse: {
+            account: components["schemas"]["TradingAccountSummary"];
+        };
+        /** TradingAccountSummary */
+        TradingAccountSummary: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Initial Capital */
+            initial_capital: number;
+            /** Strategy Id */
+            strategy_id?: string | null;
+            /** Include Fees */
+            include_fees: boolean;
+            /** Is Default */
+            is_default: boolean;
+            /** Note */
+            note?: string | null;
+            /** Created At */
+            created_at: string;
+            /** Updated At */
+            updated_at: string;
+            /** As Of Date */
+            as_of_date?: string | null;
+            /**
+             * Net Deposits
+             * @default 0
+             */
+            net_deposits: number;
+            /**
+             * Net Capital
+             * @default 0
+             */
+            net_capital: number;
+            /**
+             * Calibration Total
+             * @default 0
+             */
+            calibration_total: number;
+            /** Last Calibration Date */
+            last_calibration_date?: string | null;
+            /** Current Equity */
+            current_equity: number;
+            /** Current Cash */
+            current_cash: number;
+            /** Current Market Value */
+            current_market_value: number;
+            /** Current Exposure */
+            current_exposure: number;
+            /** Total Pnl */
+            total_pnl: number;
+            /** Total Return */
+            total_return: number;
+            /**
+             * Open Trades Count
+             * @default 0
+             */
+            open_trades_count: number;
+            /**
+             * Total Trades Count
+             * @default 0
+             */
+            total_trades_count: number;
+        };
+        /** TradingAccountUpdateRequest */
+        TradingAccountUpdateRequest: {
+            /** Name */
+            name?: string | null;
+            /** Initial Capital */
+            initial_capital?: number | null;
+            /** Strategy Id */
+            strategy_id?: string | null;
+            /** Include Fees */
+            include_fees?: boolean | null;
+            /** Is Default */
+            is_default?: boolean | null;
+            /** Note */
+            note?: string | null;
+        };
+        /** TradingAccountsResponse */
+        TradingAccountsResponse: {
+            /** Items */
+            items: components["schemas"]["TradingAccountSummary"][];
+            /**
+             * Unassigned Trades Count
+             * @default 0
+             */
+            unassigned_trades_count: number;
+            /**
+             * Unassigned Open Trades Count
+             * @default 0
+             */
+            unassigned_open_trades_count: number;
         };
         /** UniverseFilter */
         UniverseFilter: {
@@ -4957,6 +5327,7 @@ export interface operations {
     getScreeningSnapshot: {
         parameters: {
             query?: {
+                account_id?: number | null;
                 account_capital?: number | null;
             };
             header?: never;
@@ -5131,12 +5502,795 @@ export interface operations {
             };
         };
     };
+    listTradingAccounts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TradingAccountsResponse"];
+                };
+            };
+            /** @description Invalid argument */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden request */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    createTradingAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TradingAccountCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TradingAccountResponse"];
+                };
+            };
+            /** @description Invalid argument */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden request */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    deleteTradingAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TradingAccountDeleteResponse"];
+                };
+            };
+            /** @description Invalid argument */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden request */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    updateTradingAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TradingAccountUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TradingAccountResponse"];
+                };
+            };
+            /** @description Invalid argument */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden request */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    listAccountCashFlows: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountCashFlowsResponse"];
+                };
+            };
+            /** @description Invalid argument */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden request */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    createAccountCashFlow: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccountCashFlowCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountCashFlowMutationResponse"];
+                };
+            };
+            /** @description Invalid argument */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden request */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    calibrateTradingAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TradingAccountCalibrateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountCashFlowMutationResponse"];
+                };
+            };
+            /** @description Invalid argument */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden request */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    deleteAccountCashFlow: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: number;
+                flow_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountCashFlowDeleteResponse"];
+                };
+            };
+            /** @description Invalid argument */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden request */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    claimUnassignedTrades: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TradingAccountClaimTradesRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TradingAccountClaimTradesResponse"];
+                };
+            };
+            /** @description Invalid argument */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden request */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     listJournalTrades: {
         parameters: {
             query?: {
                 ts_code?: string | null;
                 strategy_id?: string | null;
                 status?: string;
+                account_id?: number | null;
                 regime?: string | null;
                 limit?: number;
                 offset?: number;
@@ -5312,6 +6466,7 @@ export interface operations {
         parameters: {
             query?: {
                 strategy_id?: string | null;
+                account_id?: number | null;
                 initial_capital?: number | null;
                 benchmark?: "000300.SH" | "000985.CSI";
                 include_fees?: boolean;

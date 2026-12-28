@@ -185,6 +185,7 @@ async def list_journal_trades(
     status_filter: str = Query(
         default="ALL", alias="status", pattern="^(ALL|OPEN|CLOSED)$"
     ),
+    account_id: int | None = Query(default=None, ge=1),
     regime: str | None = Query(default=None, max_length=32),
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
@@ -202,6 +203,9 @@ async def list_journal_trades(
     if strategy_id is not None:
         clauses.append("s.strategy_id=?")
         params.append(strategy_id)
+    if account_id is not None:
+        clauses.append("t.account_id=?")
+        params.append(account_id)
     if status_filter == "OPEN":
         clauses.append("t.exit_date IS NULL")
     elif status_filter == "CLOSED":
@@ -213,6 +217,7 @@ async def list_journal_trades(
     join_sql = (
         " FROM trade_journal t"
         " LEFT JOIN daily_screening_snapshots s ON s.id = t.snapshot_id"
+        " LEFT JOIN trading_accounts a ON a.id = t.account_id"
     )
 
     def query() -> dict[str, object]:
@@ -238,7 +243,8 @@ async def list_journal_trades(
             rows = [
                 dict(row)
                 for row in db.execute(
-                    f"""SELECT t.*, s.strategy_id AS strategy_id
+                    f"""SELECT t.*, s.strategy_id AS strategy_id,
+                        a.name AS account_name
                     {join_sql}{where}
                     ORDER BY t.entry_date DESC, t.id DESC LIMIT ? OFFSET ?""",
                     [*params, limit, offset],
@@ -270,6 +276,7 @@ async def list_journal_trades(
 async def get_journal_performance(
     request: Request,
     strategy_id: str | None = None,
+    account_id: int | None = Query(default=None, ge=1),
     initial_capital: float | None = Query(default=None, gt=0, le=1e12),
     benchmark: Literal["000300.SH", "000985.CSI"] = Query(default="000300.SH"),
     include_fees: bool = Query(default=True),
@@ -277,15 +284,24 @@ async def get_journal_performance(
     if strategy_id is not None:
         validate_strategy_id(strategy_id)
     context = request.app.state.context
-    return await to_thread(
-        compute_journal_performance,
-        context.config.database_path,
-        context.store,
-        strategy_id=strategy_id,
-        initial_capital=initial_capital,
-        benchmark=benchmark,
-        include_fees=include_fees,
-    )
+
+    def run_perf() -> dict[str, object]:
+        try:
+            return compute_journal_performance(
+                context.config.database_path,
+                context.store,
+                strategy_id=strategy_id,
+                account_id=account_id,
+                initial_capital=initial_capital,
+                benchmark=benchmark,
+                include_fees=include_fees,
+            )
+        except LookupError as error:
+            raise ApiError(
+                404, "RESOURCE_NOT_FOUND", f"Trading account not found: {account_id}"
+            ) from error
+
+    return await to_thread(run_perf)
 
 
 @router.post(
@@ -308,10 +324,23 @@ async def batch_create_journal_trades(
         snap_ids = sorted(
             {item.snapshot_id for item in payload.items if item.snapshot_id is not None}
         )
-        # Phase 1: short read transaction to validate snapshots and capture metadata.
-        if snap_ids:
+        # Phase 1: short read transaction to validate snapshots/accounts and metadata.
+        acc_ids = sorted(
+            {item.account_id for item in payload.items if item.account_id is not None}
+        )
+        if snap_ids or acc_ids:
             with transaction(context.config.database_path) as db:
                 db.row_factory = sqlite3.Row
+                for aid in acc_ids:
+                    acc_row = db.execute(
+                        "SELECT id FROM trading_accounts WHERE id=?", (aid,)
+                    ).fetchone()
+                    if acc_row is None:
+                        raise ApiError(
+                            404,
+                            "RESOURCE_NOT_FOUND",
+                            f"Trading account not found: {aid}",
+                        )
                 for sid in snap_ids:
                     snapshot = db.execute(
                         """SELECT trade_date, effective_regime
@@ -385,21 +414,22 @@ async def batch_create_journal_trades(
                 (
                     item.ts_code,
                     item.entry_date.isoformat(),
-                    item.entry_price,
+                    float(item.entry_price),
                     item.entry_shares,
                     item.exit_date.isoformat() if item.exit_date else None,
-                    item.exit_price,
+                    float(item.exit_price) if item.exit_price is not None else None,
                     item.exit_shares,
                     rank,
                     regime,
-                    realized,
-                    benchmark,
+                    float(realized) if realized is not None else None,
+                    float(benchmark) if benchmark is not None else None,
                     item.snapshot_id,
                     item.note,
                     now,
                     now,
                     realized_source,
                     benchmark_source,
+                    item.account_id,
                 )
             )
 
@@ -415,8 +445,10 @@ async def batch_create_journal_trades(
                             model_rank_at_entry, regime_at_entry,
                             realized_return_pct, benchmark_topk_return_pct,
                             snapshot_id, note, created_at, updated_at,
-                            realized_return_source, benchmark_source
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                            realized_return_source, benchmark_source, account_id
+                        ) VALUES (
+                            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                        )""",
                         row_values,
                     )
                     if cursor.lastrowid is not None:
@@ -471,6 +503,13 @@ async def create_journal_trade(
         benchmark_source: Literal["AUTO", "MANUAL"] = (
             "AUTO" if benchmark is None else "MANUAL"
         )
+        if payload.account_id is not None:
+            if context.repository.get_trading_account(payload.account_id) is None:
+                raise ApiError(
+                    404,
+                    "RESOURCE_NOT_FOUND",
+                    f"Trading account not found: {payload.account_id}",
+                )
         if payload.snapshot_id is not None:
             with transaction(context.config.database_path) as db:
                 db.row_factory = sqlite3.Row
@@ -534,6 +573,7 @@ async def create_journal_trade(
                 benchmark_source=benchmark_source,
                 realized_return_source=realized_source,
                 snapshot_id=payload.snapshot_id,
+                account_id=payload.account_id,
                 note=payload.note,
                 created_at=now,
                 updated_at=now,
@@ -565,6 +605,14 @@ async def update_journal_trade(
         if old is None:
             raise ApiError(404, "RESOURCE_NOT_FOUND", "Journal trade not found")
         values = payload.model_dump(exclude_unset=True)
+        if "account_id" in values and values["account_id"] is not None:
+            acc_id = int(values["account_id"])
+            if context.repository.get_trading_account(acc_id) is None:
+                raise ApiError(
+                    404,
+                    "RESOURCE_NOT_FOUND",
+                    f"Trading account not found: {values['account_id']}",
+                )
         entry_date = date.fromisoformat(str(old["entry_date"]))
         exit_date = values.get("exit_date", old["exit_date"])
         exit_price = values.get("exit_price", old["exit_price"])
@@ -625,7 +673,9 @@ async def update_journal_trade(
             ).fetchone()
             if current is None:
                 raise ApiError(404, "RESOURCE_NOT_FOUND", "Journal trade not found")
-            if dict(current) != old:
+            current_dict = dict(current)
+            old_raw = {k: v for k, v in old.items() if k != "account_name"}
+            if current_dict != old_raw:
                 raise ApiError(409, "CONFLICT", "Journal trade changed during update")
             db.execute(
                 f"UPDATE trade_journal SET {assignments} WHERE id=?",
@@ -704,7 +754,8 @@ async def partial_close_journal_trade(
             ).fetchone()
             if current is None:
                 raise ApiError(404, "RESOURCE_NOT_FOUND", "Journal trade not found")
-            if dict(current) != old:
+            old_raw = {k: v for k, v in old.items() if k != "account_name"}
+            if dict(current) != old_raw:
                 raise ApiError(409, "CONFLICT", "Journal trade changed during update")
             if payload.exit_shares == old_entry_shares:
                 db.execute(
@@ -714,11 +765,11 @@ async def partial_close_journal_trade(
                     benchmark_source=?, note=?, updated_at=? WHERE id=?""",
                     (
                         exit_text,
-                        payload.exit_price,
+                        float(payload.exit_price),
                         payload.exit_shares,
-                        realized,
+                        float(realized) if realized is not None else None,
                         realized_source,
-                        benchmark,
+                        float(benchmark) if benchmark is not None else None,
                         benchmark_source,
                         close_note,
                         now,
@@ -741,26 +792,27 @@ async def partial_close_journal_trade(
                         model_rank_at_entry, regime_at_entry,
                         realized_return_pct, benchmark_topk_return_pct,
                         snapshot_id, note, created_at, updated_at,
-                        realized_return_source, benchmark_source
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        realized_return_source, benchmark_source, account_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         old["ts_code"],
                         old["entry_date"],
-                        old["entry_price"],
+                        float(old["entry_price"]),
                         payload.exit_shares,
                         exit_text,
-                        payload.exit_price,
+                        float(payload.exit_price),
                         payload.exit_shares,
                         old.get("model_rank_at_entry"),
                         old.get("regime_at_entry"),
-                        realized,
-                        benchmark,
+                        float(realized) if realized is not None else None,
+                        float(benchmark) if benchmark is not None else None,
                         snapshot_id,
                         close_note,
                         now,
                         now,
                         realized_source,
                         benchmark_source,
+                        old.get("account_id"),
                     ),
                 )
                 closed_id = int(cursor.lastrowid) if cursor.lastrowid is not None else 0

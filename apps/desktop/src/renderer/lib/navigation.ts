@@ -17,6 +17,13 @@ export interface JournalDraft {
   signalDate?: string;
   entryPrice?: number | null;
   entryShares?: number | null;
+  accountId?: number | null;
+}
+
+export interface AccountFocusIntent {
+  accountId?: number | null;
+  action?: 'create' | 'calibrate';
+  strategyId?: string;
 }
 
 export type JournalTab = 'trades' | 'data';

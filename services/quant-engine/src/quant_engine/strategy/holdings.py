@@ -645,7 +645,7 @@ def evaluate_open_holdings(  # noqa: C901
                 else:
                     item["reason_text"] = (
                         f"目标风险平价权重 {tw * 100:.1f}%"
-                        "（填写参考总资金可核算减仓股数），建议继续持有。"
+                        "（关联实盘账户后可核算减仓股数），建议继续持有。"
                     )
             continue
 
@@ -716,7 +716,8 @@ def evaluate_open_holdings(  # noqa: C901
                 item["reason_text"] = (
                     f"波动率控仓生效（建议总仓位 {round(target_exposure * 100)}%）："
                     f"若当前满仓，约需减仓 {round(trim_ratio * 100)}%（超出死区 "
-                    f"{deadband_pct}% 时触发）。填写参考总资金可精确计算减仓股数。"
+                    f"{deadband_pct}% 时触发）。"
+                    "关联实盘账户后可按实际净资产精确计算减仓股数。"
                 )
                 continue
 
@@ -823,6 +824,10 @@ def annotate_candidate_plan(  # noqa: C901
     max_position_weight: float | None,
     max_industry_positions: int | None,
     account_capital: float | None = None,
+    account_id: int | None = None,
+    account_name: str | None = None,
+    ledger_cash: float | None = None,
+    last_calibration_date: date | None = None,
     etf_target_weights: Mapping[str, float] | None = None,
     limit_up_codes: set[str] | None = None,
 ) -> tuple[list[dict[str, object]], dict[str, object]]:
@@ -1114,8 +1119,36 @@ def annotate_candidate_plan(  # noqa: C901
             "顺延替补（仅当前排次日一字涨停或停牌无法成交时按序递补）。"
         )
 
+    capital_warning: str | None = None
+    if capital is not None and (
+        capital < open_mv - 0.01
+        or (ledger_cash is not None and ledger_cash < -0.01)
+    ):
+        capital_warning = (
+            "账户净资产低于当前持仓市值或现金为负，请前往账户区核对出入金或校准净资产。"
+        )
     summary: dict[str, object] = {
+        "account_id": account_id,
+        "account_name": account_name,
         "account_capital": capital,
+        "current_market_value": (
+            round(open_mv, 2) if (holding_advisories or capital is not None) else None
+        ),
+        "current_cash": (
+            round(ledger_cash, 2)
+            if ledger_cash is not None
+            else (round(capital - open_mv, 2) if capital is not None else None)
+        ),
+        "estimated_sell_proceeds": (
+            round(max(0.0, open_mv - post_sell_mv), 2) if holding_advisories else 0.0
+        ),
+        "available_buy_budget": (
+            round(max(0.0, capital * eff_target_exposure - post_sell_mv), 2)
+            if capital is not None
+            else None
+        ),
+        "last_calibration_date": last_calibration_date,
+        "capital_warning": capital_warning,
         "open_holdings_count": len(holding_advisories),
         "sell_holdings_count": sell_count,
         "trim_holdings_count": trim_count,

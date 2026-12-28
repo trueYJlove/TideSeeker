@@ -11,6 +11,7 @@ import { StockPicker } from '../../components/StockPicker';
 import { STOCK_CODE, stockQuery } from '../../lib/stock-search';
 import { ErrorBanner } from '../../components/ErrorBanner';
 import { useConfirmation } from '../../components/ConfirmationDialog';
+import { AccountsPanel } from './AccountsPanel';
 import { DailyRecords } from './DailyRecords';
 import { PerformancePanel } from './PerformancePanel';
 import { SyncHistory } from './SyncHistory';
@@ -19,10 +20,11 @@ import { SyncForm } from '../../components/SyncForm';
 import { regimeLabel } from '../../components/RegimeBadge';
 import { ApiRequestError, requireApiData, requireDeletion } from '../../lib/api-client';
 import { useJobStore } from '../../lib/job-store';
-import type { JournalDraft, JournalTab, StockContext } from '../../lib/navigation';
+import type { AccountFocusIntent, JournalDraft, JournalTab, StockContext } from '../../lib/navigation';
 
 const TRADE_LIMIT = 100;
 const EMPTY_STRATEGIES: components['schemas']['StrategyMetadata'][] = [];
+const EMPTY_ACCOUNTS: components['schemas']['TradingAccountSummary'][] = [];
 const CAP_WRITE_LABELS: Record<string, string> = {
   NATIVE: '数据源直接提供',
   DERIVED_PE_TTM: '按 PE 推算',
@@ -45,6 +47,7 @@ type FormState = {
   exitShares: string;
   note: string;
   snapshotId: number | null;
+  accountId: string;
   signalDate: string;
 };
 
@@ -53,13 +56,15 @@ interface JournalDataCenterPageProps {
   onTabChange: (tab: JournalTab) => void;
   draft: JournalDraft | null;
   onConsumeDraft: () => void;
+  accountFocus?: AccountFocusIntent | null;
+  onConsumeAccountFocus?: () => void;
   onOpenStock: (context: StockContext) => void;
   onCompareBacktest?: (preset: { strategyId: string; startDate?: string; endDate?: string; initialCash?: number }) => void;
 }
 
 const EMPTY_FORM: FormState = {
   tsCode: '', entryDate: '', entryPrice: '', entryShares: '', exitDate: '', exitPrice: '',
-  exitShares: '', note: '', snapshotId: null, signalDate: '',
+  exitShares: '', note: '', snapshotId: null, accountId: '', signalDate: '',
 };
 
 function today(): string {
@@ -110,7 +115,7 @@ function CoverageTile({ label, value, detail }: { label: string; value: string; 
   return <div className="kpi-cell"><div className="text-xs font-medium text-muted">{label}</div><div className="mt-1.5 text-base font-semibold tabular-nums text-ink">{value}</div><div className="mt-1 text-xs leading-5 text-muted">{detail}</div></div>;
 }
 
-export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsumeDraft, onOpenStock, onCompareBacktest }: JournalDataCenterPageProps) {
+export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsumeDraft, accountFocus, onConsumeAccountFocus, onOpenStock, onCompareBacktest }: JournalDataCenterPageProps) {
   const { engine, syncBlocked } = useJobStore();
   const ready = engine.status === 'READY';
   const queryClient = useQueryClient();
@@ -119,6 +124,8 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
   const [filterInput, setFilterInput] = useState('');
   const [tsCodeFilter, setTsCodeFilter] = useState('');
   const [strategyFilter, setStrategyFilter] = useState('');
+  const [selectedAccountId, setSelectedAccountId] = useState<number | null>(null);
+  const userChoseAllRef = useRef(false);
   const [status, setStatus] = useState<TradeStatus>('ALL');
   const [regime, setRegime] = useState('');
   const [formOpen, setFormOpen] = useState(false);
@@ -158,14 +165,35 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
     enabled: ready && activeTab === 'trades' && typeof window.tideseeker?.api?.listStrategies === 'function',
     retry: false,
   });
+  const accountsQuery = useQuery({
+    queryKey: ['trading-accounts'],
+    queryFn: () => requireApiData(window.tideseeker.api.listTradingAccounts()),
+    enabled: ready && activeTab === 'trades' && typeof window.tideseeker?.api?.listTradingAccounts === 'function',
+    retry: false,
+  });
+  const accounts = accountsQuery.data?.items ?? EMPTY_ACCOUNTS;
+  const selectedAccount = selectedAccountId !== null ? accounts.find((a) => a.id === selectedAccountId) ?? null : null;
+
+  useEffect(() => {
+    if (!accounts.length) {
+      if (selectedAccountId !== null) setSelectedAccountId(null);
+      return;
+    }
+    if (selectedAccountId !== null && accounts.some((a) => a.id === selectedAccountId)) return;
+    if (userChoseAllRef.current && selectedAccountId === null) return;
+    const defaultAcc = accounts.find((a) => a.is_default) ?? accounts[0]!;
+    setSelectedAccountId(defaultAcc.id);
+  }, [accounts, selectedAccountId]);
+
   const tradesQuery = useQuery({
-    queryKey: ['journal-trades', tsCodeFilter, strategyFilter, status, regime, tradeOffset],
+    queryKey: ['journal-trades', selectedAccountId, tsCodeFilter, strategyFilter, status, regime, tradeOffset],
     queryFn: () => requireApiData(window.tideseeker.api.listJournalTrades({
       limit: TRADE_LIMIT,
       offset: tradeOffset,
       status,
+      ...(selectedAccountId !== null ? { account_id: selectedAccountId } : {}),
       ...(tsCodeFilter ? { ts_code: tsCodeFilter } : {}),
-      ...(strategyFilter ? { strategy_id: strategyFilter } : {}),
+      ...(strategyFilter && selectedAccountId === null ? { strategy_id: strategyFilter } : {}),
       ...(regime ? { regime } : {}),
     })),
     enabled: ready && activeTab === 'trades',
@@ -185,12 +213,13 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
       entryPrice: typeof draft.entryPrice === 'number' && Number.isFinite(draft.entryPrice) && draft.entryPrice > 0 ? String(draft.entryPrice) : '',
       entryShares: typeof draft.entryShares === 'number' && Number.isSafeInteger(draft.entryShares) && draft.entryShares > 0 ? String(draft.entryShares) : '',
       snapshotId: draft.snapshotId ?? null,
+      accountId: draft.accountId ? String(draft.accountId) : (selectedAccountId !== null ? String(selectedAccountId) : ''),
       signalDate: draft.signalDate ?? '',
     });
     setFormError(null);
     setFormOpen(true);
     onConsumeDraft();
-  }, [draft, onConsumeDraft]);
+  }, [draft, onConsumeDraft, selectedAccountId]);
 
   const tradeTotal = tradesQuery.data?.total;
   useEffect(() => {
@@ -207,7 +236,11 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
   const openCreateForm = () => {
     setEditingTrade(null);
     setEditingFromPosition(false);
-    setForm({ ...EMPTY_FORM, entryDate: today() });
+    setForm({
+      ...EMPTY_FORM,
+      entryDate: today(),
+      accountId: selectedAccountId !== null ? String(selectedAccountId) : '',
+    });
     setFormError(null);
     setFormOpen(true);
   };
@@ -224,6 +257,7 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
       exitShares: trade.exit_shares === null ? '' : String(trade.exit_shares),
       note: trade.note ?? '',
       snapshotId: trade.snapshot_id,
+      accountId: trade.account_id ? String(trade.account_id) : '',
       signalDate: '',
     });
     setFormError(null);
@@ -232,6 +266,7 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
 
   const invalidateTrades = async () => {
     await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['trading-accounts'] }),
       queryClient.invalidateQueries({ queryKey: ['journal-trades'] }),
       queryClient.invalidateQueries({ queryKey: ['journal-performance'] }),
       queryClient.invalidateQueries({ queryKey: ['stock-attribution'] }),
@@ -289,6 +324,7 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
       return;
     }
 
+    const parsedAccountId = form.accountId ? positiveInteger(form.accountId) : null;
     setSaving(true);
     try {
       if (editingTrade) {
@@ -305,6 +341,7 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
             exit_date: exitDate,
             exit_price: hasAllExit ? exitPrice : null,
             exit_shares: hasAllExit ? exitShares : null,
+            ...(parsedAccountId !== null || editingTrade.account_id ? { account_id: parsedAccountId } : {}),
             ...(!editingFromPosition || trimmedNote.length > 0 ? { note: trimmedNote || null } : {}),
           }));
         }
@@ -316,6 +353,7 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
           entry_shares: entryShares,
           ...(hasAllExit ? { exit_date: exitDate, exit_price: exitPrice, exit_shares: exitShares } : {}),
           ...(form.snapshotId !== null && form.signalCode === tsCode ? { snapshot_id: form.snapshotId } : {}),
+          ...(parsedAccountId !== null ? { account_id: parsedAccountId } : {}),
           note: form.note.trim() || null,
         }));
       }
@@ -368,8 +406,26 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
 
       {activeTab === 'trades' ? (
         <section aria-label="人工交易复盘">
+          <AccountsPanel
+            ready={ready}
+            accounts={accounts}
+            loading={accountsQuery.isLoading && ready}
+            errorMessage={accountsQuery.error ? (toApiError(accountsQuery.error, '无法读取实盘账户列表。')?.message ?? null) : null}
+            strategies={strategiesQuery.data?.items ?? EMPTY_STRATEGIES}
+            selectedAccountId={selectedAccountId}
+            onSelectAccount={(id) => {
+              userChoseAllRef.current = id === null;
+              setTradeOffset(0);
+              setSelectedAccountId(id);
+            }}
+            unassignedCount={accountsQuery.data?.unassigned_trades_count ?? 0}
+            unassignedOpenCount={accountsQuery.data?.unassigned_open_trades_count ?? 0}
+            accountFocus={accountFocus ?? null}
+            {...(onConsumeAccountFocus ? { onConsumeAccountFocus } : {})}
+          />
           <PerformancePanel
             ready={ready}
+            selectedAccount={selectedAccount}
             strategyId={strategyFilter}
             onStrategyChange={(value) => { setTradeOffset(0); setStrategyFilter(value); }}
             strategies={strategiesQuery.data?.items ?? EMPTY_STRATEGIES}
@@ -451,7 +507,11 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
                               {trade.name && <span className="text-ink">{trade.name}</span>}
                               <span className={`rounded px-1.5 py-0.5 text-xs font-medium ${trade.exit_date ? 'bg-surface-raised text-muted' : 'bg-status-ok-soft text-status-ok'}`}>{trade.exit_date ? '已平仓' : '持仓中'}</span>
                             </div>
-                            <div className="mt-0.5 text-xs tabular-nums text-muted">{formatNullableNumber(trade.entry_shares, 0)} 股{trade.strategy_id ? ` · ${trade.strategy_id}` : ''}</div>
+                            <div className="mt-0.5 text-xs tabular-nums text-muted">
+                              {formatNullableNumber(trade.entry_shares, 0)} 股
+                              {trade.strategy_id ? ` · ${trade.strategy_id}` : ''}
+                              {selectedAccountId === null && trade.account_name ? ` · ${trade.account_name}` : ''}
+                            </div>
                           </td>
                           <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">{trade.entry_date}<div className="mt-0.5 text-muted">¥{formatFixedNumber(trade.entry_price, 2)}</div></td>
                           <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">{trade.exit_date ?? '—'}<div className="mt-0.5 text-muted">{trade.exit_price === null ? '—' : `¥${formatFixedNumber(trade.exit_price, 2)}`}</div></td>
@@ -549,14 +609,15 @@ export function JournalDataCenterPage({ activeTab, onTabChange, draft, onConsume
         </section>
       )}
 
-      {formOpen && <TradeDialog form={form} setForm={setForm} editingTrade={editingTrade} signalDate={form.signalCode === stockQuery(form.tsCode) ? form.signalDate : ''} saving={saving} error={formError} onClose={() => { setFormOpen(false); setEditingTrade(null); setFormError(null); }} onSubmit={saveTrade} />}
+      {formOpen && <TradeDialog form={form} setForm={setForm} accounts={accounts} editingTrade={editingTrade} signalDate={form.signalCode === stockQuery(form.tsCode) ? form.signalDate : ''} saving={saving} error={formError} onClose={() => { setFormOpen(false); setEditingTrade(null); setFormError(null); }} onSubmit={saveTrade} />}
     </div>
   );
 }
 
-function TradeDialog({ form, setForm, editingTrade, signalDate, saving, error, onClose, onSubmit }: {
+function TradeDialog({ form, setForm, accounts, editingTrade, signalDate, saving, error, onClose, onSubmit }: {
   form: FormState;
   setForm: React.Dispatch<React.SetStateAction<FormState>>;
+  accounts: components['schemas']['TradingAccountSummary'][];
   editingTrade: JournalTrade | null;
   signalDate?: string;
   saving: boolean;
@@ -580,6 +641,19 @@ function TradeDialog({ form, setForm, editingTrade, signalDate, saving, error, o
             <label className="field-label">平仓日（可选）<input className="field-input" type="date" value={form.exitDate} min={form.entryDate || undefined} onChange={(event) => set('exitDate', event.target.value)} /></label>
             <label className="field-label">平仓价格（可选）<input className="field-input" type="number" min="0.01" step="0.01" value={form.exitPrice} onChange={(event) => set('exitPrice', event.target.value)} /></label>
             <label className="field-label">平仓股数（可选）<input className="field-input" type="number" min="1" step="1" value={form.exitShares} onChange={(event) => set('exitShares', event.target.value)} /></label>
+            {accounts.length > 0 && (
+              <label className="field-label sm:col-span-3">
+                归属账户
+                <select className="field-input" value={form.accountId} onChange={(event) => set('accountId', event.target.value)}>
+                  <option value="">不归属特定账户</option>
+                  {accounts.map((acc) => (
+                    <option key={acc.id} value={String(acc.id)}>
+                      {acc.name}{acc.strategy_id ? ` · ${acc.strategy_id}` : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
           </fieldset>
           <label className="field-label">备注<textarea disabled={saving} className="field-input min-h-24 resize-y py-2" value={form.note} maxLength={2000} onChange={(event) => set('note', event.target.value)} placeholder="成交背景、复盘要点或调整说明" /></label>
           {error && <p className="rounded-lg border border-status-danger/30 bg-status-danger-soft px-3 py-2 text-xs text-status-danger" role="alert">{error}</p>}

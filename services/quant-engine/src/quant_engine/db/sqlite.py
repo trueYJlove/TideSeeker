@@ -234,6 +234,36 @@ _MIGRATIONS = (
     (
         "ALTER TABLE daily_screening_snapshots ADD COLUMN guidance_json TEXT",
     ),
+    (
+        """CREATE TABLE trading_accounts (
+            id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            initial_capital REAL NOT NULL CHECK (initial_capital > 0),
+            strategy_id TEXT,
+            include_fees INTEGER NOT NULL DEFAULT 1 CHECK (include_fees IN (0, 1)),
+            is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+            note TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )""",
+        """CREATE TABLE account_cash_flows (
+            id INTEGER PRIMARY KEY,
+            account_id INTEGER NOT NULL
+                REFERENCES trading_accounts(id) ON DELETE CASCADE,
+            flow_date TEXT NOT NULL,
+            flow_type TEXT NOT NULL
+                CHECK (flow_type IN ('DEPOSIT', 'WITHDRAW', 'CALIBRATION')),
+            amount REAL NOT NULL,
+            note TEXT,
+            created_at TEXT NOT NULL
+        )""",
+        "CREATE INDEX idx_account_cash_flows_account_date "
+        "ON account_cash_flows (account_id, flow_date ASC, id ASC)",
+        "ALTER TABLE trade_journal ADD COLUMN account_id INTEGER "
+        "REFERENCES trading_accounts(id) ON DELETE SET NULL",
+        "CREATE INDEX idx_trade_journal_account_id "
+        "ON trade_journal (account_id, entry_date DESC, id DESC)",
+    ),
 )
 
 

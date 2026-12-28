@@ -10,7 +10,7 @@ import { TodayDashboardPage } from './pages/TodayDashboard';
 import { StockDetailPage } from './pages/StockDetail';
 import { StrategyStudioPage } from './pages/StrategyStudio';
 import { JournalDataCenterPage } from './pages/JournalDataCenter';
-import { DEFAULT_HISTORY_VIEW, DEFAULT_SNAPSHOT_VIEW, type JournalDraft, type JournalTab, type NavigationGuard, type Page, type StockContext } from './lib/navigation';
+import { DEFAULT_HISTORY_VIEW, DEFAULT_SNAPSHOT_VIEW, type AccountFocusIntent, type JournalDraft, type JournalTab, type NavigationGuard, type Page, type StockContext } from './lib/navigation';
 
 const SIDEBAR_STORAGE_KEY = 'tideseeker.sidebarCollapsed';
 
@@ -44,6 +44,7 @@ export function App() {
   const [activePage, setActivePage] = useState<Page>('backtest');
   const [stockContext, setStockContext] = useState<StockContext | null>(null);
   const [journalDraft, setJournalDraft] = useState<JournalDraft | null>(null);
+  const [accountFocus, setAccountFocus] = useState<AccountFocusIntent | null>(null);
   const [journalTab, setJournalTab] = useState<JournalTab>('trades');
   const [snapshotView, setSnapshotView] = useState(DEFAULT_SNAPSHOT_VIEW);
   const [selectedSnapshotId, setSelectedSnapshotId] = useState<number | null>(null);
@@ -87,6 +88,11 @@ export function App() {
     setJournalTab('trades');
     setJournalDraft(draft);
   });
+  const openAccounts = (intent?: AccountFocusIntent) => navigate('journal', () => {
+    setJournalTab('trades');
+    setAccountFocus(intent ?? {});
+  });
+  const consumeAccountFocus = useCallback(() => setAccountFocus(null), []);
   const openDataCenter = () => navigate('journal', () => setJournalTab('data'));
   const openBacktestWithStrategy = (strategyId: string) => navigate('backtest', () => setBacktestPreset({ strategyId }));
   const openBacktestWithPreset = (preset: { strategyId: string; startDate?: string; endDate?: string; initialCash?: number }) => navigate('backtest', () => setBacktestPreset(preset));
@@ -203,6 +209,7 @@ export function App() {
                 onOpenStock={openStock}
                 onCreateJournalDraft={openJournalDraft}
                 onOpenJournal={() => navigate('journal', () => setJournalTab('trades'))}
+                onOpenAccounts={openAccounts}
               />
             )}
             {activePage === 'stock' && (
@@ -226,6 +233,8 @@ export function App() {
                 onTabChange={setJournalTab}
                 draft={journalDraft}
                 onConsumeDraft={() => setJournalDraft(null)}
+                accountFocus={accountFocus}
+                onConsumeAccountFocus={consumeAccountFocus}
                 onOpenStock={openStock}
                 onCompareBacktest={openBacktestWithPreset}
               />

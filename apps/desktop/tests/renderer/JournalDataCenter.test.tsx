@@ -96,6 +96,15 @@ function defaultApi(initialTrades: Trade[] = []) {
     getDataSyncRun: vi.fn<ApiMethods['getDataSyncRun']>(), startDataSync: vi.fn(), getSystemHealth: vi.fn(), getJob: vi.fn(), cancelJob: vi.fn(),
     getLatestRegime: vi.fn(),
     listStrategies: vi.fn(async () => ({ data: { items: [], total: 0 } })),
+    listTradingAccounts: vi.fn(async () => ({ data: { items: [], unassigned_trades_count: 0, unassigned_open_trades_count: 0 } })),
+    createTradingAccount: vi.fn(),
+    updateTradingAccount: vi.fn(),
+    deleteTradingAccount: vi.fn(),
+    listAccountCashFlows: vi.fn(async () => ({ data: { items: [], total: 0 } })),
+    createAccountCashFlow: vi.fn(),
+    calibrateTradingAccount: vi.fn(),
+    deleteAccountCashFlow: vi.fn(),
+    claimUnassignedTrades: vi.fn(),
     getJournalPerformance: vi.fn(async () => ({ data: {
       has_trades: false, strategy_id: null, benchmark: '000300.SH', include_fees: true,
       start_date: null, end_date: null, capital_source: 'NONE', warnings: [],
@@ -633,33 +642,40 @@ describe('JournalDataCenter', () => {
     expect(screen.getByRole('cell', { name: '大盘趋势' })).toBeTruthy();
   });
 
-  it('inherits saved single-strategy capital in all-strategies mode and shows first-day state without empty chart', async () => {
-    window.localStorage.setItem('tideseeker.strategyCapital.a_share_mf_focus_v3', '100000');
-    try {
-      const api = defaultApi([{ ...openTrade, strategy_id: 'a_share_mf_focus_v3' }]);
-      api.listStrategies.mockResolvedValue({ data: { items: [{ id: 'a_share_mf_focus_v3', version: '3', is_builtin: true, is_active: true, content_hash: 'h' }], total: 1 } } as never);
-      api.getJournalPerformance.mockResolvedValue({ data: {
-        has_trades: true, strategy_id: null, benchmark: '000300.SH', include_fees: true,
-        start_date: '2026-12-24', end_date: '2026-12-24', capital_source: 'USER', warnings: [],
-        kpis: {
-          initial_capital: 100000, current_equity: 99975, current_cash: 57375, current_market_value: 42600,
-          current_exposure: 0.4261, total_return: -0.00025, annualized_return: null, max_drawdown: 0,
-          max_drawdown_date: null, sharpe_ratio: null, total_pnl: -25, realized_pnl: 0,
-          unrealized_pnl: -25, total_estimated_fees: 25, benchmark_return: 0, excess_return: -0.00025,
-          total_trades: 1, open_trades: 1, closed_trades: 0, win_rate: null,
-          profit_loss_ratio: null, avg_holding_days: null, avg_excess_vs_topk: null,
-        },
-        nav_series: [
-          { trade_date: '2026-12-24', equity: 99975, cash: 57375, market_value: 42600, nav: 0.99975, cumulative_return: -0.00025, drawdown: 0, exposure: 0.4261, positions: 1, benchmark_nav: 1.0, signal_regime: 'OSC_SMALL' },
-        ],
-        monthly_returns: [], open_positions: [], symbol_attribution: [], regime_attribution: [],
-      } } as never);
-      renderPage(api);
-      await waitFor(() => expect(api.getJournalPerformance).toHaveBeenCalledWith(expect.objectContaining({ initial_capital: 100000 })));
-      expect(await screen.findByText(/已记录首日建仓/)).toBeTruthy();
-      expect(screen.queryByRole('img', { name: '实盘跟单净值与回撤曲线' })).toBeNull();
-    } finally {
-      window.localStorage.clear();
-    }
+  it('uses trading accounts as the single net-asset entry point and removes inline initial-capital input', async () => {
+    const account = {
+      id: 11, name: '主力多因子户', initial_capital: 100000, strategy_id: 'a_share_mf_focus_v3',
+      include_fees: true, is_default: true, note: null, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-24T00:00:00Z',
+      as_of_date: '2026-12-24', net_deposits: 20000, net_capital: 120000, calibration_total: 500, last_calibration_date: '2026-12-24',
+      current_equity: 120475, current_cash: 77875, current_market_value: 42600, current_exposure: 0.3536,
+      total_pnl: 475, total_return: 0.003958, open_trades_count: 1, total_trades_count: 1,
+    };
+    const api = defaultApi([{ ...openTrade, strategy_id: 'a_share_mf_focus_v3', account_id: 11, account_name: '主力多因子户' }]);
+    api.listStrategies.mockResolvedValue({ data: { items: [{ id: 'a_share_mf_focus_v3', version: '3', is_builtin: true, is_active: true, content_hash: 'h' }], total: 1 } } as never);
+    api.listTradingAccounts.mockResolvedValue({ data: { items: [account], unassigned_trades_count: 0, unassigned_open_trades_count: 0 } } as never);
+    api.getJournalPerformance.mockResolvedValue({ data: {
+      has_trades: true, strategy_id: 'a_share_mf_focus_v3', account_id: 11, account_name: '主力多因子户',
+      benchmark: '000300.SH', include_fees: true,
+      start_date: '2026-12-24', end_date: '2026-12-24', capital_source: 'ACCOUNT', warnings: [],
+      kpis: {
+        initial_capital: 100000, net_deposits: 20000, calibration_total: 500, last_calibration_date: '2026-12-24',
+        current_equity: 120475, current_cash: 77875, current_market_value: 42600,
+        current_exposure: 0.3536, total_return: 0.003958, annualized_return: null, max_drawdown: 0,
+        max_drawdown_date: null, sharpe_ratio: null, total_pnl: 475, realized_pnl: 0,
+        unrealized_pnl: -25, total_estimated_fees: 25, benchmark_return: 0, excess_return: 0.003958,
+        total_trades: 1, open_trades: 1, closed_trades: 0, win_rate: null,
+        profit_loss_ratio: null, avg_holding_days: null, avg_excess_vs_topk: null,
+      },
+      nav_series: [
+        { trade_date: '2026-12-24', equity: 120475, cash: 77875, market_value: 42600, nav: 1.003958, cumulative_return: 0.003958, drawdown: 0, exposure: 0.3536, positions: 1, benchmark_nav: 1.0, signal_regime: 'OSC_SMALL' },
+      ],
+      monthly_returns: [], open_positions: [], symbol_attribution: [], regime_attribution: [],
+    } } as never);
+    renderPage(api);
+    expect(await screen.findByText('主力多因子户')).toBeTruthy();
+    expect(screen.queryByLabelText('初始本金')).toBeNull();
+    await waitFor(() => expect(api.getJournalPerformance).toHaveBeenCalledWith(expect.objectContaining({ account_id: 11 })));
+    expect(await screen.findByText(/已记录首日建仓/)).toBeTruthy();
+    expect(screen.queryByRole('img', { name: '实盘跟单净值与回撤曲线' })).toBeNull();
   });
 });
