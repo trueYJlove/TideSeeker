@@ -464,10 +464,19 @@ export function AccountsPanel({
                       </div>
                     </div>
                   </div>
-                  <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line/70 pt-2 text-[11px] tabular-nums text-secondary">
-                    <span>持仓 {formatMoney(acc.current_market_value)} ({(acc.current_exposure * 100).toFixed(1)}%)</span>
-                    <span>现金 {formatMoney(acc.current_cash)}</span>
-                    <span>净本金 {formatMoney(acc.net_capital)}</span>
+                  <div className="mt-auto grid grid-cols-3 gap-2 border-t border-line/70 pt-2 text-[11px] tabular-nums text-secondary">
+                    <div className="min-w-0">
+                      <div className="text-muted">持仓</div>
+                      <div className="truncate font-medium text-ink">{formatMoney(acc.current_market_value)} ({(acc.current_exposure * 100).toFixed(1)}%)</div>
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-muted">现金</div>
+                      <div className="truncate font-medium text-ink">{formatMoney(acc.current_cash)}</div>
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-muted">净本金</div>
+                      <div className="truncate font-medium text-ink">{formatMoney(acc.net_capital)}</div>
+                    </div>
                   </div>
                   {acc.last_calibration_date && (
                     <div className="mt-1 text-[11px] tabular-nums text-muted">

@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMemo, useState, type ReactNode } from 'react';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { BarChart3, ChartNoAxesCombined, CircleHelp, Layers3, TrendingUp } from 'lucide-react';
 import type { EChartsOption } from 'echarts';
 import type { components } from '../../../shared/api-types';
@@ -290,18 +290,14 @@ export function PerformancePanel({
   onCompareBacktest?: (preset: { strategyId: string; startDate?: string; endDate?: string; initialCash?: number }) => void;
 }) {
   const [benchmark, setBenchmark] = useState<BenchmarkCode>('000300.SH');
-  const [includeFees, setIncludeFees] = useState(selectedAccount?.include_fees ?? true);
+  const [feeOverrides, setFeeOverrides] = useState<Record<string, boolean>>({});
   const [curveMode, setCurveMode] = useState<CurveMode>('return');
   const [showRegimes, setShowRegimes] = useState(true);
   const [subTab, setSubTab] = useState<SubTab>('trades');
 
-  const selectedAccountId = selectedAccount?.id ?? null;
-  const selectedAccountIncludeFees = selectedAccount?.include_fees;
-  useEffect(() => {
-    if (selectedAccountId !== null && typeof selectedAccountIncludeFees === 'boolean') {
-      setIncludeFees(selectedAccountIncludeFees);
-    }
-  }, [selectedAccountId, selectedAccountIncludeFees]);
+  const feeKey = selectedAccount ? String(selectedAccount.id) : '__all__';
+  const includeFees = feeOverrides[feeKey] ?? selectedAccount?.include_fees ?? true;
+  const setIncludeFees = (next: boolean) => setFeeOverrides((prev) => ({ ...prev, [feeKey]: next }));
 
   const queryParams = selectedAccount
     ? {
@@ -319,6 +315,7 @@ export function PerformancePanel({
     queryKey: ['journal-performance', selectedAccount?.id ?? null, selectedAccount ? null : strategyId, benchmark, includeFees],
     queryFn: () => requireApiData(window.tideseeker.api.getJournalPerformance(queryParams)),
     enabled: ready && typeof window.tideseeker?.api?.getJournalPerformance === 'function',
+    placeholderData: keepPreviousData,
     retry: false,
   });
 
@@ -422,17 +419,17 @@ export function PerformancePanel({
 
         {!ready ? (
           <div className="p-5 text-center text-sm text-muted">引擎就绪后计算实盘绩效…</div>
-        ) : perfQuery.isLoading ? (
+        ) : perfQuery.isLoading && !data ? (
           <div className="p-5 text-center text-sm text-muted">正在汇总实盘逐日净值…</div>
-        ) : !data || !data.has_trades || !kpis ? (
-          <div className="flex min-h-28 flex-col items-center justify-center px-6 py-6 text-center">
+        ) : perfError && !data ? null : !data || !data.has_trades || !kpis ? (
+          <div className={`flex min-h-28 flex-col items-center justify-center px-6 py-6 text-center transition-opacity duration-150 ${perfQuery.isPlaceholderData ? 'opacity-80' : 'opacity-100'}`}>
             <p className="text-sm font-semibold text-ink">还没有可绘制曲线的交易记录</p>
             <p className="mt-1 max-w-md text-xs leading-5 text-muted">
               在「今日决策看板」登记买入，或点击下方「记录新交易」录入后，这里会自动按交易日盯市生成实盘净值曲线与归因。
             </p>
           </div>
         ) : (
-          <>
+          <div className={`transition-opacity duration-150 ${perfQuery.isPlaceholderData ? 'opacity-80' : 'opacity-100'}`}>
             <div className="grid grid-cols-2 gap-px border-b border-line bg-line md:grid-cols-3 xl:grid-cols-6">
               <KpiCell
                 label={includeFees ? '累计净收益' : '累计毛收益'}
@@ -508,7 +505,7 @@ export function PerformancePanel({
                 <EquityCurveChart data={data} curveMode={curveMode} showRegimes={showRegimes} benchmarkLabel={benchmarkLabel} />
               </div>
             )}
-          </>
+          </div>
         )}
       </section>
 

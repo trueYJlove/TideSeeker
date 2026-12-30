@@ -716,7 +716,7 @@ class JournalPerformanceResponse(StrictResponseModel):
     include_fees: bool
     start_date: date | None = None
     end_date: date | None = None
-    capital_source: Literal["NONE", "USER", "INFERRED_PEAK_COST"]
+    capital_source: Literal["NONE", "USER", "INFERRED_PEAK_COST", "ACCOUNT"]
     warnings: list[DiagnosticWarning] = Field(default_factory=list)
     kpis: JournalPerformanceKpis
     nav_series: list[JournalNavPoint] = Field(default_factory=list)

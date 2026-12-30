@@ -142,6 +142,16 @@ def test_account_crud_cash_flows_calibration_and_backup_roundtrip(
         assert acc1["current_equity"] == 100000.0
         assert acc1["current_cash"] == 100000.0
 
+        # Performance endpoint returns ACCOUNT capital_source even with no trades.
+        perf_empty = client.get(f"/api/v1/journal/performance?account_id={acc1['id']}")
+        assert perf_empty.status_code == 200, perf_empty.text
+        pe = perf_empty.json()
+        assert pe["capital_source"] == "ACCOUNT"
+        assert pe["account_id"] == acc1["id"]
+        assert pe["account_name"] == "主力多因子户"
+        assert pe["kpis"]["current_equity"] == pytest.approx(100000.0)
+        assert pe["kpis"]["current_cash"] == pytest.approx(100000.0)
+
         # Duplicate name -> 409 CONFLICT.
         dup = client.post(
             "/api/v1/accounts",
@@ -224,6 +234,18 @@ def test_account_crud_cash_flows_calibration_and_backup_roundtrip(
         assert after_late["net_deposits"] == pytest.approx(110000.0)
         assert after_late["current_equity"] == pytest.approx(211500.0)
         assert after_late["current_cash"] == pytest.approx(200500.0)
+
+        # Performance endpoint validates after trades, deposits, and calibration.
+        perf_full = client.get(
+            f"/api/v1/journal/performance?account_id={acc1['id']}&include_fees=false"
+        )
+        assert perf_full.status_code == 200, perf_full.text
+        pf = perf_full.json()
+        assert pf["capital_source"] == "ACCOUNT"
+        assert pf["account_id"] == acc1["id"]
+        assert pf["account_name"] == "主力多因子户"
+        assert pf["kpis"]["current_equity"] == pytest.approx(211500.0)
+        assert pf["kpis"]["current_cash"] == pytest.approx(200500.0)
 
         # Backup round-trip keeps accounts, cash flows, and trade linkage.
         backup_file = tmp_path / "accounts.tidebackup"

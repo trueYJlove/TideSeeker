@@ -678,4 +678,65 @@ describe('JournalDataCenter', () => {
     expect(await screen.findByText(/已记录首日建仓/)).toBeTruthy();
     expect(screen.queryByRole('img', { name: '实盘跟单净值与回撤曲线' })).toBeNull();
   });
+
+  it('keeps previous account performance visible without flicker while switching accounts', async () => {
+    const accA = {
+      id: 1, name: '账户A', initial_capital: 300000, strategy_id: 'a_share_mf_focus_v3',
+      include_fees: true, is_default: true, note: null, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-24T00:00:00Z',
+      as_of_date: '2026-12-24', net_deposits: 0, net_capital: 300000, calibration_total: 0, last_calibration_date: null,
+      current_equity: 300110, current_cash: 257375, current_market_value: 42735, current_exposure: 0.1424,
+      total_pnl: 110, total_return: 0.000367, open_trades_count: 1, total_trades_count: 1,
+    };
+    const accB = {
+      id: 2, name: '账户B', initial_capital: 300000, strategy_id: 'a_share_st_focus_v2',
+      include_fees: false, is_default: false, note: null, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-24T00:00:00Z',
+      as_of_date: '2026-12-24', net_deposits: 0, net_capital: 300000, calibration_total: 0, last_calibration_date: null,
+      current_equity: 299979, current_cash: 216037, current_market_value: 83942, current_exposure: 0.2798,
+      total_pnl: -21, total_return: -0.00007, open_trades_count: 1, total_trades_count: 1,
+    };
+    const makePerf = (acc: typeof accA, ret: number, pnl: number) => ({
+      has_trades: true, strategy_id: acc.strategy_id, account_id: acc.id, account_name: acc.name,
+      benchmark: '000300.SH' as const, include_fees: acc.include_fees,
+      start_date: '2026-12-24', end_date: '2026-12-24', capital_source: 'ACCOUNT' as const, warnings: [],
+      kpis: {
+        initial_capital: acc.initial_capital, net_deposits: 0, calibration_total: 0, last_calibration_date: null,
+        current_equity: acc.current_equity, current_cash: acc.current_cash, current_market_value: acc.current_market_value,
+        current_exposure: acc.current_exposure, total_return: ret, annualized_return: null, max_drawdown: 0,
+        max_drawdown_date: null, sharpe_ratio: null, total_pnl: pnl, realized_pnl: 0,
+        unrealized_pnl: pnl, total_estimated_fees: 0, benchmark_return: 0, excess_return: ret,
+        total_trades: 1, open_trades: 1, closed_trades: 0, win_rate: null,
+        profit_loss_ratio: null, avg_holding_days: null, avg_excess_vs_topk: null,
+      },
+      nav_series: [
+        { trade_date: '2026-12-24', equity: acc.current_equity, cash: acc.current_cash, market_value: acc.current_market_value, nav: 1 + ret, cumulative_return: ret, drawdown: 0, exposure: acc.current_exposure, positions: 1, benchmark_nav: 1.0, signal_regime: 'OSC_SMALL' },
+      ],
+      monthly_returns: [], open_positions: [], symbol_attribution: [], regime_attribution: [],
+    });
+
+    let resolveB!: (value: { data: ReturnType<typeof makePerf> }) => void;
+    const api = defaultApi([openTrade]);
+    api.listTradingAccounts.mockResolvedValue({ data: { items: [accA, accB], unassigned_trades_count: 0, unassigned_open_trades_count: 0 } } as never);
+    api.getJournalPerformance.mockImplementation(async (params?: { account_id?: number | null }) => {
+      if (params?.account_id === 2) {
+        return new Promise((resolve) => { resolveB = resolve as never; }) as never;
+      }
+      return { data: makePerf(accA, 0.015, 4500) } as never;
+    });
+
+    renderPage(api);
+    expect((await screen.findAllByText('+1.50%')).length).toBeGreaterThanOrEqual(1);
+
+    fireEvent.click(screen.getByRole('button', { name: /账户B/ }));
+    // Previous account KPIs stay mounted while account B is still fetching.
+    expect(screen.queryByText('正在汇总实盘逐日净值…')).toBeNull();
+    expect(screen.getAllByText('+1.50%').length).toBeGreaterThanOrEqual(1);
+    await waitFor(() => expect(api.getJournalPerformance).toHaveBeenLastCalledWith({
+      account_id: 2,
+      benchmark: '000300.SH',
+      include_fees: false,
+    }));
+
+    resolveB({ data: makePerf(accB, -0.0025, -750) });
+    expect((await screen.findAllByText('-0.25%')).length).toBeGreaterThanOrEqual(1);
+  });
 });

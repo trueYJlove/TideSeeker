@@ -1824,7 +1824,7 @@ export interface components {
              * Capital Source
              * @enum {string}
              */
-            capital_source: "NONE" | "USER" | "INFERRED_PEAK_COST";
+            capital_source: "NONE" | "USER" | "INFERRED_PEAK_COST" | "ACCOUNT";
             /** Warnings */
             warnings?: components["schemas"]["DiagnosticWarning"][];
             kpis: components["schemas"]["JournalPerformanceKpis"];
